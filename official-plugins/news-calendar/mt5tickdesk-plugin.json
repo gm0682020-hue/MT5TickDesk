@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/news-calendar",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/news-calendar-2.1.0.mtdplug",
-    "sha256":  "cad20cac672688d013c1f6d4f15a2c5695030d21ec9b3726ee6305e00e287620",
+    "sha256":  "461b12bf8d787dcd0c862bfd1717cc62f19f2471339d47fa7f38e1e3f0b844d6",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }

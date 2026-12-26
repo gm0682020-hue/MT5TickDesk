@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/quick-journal",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/quick-journal-2.1.0.mtdplug",
-    "sha256":  "f88c9734ec504de50b5aaa4069888be3cd2a4bec9c063866cbc764302b76510f",
+    "sha256":  "a9a701db94dd2820afb0c59679592a4db409dafa03a232c88efff07e51f55737",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }
