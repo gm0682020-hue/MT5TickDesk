@@ -18,6 +18,8 @@ pub const MAX_LIVE_BATCH_TICKS: usize = 64;
 pub const BULK_BATCH_TICKS: usize = 10_000;
 pub const MAX_IN_FLIGHT_BATCHES: usize = 4;
 pub const SNAPSHOT_MIN_INTERVAL_MS: u64 = 66; // <= 15 Hz
+pub const MAX_FRAME_DT_SEC: f64 = 1.0; // Prevents laptop sleep from jumping hours/days
+pub const MAX_DAILY_SNAPSHOTS: usize = 365;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "value", rename_all = "camelCase")]
@@ -158,6 +160,10 @@ pub struct ReplayEngine {
 
     last_snapshot_emit_ms: u64,
     pending_snapshot: Option<TickBatchSnapshot>,
+
+    daily_saves_enabled: bool,
+    daily_snapshots: std::collections::BTreeMap<u32, TickCursor>,
+    sub_ms_overflow_count: u64,
 }
 
 impl Default for ReplayEngine {
@@ -186,7 +192,29 @@ impl ReplayEngine {
             in_flight_batches: VecDeque::with_capacity(MAX_IN_FLIGHT_BATCHES),
             last_snapshot_emit_ms: 0,
             pending_snapshot: None,
+            daily_saves_enabled: false,
+            daily_snapshots: std::collections::BTreeMap::new(),
+            sub_ms_overflow_count: 0,
         }
+    }
+
+    pub fn set_daily_saves_enabled(&mut self, enabled: bool) {
+        self.daily_saves_enabled = enabled;
+        if !enabled {
+            self.daily_snapshots.clear();
+        }
+    }
+
+    pub fn daily_saves_enabled(&self) -> bool {
+        self.daily_saves_enabled
+    }
+
+    pub fn daily_snapshot_count(&self) -> usize {
+        self.daily_snapshots.len()
+    }
+
+    pub fn sub_ms_overflow_count(&self) -> u64 {
+        self.sub_ms_overflow_count
     }
 
     pub fn state(&self) -> ReplayState {
@@ -239,6 +267,8 @@ impl ReplayEngine {
         self.total_ticks_emitted = 0;
         self.in_flight_batches.clear();
         self.pending_snapshot = None;
+        self.daily_snapshots.clear();
+        self.sub_ms_overflow_count = 0;
 
         match first_day {
             Some(day) => {
@@ -265,6 +295,8 @@ impl ReplayEngine {
         self.total_ticks_emitted = 0;
         self.in_flight_batches.clear();
         self.pending_snapshot = None;
+        self.daily_snapshots.clear();
+        self.sub_ms_overflow_count = 0;
         self.monotonic_guard.reset();
         self.state = ReplayState::Idle;
     }
@@ -342,11 +374,16 @@ impl ReplayEngine {
             return Ok(Vec::new());
         }
 
+        let clamped_dt = if dt_real_sec.is_finite() && dt_real_sec > 0.0 {
+            dt_real_sec.min(MAX_FRAME_DT_SEC)
+        } else {
+            0.0
+        };
         let mut batches = Vec::new();
         match self.speed_mode {
             SpeedMode::Time(sec_per_sec) => {
-                if dt_real_sec > 0.0 && dt_real_sec.is_finite() {
-                    self.virtual_clock_sec += dt_real_sec * sec_per_sec;
+                if clamped_dt > 0.0 {
+                    self.virtual_clock_sec += clamped_dt * sec_per_sec;
                 }
                 let target_sec = self.virtual_clock_sec.floor() as u32;
 
@@ -373,9 +410,9 @@ impl ReplayEngine {
                 }
             }
             SpeedMode::Ticks(ticks_per_sec) => {
-                if dt_real_sec > 0.0 && dt_real_sec.is_finite() {
+                if clamped_dt > 0.0 {
                     self.tick_accumulator =
-                        (self.tick_accumulator + dt_real_sec * ticks_per_sec).min(ticks_per_sec.max(1.0) * 2.0);
+                        (self.tick_accumulator + clamped_dt * ticks_per_sec).min(ticks_per_sec.max(1.0) * 2.0);
                 }
                 let mut remaining = self.tick_accumulator.floor() as usize;
                 while remaining > 0 && self.in_flight_batches.len() < MAX_IN_FLIGHT_BATCHES {
@@ -439,6 +476,17 @@ impl ReplayEngine {
 
     /// Steps `+count` bars (`+1b`), aligning bar boundaries strictly in the active projected chart timezone!
     pub fn step_bars(&mut self, count: u32, tf_seconds: u32) -> Result<Vec<TickBatch>, ReplayError> {
+        self.step_bars_mode(count, tf_seconds, false)
+    }
+
+    /// Steps `+count` bars, stopping at either the opening tick of the target bar (`at_bar_end = false`)
+    /// or the closing tick of the target bar (`at_bar_end = true`).
+    pub fn step_bars_mode(
+        &mut self,
+        count: u32,
+        tf_seconds: u32,
+        at_bar_end: bool,
+    ) -> Result<Vec<TickBatch>, ReplayError> {
         self.require_provider()?;
         if self.state == ReplayState::Disconnected {
             return Err(ReplayError::BridgeDisconnected);
@@ -467,18 +515,32 @@ impl ReplayEngine {
 
         let mut emitted = Vec::new();
         loop {
-            let Some(raw) = self.consume_next_raw_tick()? else {
-                self.state = ReplayState::EndOfData;
-                break;
-            };
-            self.virtual_clock_sec = raw.unix_sec as f64;
-            let tick = self.emit_raw_tick(&raw)?;
-            let tick_chart_sec = self.projector.project_sec(raw.unix_sec as i64)?;
-            let bar_idx = tick_chart_sec.div_euclid(tf);
-            emitted.push(tick);
+            if at_bar_end {
+                let Some(next_raw) = self.peek_next_raw_tick()? else {
+                    self.state = ReplayState::EndOfData;
+                    break;
+                };
+                let next_bar_idx = self.projector.project_sec(next_raw.unix_sec as i64)?.div_euclid(tf);
+                if next_bar_idx > target_bar_idx {
+                    break;
+                }
+                let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+                self.virtual_clock_sec = raw.unix_sec as f64;
+                emitted.push(self.emit_raw_tick(&raw)?);
+            } else {
+                let Some(raw) = self.consume_next_raw_tick()? else {
+                    self.state = ReplayState::EndOfData;
+                    break;
+                };
+                self.virtual_clock_sec = raw.unix_sec as f64;
+                let tick = self.emit_raw_tick(&raw)?;
+                let tick_chart_sec = self.projector.project_sec(raw.unix_sec as i64)?;
+                let bar_idx = tick_chart_sec.div_euclid(tf);
+                emitted.push(tick);
 
-            if bar_idx >= target_bar_idx {
-                break;
+                if bar_idx >= target_bar_idx {
+                    break;
+                }
             }
         }
 
@@ -500,11 +562,11 @@ impl ReplayEngine {
         if self.state == ReplayState::Disconnected {
             return Err(ReplayError::BridgeDisconnected);
         }
-        if target_utc_sec < 0 {
+        if target_utc_sec < 0 || target_utc_sec > u32::MAX as i64 {
             return Err(ReplayError::SeekOutOfRange(target_utc_sec));
         }
 
-        let target_u32 = u32::try_from(target_utc_sec).unwrap_or(u32::MAX);
+        let target_u32 = target_utc_sec as u32;
         let target_day = target_u32 / 86_400;
         let (_start_day, end_day) = provider.day_bounds();
         if target_day > end_day && self.peek_next_raw_tick()?.is_none() {
@@ -515,23 +577,39 @@ impl ReplayEngine {
         let is_rewind = self
             .last_emitted_tick
             .as_ref()
-            .map(|t| t.utc_sec > target_u32)
+            .map(|t| t.utc_sec >= target_u32)
             .unwrap_or(false);
 
         if is_rewind {
             let (start_day, _) = provider.day_bounds();
             let seek_start_day = target_day.max(start_day);
-            self.monotonic_guard.reset();
-            self.last_emitted_tick = None;
-            self.day_ticks.clear();
-            self.tick_in_day = 0;
-            if let Some(d) = provider.next_non_empty_day(seek_start_day)? {
-                self.current_day = d;
-                self.load_day_buffer(d)?;
+            // Fast path: reuse nearest dailySave snapshot at or before target_day if enabled
+            let cached_cursor = if self.daily_saves_enabled {
+                self.daily_snapshots
+                    .range(..=seek_start_day)
+                    .next_back()
+                    .map(|(_, c)| c.clone())
             } else {
+                None
+            };
+            let target_non_empty = match cached_cursor {
+                Some(ref c) if c.day == seek_start_day => Some(c.day),
+                _ => provider.next_non_empty_day(seek_start_day)?,
+            };
+            let Some(d) = target_non_empty else {
                 self.state = ReplayState::EndOfData;
                 return Ok(Vec::new());
-            }
+            };
+            // Load before mutating cursor state so I/O failures leave previous cursor intact
+            let mut next_buf = Vec::new();
+            provider.read_day_ticks(d, &mut next_buf)?;
+            self.monotonic_guard.reset();
+            self.last_emitted_tick = None;
+            self.total_ticks_emitted = 0;
+            self.day_ticks = next_buf;
+            self.current_day = d;
+            self.tick_in_day = 0;
+            self.daily_snapshots.retain(|&k, _| k <= d);
         }
 
         self.state = ReplayState::Jumping;
@@ -610,6 +688,9 @@ impl ReplayEngine {
             )));
         }
         self.tick_in_day = idx;
+        self.in_flight_batches.clear();
+        self.tick_accumulator = 0.0;
+        self.pending_snapshot = None;
         self.monotonic_guard.restore(cursor.last_emitted_ms);
 
         if idx > 0 {
@@ -727,9 +808,30 @@ impl ReplayEngine {
     }
 
     fn emit_raw_tick(&mut self, raw: &RawTick) -> Result<EmittedTick, ReplayError> {
-        let projected_ms = self
+        if self.daily_saves_enabled && !self.daily_snapshots.contains_key(&self.current_day) {
+            if let Some(c) = self.get_cursor() {
+                self.daily_snapshots.insert(self.current_day, c);
+                while self.daily_snapshots.len() > MAX_DAILY_SNAPSHOTS {
+                    if let Some((&oldest, _)) = self.daily_snapshots.first_key_value() {
+                        self.daily_snapshots.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut projected_ms = self
             .projector
             .project_ms(raw.unix_sec as i64, raw.seq_in_sec)?;
+        // Never allow HFT >1000 ticks/sec clamping to create backward/equal ms order
+        if raw.seq_in_sec >= 1000 {
+            if let Some(prev) = self.monotonic_guard.last_emitted_ms {
+                if projected_ms <= prev {
+                    projected_ms = prev.saturating_add(1);
+                    self.sub_ms_overflow_count += 1;
+                }
+            }
+        }
         let guarded_ms = self.monotonic_guard.clamp_ms(projected_ms);
 
         let emitted = EmittedTick {
@@ -1059,5 +1161,51 @@ mod tests {
         assert_eq!(emitted, 5);
         assert_eq!(live[0].ticks[0].utc_sec, base_ts + 5 * 60);
         assert_eq!(engine.in_flight_count(), 1);
+    }
+
+    #[test]
+    fn test_sleep_dt_clamp_seek_bounds_daily_saves_and_bar_end_mode() {
+        let base_ts = 1_730_000_040u32; // Exact minute boundary (divisible by 60)
+        let day = base_ts / 86_400;
+        let ticks = vec![
+            make_tick(base_ts, 0, 100.0),
+            make_tick(base_ts + 10, 0, 101.0),
+            make_tick(base_ts + 60, 0, 102.0),
+            make_tick(base_ts + 115, 0, 103.0),
+            make_tick(base_ts + 125, 0, 104.0),
+            make_tick(base_ts + 3600, 0, 105.0),
+        ];
+        let mut days = std::collections::BTreeMap::new();
+        days.insert(day, ticks);
+        let provider = Arc::new(MemProvider {
+            symbol: "BTCUSD".into(),
+            digits: 2,
+            start_day: day,
+            end_day: day,
+            days,
+        });
+
+        let mut engine = ReplayEngine::new();
+        engine.set_daily_saves_enabled(true);
+        engine.open_source(provider).unwrap();
+        engine.set_speed_mode(SpeedMode::Time(10.0)).unwrap();
+        engine.play().unwrap();
+
+        // Simulate 1-hour laptop sleep: dt must clamp to MAX_FRAME_DT_SEC (1.0s * 10 = +10s), NOT +36000s!
+        let slept = engine.advance(3600.0).unwrap();
+        let last_ts = slept.last().unwrap().ticks.last().unwrap().utc_sec;
+        assert_eq!(last_ts, base_ts + 10, "sleep dt clamp must prevent skipping future hours");
+        assert_eq!(engine.daily_snapshot_count(), 1);
+
+        // Out-of-range seek beyond u32::MAX must fail cleanly
+        assert!(engine.seek_utc(i64::from(u32::MAX) + 10, SeekOpts { pause_after: true, bulk: true }).is_err());
+
+        // Same-second rewind must rewind cleanly
+        let _ = engine.seek_utc(i64::from(base_ts), SeekOpts { pause_after: true, bulk: true }).unwrap();
+        assert_eq!(engine.snapshot().total_ticks_emitted, 0);
+
+        // Bar-end stepping should stop at 115s (last tick of bar +1), NOT consume 125s!
+        let bar_end = engine.step_bars_mode(1, 60, true).unwrap();
+        assert_eq!(bar_end.last().unwrap().ticks.last().unwrap().utc_sec, base_ts + 115);
     }
 }

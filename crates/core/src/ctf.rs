@@ -14,6 +14,31 @@ pub const CTF_DATA_START: u64 = (CTF_HEADER_SIZE + CTF_OFFSET_TABLE_BYTES) as u6
 pub const CTF_STREAM_BUF_SIZE: usize = 256 * 1024;
 pub const CTF_MAX_RECORD_BYTES: usize = 13;
 pub const CTF_MAX_DIGITS: u32 = 6;
+pub const CTF_MAX_DAY_CHUNK_BYTES: u64 = 32 * 1024 * 1024;
+pub const CTF_MAX_DAY_TICKS: usize = 4_000_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CtfProfile {
+    pub path: PathBuf,
+    pub symbol: String,
+    pub file_len: u64,
+    pub digits: u8,
+    pub point_size: f64,
+    pub example_price: String,
+    pub start_day: u32,
+    pub end_day: u32,
+    pub active_days: u32,
+    pub first_utc_sec: u32,
+    pub last_utc_sec: u32,
+    pub first_date_iso: String,
+    pub last_date_iso: String,
+    /// `"utc"`, `"possible_broker_shifted"`, or `"unknown"`.
+    pub clock_guess: String,
+    pub is_24_7: bool,
+    pub recommended_tz: String,
+    pub warning: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawTick {
@@ -162,6 +187,13 @@ impl CtfReader {
         };
 
         let chunk_len = off1 - off0;
+        if chunk_len > CTF_MAX_DAY_CHUNK_BYTES {
+            return Err(CtfError::CorruptChunk {
+                day,
+                offset: off0,
+                reason: "day chunk exceeds 32 MiB safety limit",
+            });
+        }
         self.file.seek(SeekFrom::Start(off0))?;
 
         let scale = 10f64.powi(self.header.digits as i32);
@@ -301,6 +333,13 @@ impl CtfReader {
                 ask: (ask_raw as f64) / scale,
                 flags: 0x06, // TICK_FLAG_BID | TICK_FLAG_ASK
             });
+            if out.len() > CTF_MAX_DAY_TICKS {
+                return Err(CtfError::CorruptChunk {
+                    day,
+                    offset: record_offset,
+                    reason: "day tick count exceeds safety limit",
+                });
+            }
         }
 
         if bytes_consumed != chunk_len {
@@ -312,6 +351,166 @@ impl CtfReader {
         }
 
         Ok(out.len())
+    }
+
+    /// Reads the first tick (`unix_sec`, `bid`, `ask`) of `day` in a single tiny seek without decoding the whole day.
+    fn peek_first_tick_of_day(&mut self, day: u32) -> Result<Option<RawTick>, CtfError> {
+        let Some((off0, off1)) = self.day_byte_range(day)? else {
+            return Ok(None);
+        };
+        let to_read = usize::min(CTF_MAX_RECORD_BYTES, (off1 - off0) as usize);
+        if to_read < 13 {
+            return Ok(None);
+        }
+        let mut buf = [0u8; 13];
+        self.file.seek(SeekFrom::Start(off0))?;
+        let n = read_exact_up_to(&mut self.file, &mut buf[..to_read])?;
+        if n < 13 {
+            return Ok(None);
+        }
+        let fl = buf[0];
+        if (fl >> 6) != 3 || ((fl >> 3) & 7) != 7 || (fl & 7) != 7 {
+            return Ok(None);
+        }
+        let ts = u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
+        let bid_raw = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
+        let ask_raw = u32::from_le_bytes([buf[9], buf[10], buf[11], buf[12]]);
+        let scale = 10f64.powi(self.header.digits as i32);
+        Ok(Some(RawTick {
+            unix_sec: ts,
+            seq_in_sec: 0,
+            bid: (bid_raw as f64) / scale,
+            ask: (ask_raw as f64) / scale,
+            flags: 0x06,
+        }))
+    }
+
+    /// Fast (<5 ms) profile for Telegram/unknown `.ctf` files:
+    /// detects date range, digits, example price, whether raw timestamps look UTC or broker-shifted,
+    /// and whether the instrument trades 24/7 (so MT5 chart axis should default to fixed UTC).
+    pub fn inspect_profile(&mut self) -> Result<CtfProfile, CtfError> {
+        use chrono::{Datelike, NaiveDate, Weekday};
+
+        let mut active_days = 0u32;
+        let mut first_active = None;
+        let mut last_active = None;
+        let mut saturday_days = 0u32;
+        let mut winter_sun_hours: Vec<u32> = Vec::new();
+        let mut summer_sun_hours: Vec<u32> = Vec::new();
+
+        for d in self.header.start_day..=self.header.end_day {
+            if !self.has_ticks_on_day(d)? {
+                continue;
+            }
+            active_days += 1;
+            if first_active.is_none() {
+                first_active = Some(d);
+            }
+            last_active = Some(d);
+
+            if let Some(date) = NaiveDate::from_num_days_from_ce_opt(719_163 + d as i32) {
+                match date.weekday() {
+                    Weekday::Sat => saturday_days += 1,
+                    Weekday::Sun => {
+                        let m = date.month();
+                        if matches!(m, 1 | 2 | 12) && winter_sun_hours.len() < 12 {
+                            if let Ok(Some(t)) = self.peek_first_tick_of_day(d) {
+                                winter_sun_hours.push((t.unix_sec % 86_400) / 3600);
+                            }
+                        } else if matches!(m, 6 | 7 | 8) && summer_sun_hours.len() < 12 {
+                            if let Ok(Some(t)) = self.peek_first_tick_of_day(d) {
+                                summer_sun_hours.push((t.unix_sec % 86_400) / 3600);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let (first_utc_sec, example_bid) = match first_active {
+            Some(d) => match self.peek_first_tick_of_day(d)? {
+                Some(t) => (t.unix_sec, t.bid),
+                None => (d * 86_400, 0.0),
+            },
+            None => (0, 0.0),
+        };
+        let last_utc_sec = last_active
+            .map(|d| d.saturating_mul(86_400).saturating_add(86_399))
+            .unwrap_or(0);
+
+        let first_date_iso = first_active
+            .and_then(|d| NaiveDate::from_num_days_from_ce_opt(719_163 + d as i32))
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+        let last_date_iso = last_active
+            .and_then(|d| NaiveDate::from_num_days_from_ce_opt(719_163 + d as i32))
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+
+        let mode_hour = |hrs: &[u32]| -> Option<u32> {
+            if hrs.is_empty() {
+                return None;
+            }
+            let mut counts = std::collections::HashMap::<u32, usize>::new();
+            for &h in hrs {
+                *counts.entry(h).or_insert(0) += 1;
+            }
+            counts.into_iter().max_by_key(|(_, c)| *c).map(|(h, _)| h)
+        };
+
+        let is_24_7 = saturday_days >= 2;
+        let w_hr = mode_hour(&winter_sun_hours);
+        let s_hr = mode_hour(&summer_sun_hours);
+
+        let (clock_guess, mut warning) = if is_24_7 {
+            (
+                "utc".to_string(),
+                Some("24/7 market detected (e.g. crypto). Use fixed UTC on the chart axis so DST fall-back does not crush candles.".to_string()),
+            )
+        } else {
+            match (w_hr, s_hr) {
+                (Some(w), Some(s)) if w == s.saturating_add(1) => ("utc".to_string(), None),
+                (Some(w), Some(s)) if w == s && w <= 2 => (
+                    "possible_broker_shifted".to_string(),
+                    Some("Timestamps may already be shifted to broker time (EET). Consider selecting UTC to avoid shifting twice.".to_string()),
+                ),
+                _ => ("unknown".to_string(), None),
+            }
+        };
+
+        if active_days == 0 {
+            warning = Some("This .ctf file contains zero active tick days.".to_string());
+        }
+
+        let digits = self.header.digits;
+        let point_size = 10f64.powi(-(digits as i32));
+        let example_price = format!("{:.*}", digits as usize, example_bid);
+        let recommended_tz = if is_24_7 || clock_guess == "possible_broker_shifted" {
+            "UTC".to_string()
+        } else {
+            "NY_CLOSE_EET".to_string()
+        };
+
+        Ok(CtfProfile {
+            path: self.header.path.clone(),
+            symbol: derive_symbol_from_path(&self.header.path),
+            file_len: self.header.file_len,
+            digits,
+            point_size,
+            example_price,
+            start_day: self.header.start_day,
+            end_day: self.header.end_day,
+            active_days,
+            first_utc_sec,
+            last_utc_sec,
+            first_date_iso,
+            last_date_iso,
+            clock_guess,
+            is_24_7,
+            recommended_tz,
+            warning,
+        })
     }
 }
 
