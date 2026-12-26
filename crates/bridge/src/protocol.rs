@@ -3,10 +3,32 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::tick::crc32_ieee;
 use crate::{BridgeError, Result};
 
 /// Current IPC JSON envelope protocol version.
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
+
+/// MT5 maximum object name length (`ObjectCreate` silently truncates past 63 chars).
+pub const MT5_MAX_OBJECT_NAME_LEN: usize = 63;
+
+/// Exact prefix matching MQL5 `CrNamespacePrefix(ns)` -> `CR_PLG_<CRC32:08X>_`.
+pub fn mt5_plugin_namespace_prefix(namespace: &str) -> String {
+    format!("CR_PLG_{:08X}_", crc32_ieee(namespace.as_bytes()))
+}
+
+/// Exact canonical MT5 object name matching MQL5 `CrMakePluginObjName(ns, id)`.
+/// Strictly `<= 63` characters with deterministic CRC32 collision avoidance.
+pub fn mt5_plugin_object_name(namespace: &str, id: &str) -> String {
+    let prefix = mt5_plugin_namespace_prefix(namespace);
+    let full = format!("{prefix}{id}");
+    if full.len() <= MT5_MAX_OBJECT_NAME_LEN {
+        return full;
+    }
+    let h = crc32_ieee(format!("{namespace}|{id}").as_bytes());
+    let keep = MT5_MAX_OBJECT_NAME_LEN.saturating_sub(prefix.len() + 9).max(1);
+    format!("{prefix}{}_{h:08X}", &id[..keep.min(id.len())])
+}
 
 fn default_protocol() -> u32 {
     IPC_PROTOCOL_VERSION
@@ -34,6 +56,16 @@ pub enum IpcAction {
     SaveTemplate,
     ApplyTemplate,
     CaptureScreenshot,
+    /// Declarative per-namespace scene graph (single ARGB canvas HUD/zones/badges + native draggable handles).
+    SetScene,
+    /// Removes all plugin-owned scenes/objects (used on EA reconnect / clean reset).
+    ClearAllPluginScenes,
+    /// Queries current chart viewport & coordinate calibration from MT5.
+    QueryChartState,
+    /// Queries broker/custom symbol contract spec & account mode (`ACCOUNT_TRADE_MODE`).
+    QuerySymbolSpec,
+    /// Uploads a Rust-rasterized ARGB sprite buffer (keyed by hash/id) for blitting onto `CCanvas`.
+    UploadSprite,
     Shutdown,
 }
 
@@ -189,9 +221,9 @@ pub struct SetObjectPayload {
 }
 
 impl SetObjectPayload {
-    /// Returns the canonical namespaced MT5 object name (`CR_PLG_<namespace>_<id>`).
+    /// Returns the canonical CRC32-namespaced MT5 object name (`CR_PLG_<CRC32>_<id>`, strictly `<= 63` chars).
     pub fn mt5_object_name(&self) -> String {
-        format!("CR_PLG_{}_{}", self.namespace, self.id)
+        mt5_plugin_object_name(&self.namespace, &self.id)
     }
 
     /// Validates `namespace`, `id`, and `#RRGGBB` color string.
@@ -216,9 +248,9 @@ pub struct DeleteObjectPayload {
 }
 
 impl DeleteObjectPayload {
-    /// Returns the canonical namespaced MT5 object name (`CR_PLG_<namespace>_<id>`).
+    /// Returns the canonical CRC32-namespaced MT5 object name (`CR_PLG_<CRC32>_<id>`, strictly `<= 63` chars).
     pub fn mt5_object_name(&self) -> String {
-        format!("CR_PLG_{}_{}", self.namespace, self.id)
+        mt5_plugin_object_name(&self.namespace, &self.id)
     }
 }
 
@@ -229,9 +261,9 @@ pub struct ClearNamespacePayload {
 }
 
 impl ClearNamespacePayload {
-    /// Returns the canonical namespaced MT5 object prefix (`CR_PLG_<namespace>_`).
+    /// Returns the canonical CRC32-namespaced MT5 object prefix (`CR_PLG_<CRC32>_`).
     pub fn mt5_prefix(&self) -> String {
-        format!("CR_PLG_{}_", self.namespace)
+        mt5_plugin_namespace_prefix(&self.namespace)
     }
 }
 
@@ -324,6 +356,164 @@ pub struct ShutdownPayload {
     pub close_charts: bool,
 }
 
+/// Declarative per-plugin chart scene payload (`IpcAction::SetScene`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetScenePayload {
+    pub namespace: String,
+    pub generation_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart_tf: Option<String>,
+    /// Bitmask: bit 0 (`1`) = world chart overlay, bit 1 (`2`) = screen-space HUD (hidden cleanly on snap).
+    #[serde(default = "default_scene_layer_mask")]
+    pub layer_mask: u32,
+    #[serde(default)]
+    pub scene_hash: u64,
+    #[serde(default)]
+    pub primitives: Vec<Value>,
+}
+
+fn default_scene_layer_mask() -> u32 {
+    3
+}
+
+/// Payload for `IpcAction::UploadSprite` referencing a raw binary sprite file in `sprites/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadSpritePayload {
+    pub sprite_id: String,
+    pub width: u32,
+    pub height: u32,
+    /// Path relative to `Common/Files/CleanReplay/`, e.g. `sprites/<id>.argb`.
+    pub sprite_file: String,
+}
+
+/// Telemetry payload for `IpcEventKind::ChartViewport`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartViewportPayload {
+    pub chart_id: i64,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub timeframe: String,
+    #[serde(default)]
+    pub first_visible_bar: i32,
+    #[serde(default)]
+    pub visible_bars: i32,
+    #[serde(default)]
+    pub time_left: i64,
+    #[serde(default)]
+    pub time_right: i64,
+    #[serde(default)]
+    pub price_min: f64,
+    #[serde(default)]
+    pub price_max: f64,
+    #[serde(default)]
+    pub width_px: i32,
+    #[serde(default)]
+    pub height_px: i32,
+    #[serde(default)]
+    pub chart_scale: i32,
+    #[serde(default = "default_dpi_scale")]
+    pub dpi_scale: f64,
+}
+
+fn default_dpi_scale() -> f64 {
+    1.0
+}
+
+/// Telemetry payload for `IpcEventKind::PointerEvent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PointerEventPayload {
+    pub chart_id: i64,
+    /// `"click"` | `"hover"` | `"mouse_down"` | `"mouse_up"`
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    #[serde(default)]
+    pub time_chart_sec: i64,
+    #[serde(default)]
+    pub price: f64,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_id: Option<String>,
+}
+
+/// Telemetry payload for `IpcEventKind::ObjectChanged` (drag / edit / delete on `CR_PLG_*` lines).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectChangedPayload {
+    pub chart_id: i64,
+    pub object_name: String,
+    /// `"drag_end"` | `"edited"` | `"deleted"`
+    pub change: String,
+    #[serde(default)]
+    pub time_chart_sec: i64,
+    #[serde(default)]
+    pub price: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time2_chart_sec: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Telemetry payload for `IpcEventKind::ChartLifecycle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChartLifecyclePayload {
+    pub chart_id: i64,
+    /// `"opened"` | `"closed"` | `"tf_changed"` | `"template_applied"`
+    pub event: String,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub timeframe: String,
+}
+
+/// Telemetry payload for `IpcEventKind::SymbolSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SymbolSpecPayload {
+    pub symbol: String,
+    #[serde(default)]
+    pub digits: u32,
+    #[serde(default)]
+    pub point: f64,
+    #[serde(default)]
+    pub tick_size: f64,
+    #[serde(default)]
+    pub tick_value: f64,
+    #[serde(default)]
+    pub contract_size: f64,
+    #[serde(default)]
+    pub volume_min: f64,
+    #[serde(default)]
+    pub volume_max: f64,
+    #[serde(default)]
+    pub volume_step: f64,
+    #[serde(default)]
+    pub stops_level: i32,
+}
+
+/// Telemetry payload for `IpcEventKind::AccountInfo` (used for MetaQuotes Demo safety lock).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountInfoPayload {
+    /// `"demo"` | `"contest"` | `"real"` | `"unknown"`
+    pub trade_mode: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub balance: f64,
+    #[serde(default)]
+    pub leverage: i64,
+}
+
 /// Event kinds emitted by `CleanReplayBridge.mq5` (`evts/evt_<seq>.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,6 +524,13 @@ pub enum IpcEventKind {
     DrawingsReady,
     TemplateReady,
     ScreenshotReady,
+    ChartViewport,
+    PointerEvent,
+    ObjectChanged,
+    ChartLifecycle,
+    SymbolSpec,
+    AccountInfo,
+    SceneAction,
     Error,
 }
 
@@ -495,7 +692,12 @@ mod tests {
             text: Some("Target 14:30".to_string()),
         };
         obj.validate().expect("valid SetObjectPayload");
-        assert_eq!(obj.mt5_object_name(), "CR_PLG_target-markers_1430");
+        let name = obj.mt5_object_name();
+        assert!(name.starts_with("CR_PLG_") && name.ends_with("_1430") && name.len() <= MT5_MAX_OBJECT_NAME_LEN);
+        assert_eq!(name, mt5_plugin_object_name("target-markers", "1430"));
+        let long_name = mt5_plugin_object_name(&"a".repeat(64), &"b".repeat(64));
+        assert_eq!(long_name.len(), MT5_MAX_OBJECT_NAME_LEN);
+        assert!(long_name.starts_with(&mt5_plugin_namespace_prefix(&"a".repeat(64))));
 
         let cmd = IpcCommand::with_typed_payload(7, 1_739_541_600_000, IpcAction::SetObject, &obj)
             .expect("serialize SetObject");

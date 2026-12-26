@@ -377,6 +377,7 @@ pub fn run() {
             commands::workspace_create_save,
             commands::workspace_switch_save,
             commands::workspace_rename_save,
+            commands::workspace_delete_save,
             commands::workspace_open_save_dir,
             commands::workspace_save_template,
             commands::workspace_checkpoint_now,

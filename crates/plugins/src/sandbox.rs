@@ -1646,6 +1646,74 @@ fn build_chart_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Obj
     {
         let pid = plugin_id.to_string();
         obj.set(
+            "setScene",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, scene_val: Value<'js>| {
+                clear_last_host_error(&c);
+                let shared = upgrade_shared(&c)?;
+                let has_scene = shared.check_permission(&pid, Permission::SceneRender).is_ok()
+                    || shared.check_permission(&pid, Permission::ChartDraw).is_ok();
+                if !has_scene {
+                    return Err(set_host_err_and_throw(
+                        &c,
+                        PluginError::PermissionDenied {
+                            plugin_id: pid.clone(),
+                            permission: "scene:render or chart:draw".into(),
+                        },
+                    ));
+                }
+                let scene_json = js_to_json(&c, scene_val)?;
+                shared
+                    .host
+                    .chart_set_scene(&pid, scene_json)
+                    .map_err(|e| set_host_err_and_throw(&c, e))
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "viewport",
+            Function::new(ctx.clone(), move |c: Ctx<'js>| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::ChartTelemetry)?;
+                match shared.host.chart_viewport().map_err(|e| set_host_err_and_throw(&c, e))? {
+                    Some(v) => json_to_js(&c, &v),
+                    None => Ok(Value::new_null(c.clone())),
+                }
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "symbolSpec",
+            Function::new(ctx.clone(), move |c: Ctx<'js>| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::SymbolSpec)?;
+                match shared.host.symbol_spec().map_err(|e| set_host_err_and_throw(&c, e))? {
+                    Some(v) => json_to_js(&c, &v),
+                    None => Ok(Value::new_null(c.clone())),
+                }
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "accountInfo",
+            Function::new(ctx.clone(), move |c: Ctx<'js>| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::AccountRead)?;
+                match shared.host.account_info().map_err(|e| set_host_err_and_throw(&c, e))? {
+                    Some(v) => json_to_js(&c, &v),
+                    None => Ok(Value::new_null(c.clone())),
+                }
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
             "exportDrawings",
             Function::new(ctx.clone(), move |c: Ctx<'js>| {
                 clear_last_host_error(&c);
@@ -2410,6 +2478,55 @@ fn build_workspace_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result
                     .host
                     .workspace_save_snapshot_png(&pid, &name, &bytes)
                     .map_err(|e| set_host_err_and_throw(&c, e))
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "saveSnapshotMeta",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, snap_id: String, meta_val: Value<'js>| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::ChartSnap)?;
+                let meta_json = js_to_json(&c, meta_val)?;
+                shared
+                    .host
+                    .workspace_save_snapshot_meta(&pid, &snap_id, meta_json)
+                    .map_err(|e| set_host_err_and_throw(&c, e))
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "readSnapshotMeta",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, snap_id: String| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::ChartSnap)?;
+                match shared
+                    .host
+                    .workspace_read_snapshot_meta(&snap_id)
+                    .map_err(|e| set_host_err_and_throw(&c, e))?
+                {
+                    Some(v) => json_to_js(&c, &v),
+                    None => Ok(Value::new_null(c.clone())),
+                }
+            })?,
+        )?;
+    }
+    {
+        let pid = plugin_id.to_string();
+        obj.set(
+            "listSnapshots",
+            Function::new(ctx.clone(), move |c: Ctx<'js>| {
+                clear_last_host_error(&c);
+                let shared = check_perm(&c, &pid, Permission::ChartSnap)?;
+                let list = shared
+                    .host
+                    .workspace_list_snapshots()
+                    .map_err(|e| set_host_err_and_throw(&c, e))?;
+                let val = serde_json::json!(list);
+                json_to_js(&c, &val)
             })?,
         )?;
     }

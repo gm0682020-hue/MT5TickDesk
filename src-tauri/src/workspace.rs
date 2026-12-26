@@ -372,6 +372,81 @@ impl WorkspaceManager {
         self.summarize_save(&new_slug)
     }
 
+    /// Deletes a session folder. When `delete_snapshots == false` and screenshots exist,
+    /// safely moves `<save>/snapshots/` to `<root>/archived_snapshots/<slug>_<timestamp>/`
+    /// before removing the session folder so no chart images are ever lost.
+    pub fn delete_save(
+        &mut self,
+        name: &str,
+        delete_snapshots: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        let slug = sanitize_slug(name)?;
+        let dir = self.root.join("saves").join(&slug);
+        if !dir.is_dir() {
+            return Err(format!("save '{slug}' does not exist"));
+        }
+        let mut archived_dir: Option<PathBuf> = None;
+        let snaps_dir = dir.join("snapshots");
+        if !delete_snapshots && snaps_dir.is_dir() {
+            let has_files = fs::read_dir(&snaps_dir)
+                .map(|mut rd| rd.next().is_some())
+                .unwrap_or(false);
+            if has_files {
+                let archive_root = self.root.join("archived_snapshots");
+                fs::create_dir_all(&archive_root).map_err(|e| e.to_string())?;
+                let stamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+                let dst = archive_root.join(format!("{slug}_{stamp}"));
+                if fs::rename(&snaps_dir, &dst).is_err() {
+                    // Fallback copy across mounts
+                    fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
+                    for ent in fs::read_dir(&snaps_dir).map_err(|e| e.to_string())?.flatten() {
+                        let p = ent.path();
+                        if p.is_file() {
+                            if let Some(fname) = p.file_name() {
+                                fs::copy(&p, dst.join(fname)).map_err(|e| e.to_string())?;
+                            }
+                        }
+                    }
+                }
+                archived_dir = Some(dst);
+            }
+        }
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        if self.active_save.as_deref() == Some(slug.as_str()) {
+            self.active_save = None;
+        }
+        Ok(archived_dir)
+    }
+
+    /// Generates a unique standalone session slug (`<symbol>_<start_date>_<HHMMSS>`) for a new session.
+    pub fn create_unique_session(
+        &mut self,
+        preferred_name: Option<&str>,
+        symbol: &str,
+        start_date: Option<&str>,
+    ) -> Result<WorkspaceSaveSummary, String> {
+        let base_raw = match preferred_name.filter(|s| !s.trim().is_empty()) {
+            Some(n) => n.trim().to_string(),
+            None => {
+                let date_part = start_date
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+                let time_part = Utc::now().format("%H%M%S").to_string();
+                format!("{symbol}_{date_part}_{time_part}")
+            }
+        };
+        let base_slug = sanitize_slug(&base_raw)?;
+        let mut candidate = base_slug.clone();
+        let mut suffix = 2u32;
+        while self.root.join("saves").join(&candidate).exists() {
+            let trimmed_base: String = base_slug.chars().take(58).collect();
+            candidate = format!("{trimmed_base}_{suffix}");
+            suffix += 1;
+        }
+        self.create_save(&candidate, None)
+    }
+
     pub fn save_template(&self, name: &str, settings_payload: Value) -> Result<PathBuf, String> {
         let slug = sanitize_slug(name)?;
         let path = self.root.join("templates").join(format!("{slug}.json"));
@@ -440,6 +515,39 @@ impl WorkspaceManager {
         let target = snaps_dir.join(&fname);
         atomic_write_path(&target, bytes).map_err(|e| e.to_string())?;
         Ok(target.to_string_lossy().to_string())
+    }
+
+    /// Writes immutable `ReplayMoment` sidecar JSON (`viewport_calibration`, `blind_ctx`, `contributions`)
+    /// alongside `<active_save>/snapshots/<snap_id>.png`.
+    pub fn save_snapshot_meta(&mut self, raw_id: &str, meta: &Value) -> Result<PathBuf, String> {
+        let dir = self.ensure_active_save()?;
+        let snaps_dir = dir.join("snapshots");
+        fs::create_dir_all(&snaps_dir).map_err(|e| e.to_string())?;
+        let base = raw_id
+            .trim_end_matches(".json")
+            .trim_end_matches(".png")
+            .trim_end_matches(".PNG");
+        let slug = sanitize_slug(base)?;
+        let target = snaps_dir.join(format!("{slug}.json"));
+        let bytes = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
+        atomic_write_path(&target, &bytes).map_err(|e| e.to_string())?;
+        Ok(target)
+    }
+
+    pub fn read_snapshot_meta(&self, raw_id: &str) -> Result<Option<Value>, String> {
+        let dir = self.active_save_dir()?;
+        let base = raw_id
+            .trim_end_matches(".json")
+            .trim_end_matches(".png")
+            .trim_end_matches(".PNG");
+        let slug = sanitize_slug(base)?;
+        let target = dir.join("snapshots").join(format!("{slug}.json"));
+        if !target.is_file() {
+            return Ok(None);
+        }
+        let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+        let val = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        Ok(Some(val))
     }
 
     pub fn list_snapshots(&self, save_name: Option<&str>) -> Result<Vec<String>, String> {
@@ -723,5 +831,46 @@ impl WorkspaceManager {
             saves,
             templates: self.list_templates(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_session_creation_and_delete_archive_option() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".test-tmp")
+            .join(format!(
+                "mt5td_ws_test_{}_{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ));
+        let mut ws = WorkspaceManager::new(base.clone());
+        let s1 = ws.create_unique_session(Some("Gold-NY"), "XAUUSD", Some("2024-06-01")).unwrap();
+        let s2 = ws.create_unique_session(Some("Gold-NY"), "XAUUSD", Some("2024-06-01")).unwrap();
+        assert_ne!(s1.name, s2.name);
+
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        ws.save_snapshot_png("entry_1", png).unwrap();
+        ws.save_snapshot_meta("entry_1", &json!({ "snapId": "entry_1", "blindMode": true })).unwrap();
+        assert!(ws.read_snapshot_meta("entry_1").unwrap().is_some());
+
+        // Delete keeping screenshots -> moves snapshots/ to archived_snapshots/
+        let archived = ws.delete_save(&s2.name, false).unwrap();
+        let arch_dir = archived.expect("archived_snapshots dir expected");
+        assert!(arch_dir.join("entry_1.png").is_file());
+        assert!(arch_dir.join("entry_1.json").is_file());
+        assert!(!PathBuf::from(&s2.path).exists());
+
+        // Delete WITH screenshots -> removes folder entirely
+        let none_arch = ws.delete_save(&s1.name, true).unwrap();
+        assert!(none_arch.is_none());
+        assert!(!PathBuf::from(&s1.path).exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

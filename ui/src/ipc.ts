@@ -405,6 +405,8 @@ export const ipc = {
     warmupDays?: number;
     tzMode?: string;
     customTzOffsetMinutes?: number;
+    sessionName?: string;
+    createNewSession?: boolean;
   }) => tauriInvoke<ReplaySnapshot>('replay_start_simulation', opts),
   replayOpenChart: (timeframe: string) =>
     tauriInvoke<null>('replay_open_chart', { timeframe }),
@@ -465,6 +467,8 @@ export const ipc = {
   workspaceSwitchSave: (name: string) => tauriInvoke<WorkspaceSaveSummary>('workspace_switch_save', { name }),
   workspaceRenameSave: (oldName: string, newName: string) =>
     tauriInvoke<WorkspaceSaveSummary>('workspace_rename_save', { oldName, newName }),
+  workspaceDeleteSave: (name: string, deleteSnapshots: boolean) =>
+    tauriInvoke<string | null>('workspace_delete_save', { name, deleteSnapshots }),
   workspaceOpenSaveDir: (name?: string) =>
     tauriInvoke<string>('workspace_open_save_dir', name ? { name } : {}),
   workspaceSaveTemplate: (name: string, payload: unknown) =>

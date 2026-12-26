@@ -531,6 +531,12 @@ pub struct AppShared {
     pub last_desktop_hb_ms: AtomicU64,
     pub start_instant: Instant,
     pub hotkeys_cache: Mutex<Vec<BridgeHotkeyBinding>>,
+    // Kernel v4 telemetry caches & scene generation tracking (guarantees orphan cleanup on crash/disable/reconnect)
+    pub last_viewport: Mutex<Option<Value>>,
+    pub last_symbol_spec: Mutex<Option<Value>>,
+    pub last_account_info: Mutex<Option<Value>>,
+    pub plugin_scene_generations: Mutex<HashMap<String, u64>>,
+    pub next_scene_generation: AtomicU64,
 }
 
 impl AppShared {
@@ -626,6 +632,11 @@ impl AppShared {
             last_desktop_hb_ms: AtomicU64::new(0),
             start_instant: Instant::now(),
             hotkeys_cache: Mutex::new(Vec::new()),
+            last_viewport: Mutex::new(None),
+            last_symbol_spec: Mutex::new(None),
+            last_account_info: Mutex::new(None),
+            plugin_scene_generations: Mutex::new(HashMap::new()),
+            next_scene_generation: AtomicU64::new(1),
         }
     }
 
@@ -1641,6 +1652,7 @@ impl AppState {
         let mut quarantined_msgs: Vec<String> = Vec::new();
         let mut hotkeys = Vec::new();
         let mut errors = Vec::new();
+        let mut telemetry_hooks: Vec<(&'static str, Value)> = Vec::new();
         let mut status_changed = None;
         let mut ea_restarted = false;
 
@@ -1688,6 +1700,59 @@ impl AppState {
                                     errors.push(err);
                                 }
                             }
+                            IpcEventKind::ChartViewport => {
+                                *self.shared.last_viewport.lock().unwrap() = Some(evt.payload.clone());
+                                telemetry_hooks.push(("chart.viewportChanged", evt.payload));
+                            }
+                            IpcEventKind::PointerEvent => {
+                                let kind = evt
+                                    .payload
+                                    .get("kind")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("click");
+                                let hook = if kind == "hover" {
+                                    "chart.pointerHover"
+                                } else {
+                                    "chart.pointerClick"
+                                };
+                                telemetry_hooks.push((hook, evt.payload));
+                            }
+                            IpcEventKind::ObjectChanged => {
+                                let change = evt
+                                    .payload
+                                    .get("change")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("drag_end");
+                                let hook = if change == "deleted" {
+                                    "chart.objectDeleted"
+                                } else {
+                                    "chart.objectDragged"
+                                };
+                                telemetry_hooks.push((hook, evt.payload));
+                            }
+                            IpcEventKind::ChartLifecycle => {
+                                let ev_name = evt
+                                    .payload
+                                    .get("event")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if ev_name == "closed" {
+                                    telemetry_hooks.push(("chart.closed", evt.payload));
+                                } else if ev_name == "template_applied" {
+                                    telemetry_hooks.push(("chart.templateApplied", evt.payload));
+                                }
+                            }
+                            IpcEventKind::SymbolSpec => {
+                                *self.shared.last_symbol_spec.lock().unwrap() = Some(evt.payload.clone());
+                                telemetry_hooks.push(("symbol.specUpdated", evt.payload));
+                            }
+                            IpcEventKind::AccountInfo => {
+                                *self.shared.last_account_info.lock().unwrap() = Some(evt.payload.clone());
+                                telemetry_hooks.push(("account.infoUpdated", evt.payload));
+                            }
+                            IpcEventKind::SceneAction => {
+                                telemetry_hooks.push(("scene.action", evt.payload));
+                            }
                             _ => {}
                         }
                     }
@@ -1713,6 +1778,9 @@ impl AppState {
             self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
             self.shared.outbox.lock().unwrap().clear();
             *self.shared.last_outbox_error.lock().unwrap() = None;
+            // Reconcile orphan plugin chart visuals on EA reconnect
+            self.shared.plugin_scene_generations.lock().unwrap().clear();
+            let _ = self.shared.send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}));
             let active_sym_digits = {
                 let mut r = self.shared.replay.lock().unwrap();
                 r.clear_in_flight();
@@ -1800,6 +1868,10 @@ impl AppState {
                 hk.alt,
                 &hk.command_id,
             );
+        }
+
+        for (hook_name, payload) in telemetry_hooks {
+            self.kernel.emit_action(hook_name, &payload);
         }
 
         for err in errors {

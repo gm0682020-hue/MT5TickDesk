@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, Plus, RefreshCw, RotateCcw, Save } from 'lucide-react';
+import { FolderOpen, Plus, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { ipc } from '../ipc';
 import type {
   SavePluginsConfig,
@@ -17,6 +17,7 @@ export const WorkspaceSavesPanel: React.FC = () => {
   const [intervalSec, setIntervalSec] = useState(60);
   const [keepBackups, setKeepBackups] = useState(10);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ name: string; snapshotCount: number } | null>(null);
 
   const load = async () => {
     try {
@@ -135,6 +136,64 @@ export const WorkspaceSavesPanel: React.FC = () => {
         </div>
       )}
 
+      {pendingDelete && (
+        <div className="p-3.5 rounded-xl border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] space-y-2.5 text-xs">
+          <div className="font-semibold text-[var(--cr-sl)]">
+            Delete session &apos;{pendingDelete.name}&apos;? ({pendingDelete.snapshotCount} screenshot(s))
+          </div>
+          <p className="text-[11px] text-[var(--cr-ink)]">
+            Choose whether to delete screenshots too, or move them safely to <span className="font-mono">archived_snapshots/</span>.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const target = pendingDelete;
+                setPendingDelete(null);
+                void ipc
+                  .workspaceDeleteSave(target.name, true)
+                  .then(() => {
+                    flash(`Deleted '${target.name}' and its screenshots`);
+                    return load();
+                  })
+                  .catch((err) => flash(err instanceof Error ? err.message : String(err)));
+              }}
+              className="h-7 px-3 rounded-lg bg-[var(--cr-sl)] text-white text-[11px] font-medium cursor-pointer"
+            >
+              Delete Session &amp; Screenshots
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = pendingDelete;
+                setPendingDelete(null);
+                void ipc
+                  .workspaceDeleteSave(target.name, false)
+                  .then((archived) => {
+                    flash(
+                      archived
+                        ? `Deleted '${target.name}'; screenshots kept at ${archived}`
+                        : `Deleted '${target.name}'`
+                    );
+                    return load();
+                  })
+                  .catch((err) => flash(err instanceof Error ? err.message : String(err)));
+              }}
+              className="h-7 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] text-[11px] font-medium cursor-pointer"
+            >
+              Keep Screenshots
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingDelete(null)}
+              className="h-7 px-2.5 rounded-lg border border-[var(--cr-border)] text-[var(--cr-muted)] text-[11px] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Create New Save */}
       <form onSubmit={handleCreateSave} className="flex flex-wrap items-end gap-2">
         <div className="flex-1 min-w-[160px] space-y-1">
@@ -199,6 +258,14 @@ export const WorkspaceSavesPanel: React.FC = () => {
                   ) : (
                     <span className="text-[10px] font-semibold text-[var(--cr-tp)]">Active</span>
                   )}
+                  <button
+                    type="button"
+                    title={`Delete session ${s.name}`}
+                    onClick={() => setPendingDelete({ name: s.name, snapshotCount: s.snapshotCount })}
+                    className="h-6 w-6 rounded border border-[var(--cr-border)] text-[var(--cr-sl)] inline-flex items-center justify-center cursor-pointer hover:bg-[var(--cr-sl-bg)]"
+                  >
+                    <Trash2 size={11} />
+                  </button>
                 </div>
               </div>
             );

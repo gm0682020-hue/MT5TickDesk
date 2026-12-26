@@ -317,6 +317,40 @@ pub trait HostApi: Send + Sync {
             permission: "net:fetch disabled by default".into(),
         })
     }
+
+    // Kernel v4: Bidirectional Chart Scene, Telemetry & Snapshot Metadata Sockets
+    fn chart_set_scene(&self, _namespace: &str, _scene: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn chart_clear_all_plugin_scenes(&self) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn chart_viewport(&self) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+    fn symbol_spec(&self) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+    fn account_info(&self) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+    fn workspace_save_snapshot_meta(
+        &self,
+        _plugin_id: &str,
+        _snap_id: &str,
+        _meta: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn workspace_read_snapshot_meta(
+        &self,
+        _snap_id: &str,
+    ) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+    fn workspace_list_snapshots(&self) -> Result<Vec<String>, PluginError> {
+        Ok(Vec::new())
+    }
 }
 
 /// No-op mockable HostApi for standalone unit tests and headless kernel verification.

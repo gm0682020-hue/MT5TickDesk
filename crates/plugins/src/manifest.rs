@@ -48,6 +48,18 @@ pub enum Permission {
     NetFetch,
     #[serde(rename = "trace:write")]
     TraceWrite,
+    #[serde(rename = "chart:telemetry")]
+    ChartTelemetry,
+    #[serde(rename = "scene:render")]
+    SceneRender,
+    #[serde(rename = "trade:sim")]
+    TradeSim,
+    #[serde(rename = "symbol:spec")]
+    SymbolSpec,
+    #[serde(rename = "account:read")]
+    AccountRead,
+    #[serde(rename = "service:provide")]
+    ServiceProvide,
 }
 
 impl Permission {
@@ -74,6 +86,12 @@ impl Permission {
             Self::DbOwn => "db:own",
             Self::NetFetch => "net:fetch",
             Self::TraceWrite => "trace:write",
+            Self::ChartTelemetry => "chart:telemetry",
+            Self::SceneRender => "scene:render",
+            Self::TradeSim => "trade:sim",
+            Self::SymbolSpec => "symbol:spec",
+            Self::AccountRead => "account:read",
+            Self::ServiceProvide => "service:provide",
         }
     }
 }
@@ -304,6 +322,9 @@ pub struct PluginManifest {
     pub provides: Vec<String>,
     #[serde(default)]
     pub inject: Vec<String>,
+    /// Optional parent plugin IDs this add-on extends (ordered after parent when present; never patches parent code).
+    #[serde(default)]
+    pub extends: Vec<String>,
     #[serde(default)]
     pub main: Option<String>,
     #[serde(default)]
@@ -630,6 +651,20 @@ impl PluginManifest {
             }
         }
 
+        for parent in &self.extends {
+            if !is_valid_plugin_id(parent) {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "invalid extends plugin id '{parent}'"
+                )));
+            }
+            if parent == &self.id {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "plugin '{}' cannot extend itself",
+                    self.id
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -706,6 +741,18 @@ pub fn resolve_load_order(manifests: &[PluginManifest]) -> Result<Vec<String>, P
                     });
                 }
                 None => {}
+            }
+        }
+        // Order `extends` parent before child whenever both are installed
+        for parent_id in &manifest.extends {
+            if by_id.contains_key(parent_id.as_str()) {
+                if dependents
+                    .get_mut(parent_id.as_str())
+                    .expect("parent exists")
+                    .insert(plugin_id)
+                {
+                    *in_degree.get_mut(plugin_id).expect("plugin exists") += 1;
+                }
             }
         }
     }

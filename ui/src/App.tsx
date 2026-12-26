@@ -521,9 +521,11 @@ export const App: React.FC = () => {
       warmupDays: number;
       tzMode: string;
       customTzOffsetMinutes: number;
+      sessionName?: string;
+      createNewSession?: boolean;
     }) => {
       try {
-        const next = await ipc.replayStartSimulation(opts);
+        const next = await ipc.replayStartSimulation({ ...opts, createNewSession: opts.createNewSession ?? true });
         setSnapshot(next);
         await switchWindowMode('FocusBar', { collapsed: false });
         showToast(`${next.symbol ?? 'Chart'} opened (${opts.timeframe})`);

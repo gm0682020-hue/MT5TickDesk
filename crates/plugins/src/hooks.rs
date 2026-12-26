@@ -16,6 +16,28 @@ pub mod canonical {
     pub const WORKSPACE_SAVE_CHANGED: &str = "workspace.saveChanged";
     pub const DOCK_GEOMETRY_CHANGED: &str = "dock.geometryChanged";
     pub const JOURNAL_STATE_CHANGED: &str = "journal.stateChanged";
+    // Chart & MT5 telemetry sockets
+    pub const CHART_VIEWPORT_CHANGED: &str = "chart.viewportChanged";
+    pub const CHART_POINTER_CLICK: &str = "chart.pointerClick";
+    pub const CHART_POINTER_HOVER: &str = "chart.pointerHover";
+    pub const CHART_OBJECT_DRAGGED: &str = "chart.objectDragged";
+    pub const CHART_OBJECT_DELETED: &str = "chart.objectDeleted";
+    pub const CHART_CLOSED: &str = "chart.closed";
+    pub const CHART_TEMPLATE_APPLIED: &str = "chart.templateApplied";
+    pub const SYMBOL_SPEC_UPDATED: &str = "symbol.specUpdated";
+    pub const ACCOUNT_INFO_UPDATED: &str = "account.infoUpdated";
+    pub const SCENE_ACTION: &str = "scene.action";
+    pub const SCENE_TRANSFORM: &str = "scene.transform";
+    // Simulated trading sockets (OrderSend = 0 in MT5 EA)
+    pub const TRADE_BEFORE_OPEN: &str = "trade.beforeOpen";
+    pub const TRADE_BEFORE_MODIFY: &str = "trade.beforeModify";
+    pub const TRADE_BEFORE_CLOSE: &str = "trade.beforeClose";
+    pub const TRADE_RISK_CALC: &str = "trade.riskCalc";
+    pub const TRADE_OPENED: &str = "trade.opened";
+    pub const TRADE_MODIFIED: &str = "trade.modified";
+    pub const TRADE_CLOSED: &str = "trade.closed";
+    // Snapshot contributor socket
+    pub const SNAP_CAPTURE_META: &str = "snap.captureMeta";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

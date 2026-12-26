@@ -50,6 +50,94 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Sanitizes raw MT5 `.tpl` template bytes (UTF-16LE with BOM or UTF-8/ASCII) before forwarding to MT5.
+/// Blocks EA/DLL injection by stripping `<expert>...</expert>`, neutralizing `allow_dll`,
+/// and removing custom `<indicator>` blocks other than `CleanReplayHelper`.
+pub fn sanitize_mt5_template(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let is_utf16le = bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;
+    let text = if is_utf16le {
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err("corrupt UTF-16LE template byte length".into());
+        }
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).map_err(|e| format!("invalid UTF-16LE template: {e}"))?
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+
+    // 1. Remove every `<expert>...</expert>` block (case-insensitive)
+    let mut cleaned = strip_xml_blocks(&text, "expert", |_| true);
+    // 2. Remove any `<indicator>...</indicator>` block containing custom `.ex5`/path not equal to CleanReplayHelper
+    cleaned = strip_xml_blocks(&cleaned, "indicator", |block| {
+        let low = block.to_ascii_lowercase();
+        let has_custom_path = low.contains("path=") || low.contains(".ex5") || low.contains(".dll");
+        has_custom_path && !low.contains("cleanreplayhelper")
+    });
+    // 3. Neutralize any DLL-permission flags inside remaining chart metadata
+    let mut out_lines = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim().to_ascii_lowercase();
+        if trimmed.starts_with("allow_dll=") || trimmed.starts_with("allow_live_trading=") {
+            if let Some((k, _)) = line.split_once('=') {
+                out_lines.push(format!("{k}=0"));
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    let sep = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut result = out_lines.join(sep);
+    if text.ends_with('\n') && !result.ends_with('\n') {
+        result.push_str(sep);
+    }
+
+    if is_utf16le {
+        let mut out = Vec::with_capacity(2 + result.len() * 2);
+        out.extend_from_slice(&[0xFF, 0xFE]);
+        for u in result.encode_utf16() {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        Ok(out)
+    } else {
+        Ok(result.into_bytes())
+    }
+}
+
+fn strip_xml_blocks<F>(input: &str, tag: &str, should_drop: F) -> String
+where
+    F: Fn(&str) -> bool,
+{
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let low = rest.to_ascii_lowercase();
+        let Some(start) = low.find(&open) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start..];
+        let low_after = after_open.to_ascii_lowercase();
+        if let Some(end_rel) = low_after.find(&close) {
+            let block_end = end_rel + close.len();
+            let block = &after_open[..block_end];
+            if !should_drop(block) {
+                out.push_str(block);
+            }
+            rest = &after_open[block_end..];
+        } else {
+            // Unclosed <expert> or suspicious block: drop conservatively
+            break;
+        }
+    }
+    out
+}
+
 fn normalize_drawing_object(val: Value) -> Value {
     let Value::Object(mut map) = val else {
         return val;
@@ -222,19 +310,28 @@ impl HostApi for AppHostApi {
         let bulk = opts.get("bulk").and_then(|v| v.as_bool()).unwrap_or(true);
         let seek_opts = SeekOpts { pause_after, bulk };
 
-        let (from_utc_sec, needs_reset, symbol) = {
+        let (from_utc_sec, symbol) = {
             let r = self.shared.replay.lock().unwrap();
             let snap = r.snapshot();
-            let rewind = snap.total_ticks_emitted > 0 && u32::try_from(utc_sec).is_ok_and(|t| snap.utc_sec > t);
-            (snap.utc_sec, rewind, snap.symbol)
+            (snap.utc_sec, snap.symbol)
         };
+        let warmup_days = self.shared.settings.lock().unwrap().last_warmup_days.min(60);
 
-        if needs_reset {
+        let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+        let res = {
+            let mut r = self.shared.replay.lock().unwrap();
+            r.seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
+                .map_err(|e| PluginError::HostError(e.to_string()))?
+        };
+        if res.is_rewind {
+            self.shared.outbox.lock().unwrap().clear();
+            *self.shared.last_outbox_error.lock().unwrap() = None;
+            self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
             if let Some(sym) = symbol {
                 self.shared.logger.log(
                     "INFO",
                     "replay",
-                    format!("Plugin seek rewind reset_symbol -> {sym} (from={from_utc_sec} -> target={utc_sec})"),
+                    format!("Plugin seek rewind reset_symbol -> {sym} (from={from_utc_sec} -> target={utc_sec}, warmup={warmup_days})"),
                     None,
                 );
                 let _ = self.shared.send_ipc_command(
@@ -243,7 +340,6 @@ impl HostApi for AppHostApi {
                         symbol: crate::state::mt5_symbol_name(&sym),
                     },
                 );
-                self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
             }
         } else {
             self.shared.logger.log(
@@ -253,15 +349,10 @@ impl HostApi for AppHostApi {
                 None,
             );
         }
-
-        let batches = {
-            let mut r = self.shared.replay.lock().unwrap();
-            r.seek_utc(utc_sec, seek_opts)
-                .map_err(|e| PluginError::HostError(e.to_string()))?
-        };
         self.shared
-            .dispatch_batches(&batches)
+            .dispatch_batches(&res.batches)
             .map_err(PluginError::HostError)?;
+        drop(_io_guard);
         self.shared
             .plugin_sync_dirty
             .store(true, Ordering::Release);
@@ -272,14 +363,28 @@ impl HostApi for AppHostApi {
     fn replay_restore_cursor(&self, cursor_val: Value) -> Result<(), PluginError> {
         let cursor: TickCursor = serde_json::from_value(cursor_val)
             .map_err(|e| PluginError::HostError(format!("invalid TickCursor: {e}")))?;
-        let sym = cursor.symbol.clone();
-        let digits = cursor.digits;
+        let warmup_days = self.shared.settings.lock().unwrap().last_warmup_days.min(60);
         {
-            let mut r = self.shared.replay.lock().unwrap();
-            r.restore_cursor(cursor)
-                .map_err(|e| PluginError::HostError(e.to_string()))?;
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let (sym_opt, digits) = {
+                let mut r = self.shared.replay.lock().unwrap();
+                r.restore_cursor(cursor.clone())
+                    .map_err(|e| PluginError::HostError(e.to_string()))?;
+                let s = r.snapshot();
+                (s.symbol, s.digits)
+            };
+            self.shared.outbox.lock().unwrap().clear();
+            *self.shared.last_outbox_error.lock().unwrap() = None;
+            if let Some(sym) = sym_opt {
+                let _ = self.shared.notify_mt5_init_symbol(&sym, digits);
+            }
+            let reseed = {
+                let mut r = self.shared.replay.lock().unwrap();
+                r.rehydrate_to_cursor(&cursor, warmup_days)
+                    .unwrap_or_default()
+            };
+            let _ = self.shared.dispatch_batches(&reseed);
         }
-        let _ = self.shared.notify_mt5_init_symbol(&sym, digits);
         self.shared
             .plugin_sync_dirty
             .store(true, Ordering::Release);
@@ -522,6 +627,7 @@ impl HostApi for AppHostApi {
     }
 
     fn chart_apply_template(&self, chart_tf: &str, bytes: &[u8]) -> Result<(), PluginError> {
+        let safe_bytes = sanitize_mt5_template(bytes).map_err(PluginError::HostError)?;
         let seq = self.next_handle();
         let rel = format!("templates/apply_{seq}.tpl");
         let chart_id = {
@@ -530,7 +636,7 @@ impl HostApi for AppHostApi {
                 return Ok(());
             };
             let target = mb.root().join(&rel);
-            atomic_write_bytes(&target, bytes)
+            atomic_write_bytes(&target, &safe_bytes)
                 .map_err(|e| PluginError::HostError(e.to_string()))?;
             mb.last_heartbeat()
                 .and_then(|h| h.chart_ids.first().copied())
@@ -1321,5 +1427,139 @@ impl HostApi for AppHostApi {
             payload,
             None,
         );
+    }
+
+    // Kernel v4: Bidirectional Scene, Telemetry & ReplayMoment Sidecar Sockets
+    fn chart_set_scene(&self, namespace: &str, scene: Value) -> Result<(), PluginError> {
+        let gen = self.shared.next_scene_generation.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .plugin_scene_generations
+            .lock()
+            .unwrap()
+            .insert(namespace.to_string(), gen);
+
+        let chart_id = scene.get("chart_id").and_then(|v| v.as_i64());
+        let chart_tf = scene
+            .get("chart_tf")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let layer_mask = scene
+            .get("layer_mask")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32)
+            .unwrap_or(3);
+        let primitives = scene
+            .get("primitives")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if primitives.len() > 256 {
+            return Err(PluginError::HostError(
+                "scene quota exceeded: maximum 256 primitives per plugin".into(),
+            ));
+        }
+        let encoded = serde_json::to_vec(&primitives).unwrap_or_default();
+        let scene_hash = cleanreplay_bridge::tick::crc32_ieee(&encoded) as u64;
+
+        let payload = cleanreplay_bridge::SetScenePayload {
+            namespace: namespace.to_string(),
+            generation_id: gen,
+            chart_id,
+            chart_tf,
+            layer_mask,
+            scene_hash,
+            primitives,
+        };
+        self.shared
+            .send_ipc_command(IpcAction::SetScene, &payload)
+            .map_err(PluginError::HostError)?;
+        Ok(())
+    }
+
+    fn chart_clear_all_plugin_scenes(&self) -> Result<(), PluginError> {
+        self.shared.plugin_scene_generations.lock().unwrap().clear();
+        self.shared
+            .send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}))
+            .map_err(PluginError::HostError)?;
+        Ok(())
+    }
+
+    fn chart_viewport(&self) -> Result<Option<Value>, PluginError> {
+        Ok(self.shared.last_viewport.lock().unwrap().clone())
+    }
+
+    fn symbol_spec(&self) -> Result<Option<Value>, PluginError> {
+        Ok(self.shared.last_symbol_spec.lock().unwrap().clone())
+    }
+
+    fn account_info(&self) -> Result<Option<Value>, PluginError> {
+        Ok(self.shared.last_account_info.lock().unwrap().clone())
+    }
+
+    fn workspace_save_snapshot_meta(
+        &self,
+        _plugin_id: &str,
+        snap_id: &str,
+        meta: Value,
+    ) -> Result<(), PluginError> {
+        self.shared
+            .workspace
+            .lock()
+            .unwrap()
+            .save_snapshot_meta(snap_id, &meta)
+            .map_err(PluginError::HostError)?;
+        Ok(())
+    }
+
+    fn workspace_read_snapshot_meta(&self, snap_id: &str) -> Result<Option<Value>, PluginError> {
+        self.shared
+            .workspace
+            .lock()
+            .unwrap()
+            .read_snapshot_meta(snap_id)
+            .map_err(PluginError::HostError)
+    }
+
+    fn workspace_list_snapshots(&self) -> Result<Vec<String>, PluginError> {
+        self.shared
+            .workspace
+            .lock()
+            .unwrap()
+            .list_snapshots(None)
+            .map_err(PluginError::HostError)
+    }
+}
+
+#[cfg(test)]
+mod tpl_tests {
+    use super::sanitize_mt5_template;
+
+    #[test]
+    fn sanitize_mt5_template_strips_expert_and_custom_indicators_utf8_and_utf16() {
+        let malicious = "<chart>\r\nback_color=0\r\nallow_dll=1\r\n<expert>\r\nname=EvilEA\r\n</expert>\r\n<indicator>\r\nname=Custom Indicator\r\npath=Indicators\\Evil.ex5\r\n</indicator>\r\n<indicator>\r\nname=CleanReplayHelper\r\npath=Indicators\\CleanReplay\\CleanReplayHelper.ex5\r\n</indicator>\r\n</chart>\r\n";
+
+        let clean_utf8 = String::from_utf8(sanitize_mt5_template(malicious.as_bytes()).unwrap()).unwrap();
+        assert!(!clean_utf8.contains("EvilEA"));
+        assert!(!clean_utf8.contains("<expert>"));
+        assert!(!clean_utf8.contains("Evil.ex5"));
+        assert!(clean_utf8.contains("allow_dll=0"));
+        assert!(clean_utf8.contains("back_color=0"));
+        assert!(clean_utf8.contains("CleanReplayHelper"));
+
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for u in malicious.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let clean16_bytes = sanitize_mt5_template(&utf16).unwrap();
+        assert_eq!(&clean16_bytes[0..2], &[0xFF, 0xFE]);
+        let units: Vec<u16> = clean16_bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let clean16 = String::from_utf16(&units).unwrap();
+        assert!(!clean16.contains("EvilEA"));
+        assert!(!clean16.contains("Evil.ex5"));
+        assert!(clean16.contains("allow_dll=0"));
+        assert!(clean16.contains("CleanReplayHelper"));
     }
 }

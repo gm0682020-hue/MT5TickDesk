@@ -216,6 +216,8 @@ pub async fn replay_start_simulation(
     warmup_days: Option<u32>,
     tz_mode: Option<String>,
     custom_tz_offset_minutes: Option<i16>,
+    session_name: Option<String>,
+    create_new_session: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
     let shared = state.shared.clone();
     if let Some(tz) = tz_mode.as_ref().filter(|s| !s.trim().is_empty()) {
@@ -257,6 +259,8 @@ pub async fn replay_start_simulation(
         ),
         None,
     );
+    let sd_for_session = start_date.clone();
+    let should_create_session = create_new_session.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         let snap = {
             let _io_guard = shared.replay_io_lock.lock().unwrap();
@@ -265,6 +269,25 @@ pub async fn replay_start_simulation(
                 .symbol
                 .clone()
                 .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
+            // Immediately create a real standalone session folder so snapshots/trades live in it from tick 0
+            if should_create_session {
+                let mut ws = shared.workspace.lock().unwrap();
+                if let Ok(summary) = ws.create_unique_session(
+                    session_name.as_deref(),
+                    &sym,
+                    sd_for_session.as_deref(),
+                ) {
+                    let st = ws.status();
+                    drop(ws);
+                    shared.emit_json("workspace:changed", json!(st));
+                    shared.logger.log(
+                        "INFO",
+                        "workspace",
+                        format!("Created new session folder '{}'", summary.name),
+                        Some(json!({ "path": summary.path })),
+                    );
+                }
+            }
             let tf = timeframe
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "M5".to_string());
@@ -946,6 +969,19 @@ pub fn plugin_toggle(
             .kernel
             .disable_plugin(&plugin_id)
             .map_err(|e| e.to_string())?;
+        // Guarantee orphan MT5 chart objects/scenes are cleared when plugin disables
+        state
+            .shared
+            .plugin_scene_generations
+            .lock()
+            .unwrap()
+            .remove(&plugin_id);
+        let _ = state.shared.send_ipc_command(
+            cleanreplay_bridge::IpcAction::ClearNamespace,
+            &cleanreplay_bridge::ClearNamespacePayload {
+                namespace: plugin_id.clone(),
+            },
+        );
     }
 
     let _ = state.sync_hotkeys();
@@ -1058,6 +1094,18 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
             .store(false, std::sync::atomic::Ordering::Release);
     }
     let _ = state.kernel.unload_plugin(&plugin_id);
+    state
+        .shared
+        .plugin_scene_generations
+        .lock()
+        .unwrap()
+        .remove(&plugin_id);
+    let _ = state.shared.send_ipc_command(
+        cleanreplay_bridge::IpcAction::ClearNamespace,
+        &cleanreplay_bridge::ClearNamespacePayload {
+            namespace: plugin_id.clone(),
+        },
+    );
     let target = state.shared.plugins_dir.join(&plugin_id);
     if target.is_dir() {
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
@@ -1486,6 +1534,32 @@ pub fn workspace_rename_save(
     let status = state.shared.workspace.lock().unwrap().status();
     state.shared.emit_json("workspace:changed", json!(status));
     Ok(summary)
+}
+
+#[tauri::command]
+pub fn workspace_delete_save(
+    state: State<'_, AppState>,
+    name: String,
+    delete_snapshots: bool,
+) -> Result<Option<String>, String> {
+    let archived = state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .delete_save(&name, delete_snapshots)?;
+    let status = state.shared.workspace.lock().unwrap().status();
+    state.shared.emit_json("workspace:changed", json!(status));
+    state.shared.logger.log(
+        "INFO",
+        "workspace",
+        format!(
+            "Deleted session '{name}' (delete_snapshots={delete_snapshots}, archived={:?})",
+            archived
+        ),
+        None,
+    );
+    Ok(archived.map(|p| p.display().to_string()))
 }
 
 #[tauri::command]

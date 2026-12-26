@@ -18,12 +18,14 @@ pub use mailbox::{
     DEFAULT_WATCHDOG_DISCONNECT_MS, DEFAULT_WATCHDOG_STALE_MS,
 };
 pub use protocol::{
-    ApplyTemplatePayload, BridgeHeartbeat, CaptureScreenshotPayload, ClearNamespacePayload,
-    DeleteObjectPayload, ErrorEventPayload, ExportDrawingsPayload, HotkeyBinding,
-    HotkeyEventPayload, HotkeysConfig, ImportDrawingsPayload, InitSymbolPayload, IpcAction,
-    IpcCommand, IpcEvent, IpcEventKind, LoadBatchPayload, ObjectStyle, ObjectType,
-    OpenChartPayload, ResetSymbolPayload, SaveTemplatePayload, SetHotkeysPayload,
-    SetObjectPayload, ShutdownPayload, IPC_PROTOCOL_VERSION,
+    mt5_plugin_namespace_prefix, mt5_plugin_object_name, AccountInfoPayload, ApplyTemplatePayload,
+    BridgeHeartbeat, CaptureScreenshotPayload, ChartLifecyclePayload, ChartViewportPayload,
+    ClearNamespacePayload, DeleteObjectPayload, ErrorEventPayload, ExportDrawingsPayload,
+    HotkeyBinding, HotkeyEventPayload, HotkeysConfig, ImportDrawingsPayload, InitSymbolPayload,
+    IpcAction, IpcCommand, IpcEvent, IpcEventKind, LoadBatchPayload, ObjectChangedPayload,
+    ObjectStyle, ObjectType, OpenChartPayload, PointerEventPayload, ResetSymbolPayload,
+    SaveTemplatePayload, SetHotkeysPayload, SetObjectPayload, SetScenePayload, ShutdownPayload,
+    SymbolSpecPayload, UploadSpritePayload, IPC_PROTOCOL_VERSION, MT5_MAX_OBJECT_NAME_LEN,
 };
 pub use tick::{
     crc32_ieee, decode_batch, encode_batch, RawMqlTickWire, CRTB_HEADER_SIZE, CRTB_MAGIC,

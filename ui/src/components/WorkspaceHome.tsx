@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Trash2,
   TriangleAlert,
 } from 'lucide-react';
 import { ipc, isTauriRuntime } from '../ipc';
@@ -45,6 +46,8 @@ interface WorkspaceHomeProps {
     warmupDays: number;
     tzMode: string;
     customTzOffsetMinutes: number;
+    sessionName?: string;
+    createNewSession?: boolean;
   }) => Promise<void>;
   onOpenCtf: () => void;
   onEnterFocusBar: () => void;
@@ -79,10 +82,13 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [warmupDays, setWarmupDays] = useState(appSettings.lastWarmupDays ?? 7);
   const [tzMode, setTzMode] = useState(appSettings.tzMode || 'NY_CLOSE_EET');
   const [customOffset, setCustomOffset] = useState(appSettings.customTzOffsetMinutes || 0);
+  const [sessionName, setSessionName] = useState('');
   const [starting, setStarting] = useState(false);
 
   const [saves, setSaves] = useState<WorkspaceSaveSummary[]>([]);
   const [loadingSaves, setLoadingSaves] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<WorkspaceSaveSummary | null>(null);
+  const [deleteMsg, setDeleteMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setTzMode(appSettings.tzMode || 'NY_CLOSE_EET');
@@ -262,6 +268,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         warmupDays,
         tzMode,
         customTzOffsetMinutes: customOffset,
+        sessionName: sessionName.trim() || undefined,
+        createNewSession: true,
       });
     } finally {
       setStarting(false);
@@ -719,6 +727,25 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
             {wizardStep === 3 && (
               <div className="space-y-4 text-xs">
+                <label className="block space-y-1.5">
+                  <span className="font-medium text-[var(--cr-ink)]">
+                    {lang === 'fa' ? 'نام پوشه سشن جدید (اختیاری)' : 'New Session Folder Name (optional)'}
+                  </span>
+                  <input
+                    type="text"
+                    value={sessionName}
+                    onChange={(e) => setSessionName(e.target.value)}
+                    placeholder={`${profile?.symbol || 'SYMBOL'}_${startDate || 'session'}`}
+                    dir="ltr"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] font-mono"
+                  />
+                  <span className="block text-[11px] text-[var(--cr-muted)]">
+                    {lang === 'fa'
+                      ? 'با شروع سشن، همین لحظه یک پوشه مستقل ساخته می‌شود و تمام عکس‌ها و ژورنال داخل آن ذخیره می‌شوند.'
+                      : 'A dedicated session folder is created immediately on start so screenshots and journals stay isolated.'}
+                  </span>
+                </label>
+
                 <div className="p-4 rounded-xl bg-[var(--cr-surface-inset)] border border-[var(--cr-border)] space-y-2">
                   <div className="flex justify-between gap-2">
                     <span className="text-[var(--cr-muted)]">File</span>
@@ -780,6 +807,70 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 <span>{t(lang, 'rescan')}</span>
               </button>
             </div>
+            {deleteMsg && (
+              <div className="text-[11px] px-3 py-2 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] text-[var(--cr-ink)]">
+                {deleteMsg}
+              </div>
+            )}
+            {pendingDelete && (
+              <div className="p-4 rounded-xl border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] space-y-3 text-xs">
+                <div className="font-semibold text-[var(--cr-sl)]">
+                  {lang === 'fa'
+                    ? `حذف سشن «${pendingDelete.name}» (${pendingDelete.snapshotCount} عکس)`
+                    : `Delete session '${pendingDelete.name}' (${pendingDelete.snapshotCount} screenshots)`}
+                </div>
+                <p className="text-[11px] text-[var(--cr-ink)]">
+                  {lang === 'fa'
+                    ? 'آیا عکس‌های اسنپ‌شات داخل این سشن هم پاک شوند یا در پوشه archived_snapshots نگهداری شوند؟'
+                    : 'Should screenshots in this session also be deleted, or moved safely to archived_snapshots?'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = pendingDelete;
+                      setPendingDelete(null);
+                      void ipc
+                        .workspaceDeleteSave(target.name, true)
+                        .then(() => {
+                          setDeleteMsg(lang === 'fa' ? `سشن و عکس‌های ${target.name} حذف شدند.` : `Deleted '${target.name}' and its screenshots.`);
+                          return loadSaves();
+                        });
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--cr-sl)] text-white font-medium cursor-pointer"
+                  >
+                    {lang === 'fa' ? 'حذف سشن + عکس‌ها' : 'Delete Session & Screenshots'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = pendingDelete;
+                      setPendingDelete(null);
+                      void ipc
+                        .workspaceDeleteSave(target.name, false)
+                        .then((archived) => {
+                          setDeleteMsg(
+                            archived
+                              ? (lang === 'fa' ? `سشن حذف شد؛ عکس‌ها نگهداری شدند: ${archived}` : `Session deleted; screenshots kept at: ${archived}`)
+                              : (lang === 'fa' ? `سشن ${target.name} حذف شد.` : `Session '${target.name}' deleted.`)
+                          );
+                          return loadSaves();
+                        });
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] font-medium cursor-pointer"
+                  >
+                    {lang === 'fa' ? 'حذف سشن، نگهداری عکس‌ها' : 'Delete Session, Keep Screenshots'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDelete(null)}
+                    className="h-8 px-3 rounded-lg border border-[var(--cr-border)] text-[var(--cr-muted)] font-medium cursor-pointer"
+                  >
+                    {lang === 'fa' ? 'انصراف' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
             {saves.length === 0 ? (
               <p className="text-xs text-[var(--cr-muted)] p-4 rounded-xl bg-[var(--cr-surface-inset)]">
                 {t(lang, 'noSavedSessions')}
@@ -794,13 +885,23 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                         {sv.updatedUtc || '—'} · {sv.backupCount} backups · {sv.snapshotCount} snaps
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleSwitchSave(sv.name)}
-                      className="h-8 px-3.5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] font-medium cursor-pointer shrink-0"
-                    >
-                      {t(lang, 'openSession')}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchSave(sv.name)}
+                        className="h-8 px-3.5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] font-medium cursor-pointer"
+                      >
+                        {t(lang, 'openSession')}
+                      </button>
+                      <button
+                        type="button"
+                        title={lang === 'fa' ? 'حذف سشن' : 'Delete session'}
+                        onClick={() => setPendingDelete(sv)}
+                        className="h-8 w-8 rounded-lg border border-[var(--cr-border)] text-[var(--cr-sl)] inline-flex items-center justify-center cursor-pointer hover:bg-[var(--cr-sl-bg)]"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
