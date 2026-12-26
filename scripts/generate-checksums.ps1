@@ -125,14 +125,15 @@ if (-not $VerifyOnly) {
         New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllLines($OutFile, $lines, $utf8NoBom)
+    $content = ($lines -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($OutFile, $content, $utf8NoBom)
 
     if ($RepoManifestOut -ne $OutFile) {
         $repoOutDir = Split-Path -Parent $RepoManifestOut
         if (-not (Test-Path $repoOutDir)) {
             New-Item -ItemType Directory -Force -Path $repoOutDir | Out-Null
         }
-        [System.IO.File]::WriteAllLines($RepoManifestOut, $lines, $utf8NoBom)
+        [System.IO.File]::WriteAllText($RepoManifestOut, $content, $utf8NoBom)
     }
     Write-Host "Wrote SHA256SUMS.txt ($($lines.Count) entries) -> $OutFile"
     if ($RepoManifestOut -ne $OutFile) {
