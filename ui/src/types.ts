@@ -135,6 +135,42 @@ export interface AppSettings {
   keepBackups?: number;
   recordFullTrace?: boolean;
   dockStyleId?: string;
+  language?: 'en' | 'fa';
+  showBarModeToggle?: boolean;
+  barStepAtEnd?: boolean;
+  dailySavesEnabled?: boolean;
+  autoPauseEnabled?: boolean;
+  autoPausePrice?: number | null;
+  autoPauseUtcSec?: number | null;
+  autoPauseOnHighNews?: boolean;
+  lastStartDate?: string | null;
+}
+
+export interface CtfProfileDto {
+  path: string;
+  symbol: string;
+  fileLen: number;
+  digits: number;
+  pointSize: number;
+  examplePrice: string;
+  startDay: number;
+  endDay: number;
+  activeDays: number;
+  firstUtcSec: number;
+  lastUtcSec: number;
+  firstDateIso: string;
+  lastDateIso: string;
+  clockGuess: 'utc' | 'possible_broker_shifted' | 'unknown' | string;
+  is24_7: boolean;
+  recommendedTz: string;
+  warning: string | null;
+}
+
+export interface OutboxFailureInfo {
+  batchSeq: number;
+  count: number;
+  attempts: number;
+  reason: string;
 }
 
 export interface TraceSpan {

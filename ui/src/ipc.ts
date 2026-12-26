@@ -2,6 +2,7 @@ import type {
   AnchorState,
   AppSettings,
   BridgeStatusDto,
+  CtfProfileDto,
   DrawerLayout,
   DynamicHotkeyEntry,
   FileFilter,
@@ -10,6 +11,7 @@ import type {
   JournalToastToken,
   LocalCtfEntry,
   MemoryGovernorSnapshot,
+  OutboxFailureInfo,
   PickedFileResult,
   PluginInspectorSnapshot,
   PluginSummaryDto,
@@ -391,6 +393,9 @@ export const ipc = {
   replaySnapshot: () => tauriInvoke<ReplaySnapshot>('replay_snapshot'),
   replayScanLocalCtfs: (extraDir?: string) =>
     tauriInvoke<LocalCtfEntry[]>('replay_scan_local_ctfs', extraDir ? { extraDir } : {}),
+  replayInspectCtfProfile: (path: string) =>
+    tauriInvoke<CtfProfileDto>('replay_inspect_ctf_profile', { path }),
+  replayRetryFailedOutbox: () => tauriInvoke<number>('replay_retry_failed_outbox'),
   replayStartSimulation: (opts: {
     path: string;
     startDate?: string;
@@ -403,7 +408,7 @@ export const ipc = {
     tauriInvoke<null>('replay_open_chart', { timeframe }),
   replayOpenCtf: (path: string) => tauriInvoke<ReplaySnapshot>('replay_open_ctf', { path }),
   replayPlayPause: () => tauriInvoke<ReplaySnapshot>('replay_play_pause'),
-  replayStep: (opts: { ticks?: number; bars?: number; tfSeconds?: number }) =>
+  replayStep: (opts: { ticks?: number; bars?: number; tfSeconds?: number; barEnd?: boolean }) =>
     tauriInvoke<ReplaySnapshot>('replay_step', opts),
   replaySetSpeed: (speed: number) => tauriInvoke<ReplaySnapshot>('replay_set_speed', { speed }),
   replaySetSpeedMode: (mode: 'time' | 'ticks', value: number) =>
@@ -415,6 +420,8 @@ export const ipc = {
     tauriInvoke<ReplaySnapshot>('replay_restore_cursor', { cursor }),
 
   appSettingsGet: () => tauriInvoke<AppSettings>('app_settings_get'),
+  appSettingsUpdate: (patch: Partial<AppSettings>) =>
+    tauriInvoke<AppSettings>('app_settings_update', { patch }),
   replaySetTimezone: (mode: string, customOffsetMinutes = 0) =>
     tauriInvoke<AppSettings>('replay_set_timezone', { mode, customOffsetMinutes }),
 
@@ -566,6 +573,8 @@ export const ipc = {
     listenEvent<WorkspaceStatusDto>('workspace:changed', fn),
   listenPluginsVisibilityChanged: (fn: (e: SavePluginsConfig) => void) =>
     listenEvent<SavePluginsConfig>('plugins:visibility_changed', fn),
+  listenOutboxError: (fn: (e: OutboxFailureInfo | null) => void) =>
+    listenEvent<OutboxFailureInfo | null>('replay:outbox_error', fn),
 
   emitLocalToast: (text: string) =>
     emitPreviewEvent('toast:notice', { pluginId: null, text } satisfies ToastNoticeEvent),

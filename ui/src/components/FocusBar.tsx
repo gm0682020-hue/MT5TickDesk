@@ -16,12 +16,15 @@ import {
   StepForward,
 } from 'lucide-react';
 import type {
+  AppSettings,
   BridgeStatusDto,
   JournalRailState,
   MiniDockStylePreset,
   NewsEdgeStripeItem,
+  OutboxFailureInfo,
   PluginSummaryDto,
   ReplaySnapshot,
+  SavePluginsConfig,
   StudioTabId,
 } from '../types';
 import {
@@ -60,6 +63,11 @@ interface FocusBarProps {
   bridgeStatus: BridgeStatusDto;
   plugins: PluginSummaryDto[];
   themeVersion: number;
+  appSettings?: AppSettings;
+  savePluginsCfg?: SavePluginsConfig | null;
+  outboxError?: OutboxFailureInfo | null;
+  onRetryOutbox?: () => void;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => Promise<void>;
   collapsed: boolean;
   drawerOpen: boolean;
   isDock?: boolean;
@@ -98,6 +106,11 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   bridgeStatus,
   plugins,
   themeVersion,
+  appSettings,
+  savePluginsCfg,
+  outboxError,
+  onRetryOutbox,
+  onUpdateSettings,
   collapsed,
   drawerOpen: _drawerOpen,
   isDock = false,
@@ -577,6 +590,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
           </div>
         </div>
         {renderSpeedTray()}
+        {renderJournalRail()}
       </div>
     );
   }
@@ -708,14 +722,42 @@ export const FocusBar: React.FC<FocusBarProps> = ({
             </div>
           </div>
 
-          {/* Row 2: Ultra-clean Action Strip (only active backtest actions: Next / Save / Snap / News) */}
-          {(hasBarPluginWidgets || toastText) && (
+          {/* Row 2: Ultra-clean Action Strip (only active backtest actions: Next / Save / Snap / News + optional toggles) */}
+          {(hasBarPluginWidgets || toastText || outboxError || appSettings?.showBarModeToggle || appSettings?.autoPauseEnabled) && (
             <div className="h-9 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-2 overflow-hidden">
               <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} compact />
-                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} compact />
+                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                {appSettings?.showBarModeToggle && (
+                  <button
+                    type="button"
+                    onClick={() => void onUpdateSettings?.({ barStepAtEnd: !appSettings.barStepAtEnd })}
+                    title="Toggle candle step target: Bar Start vs Bar End"
+                    className="h-6 px-1.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[10px] font-mono text-[var(--cr-ink)] cursor-pointer shrink-0"
+                  >
+                    {appSettings.barStepAtEnd ? 'Bar End' : 'Bar Start'}
+                  </button>
+                )}
+                {appSettings?.autoPauseEnabled && (
+                  <span
+                    title="Auto-Pause is enabled (configure price/time in Settings)"
+                    className="h-6 px-1.5 rounded border border-[var(--cr-border)] bg-[var(--cr-be-bg)] text-[10px] font-mono text-[var(--cr-be)] inline-flex items-center shrink-0"
+                  >
+                    AP{appSettings.autoPausePrice ? `:${appSettings.autoPausePrice}` : ''}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {outboxError && onRetryOutbox && (
+                  <button
+                    type="button"
+                    onClick={onRetryOutbox}
+                    title={`MT5 failed batch #${outboxError.batchSeq}: ${outboxError.reason}`}
+                    className="h-6 px-2 rounded-md border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] text-[10px] font-semibold text-[var(--cr-sl)] cursor-pointer shrink-0"
+                  >
+                    Retry #{outboxError.batchSeq}
+                  </button>
+                )}
                 {toastText && (
                   <button
                     type="button"
@@ -726,8 +768,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                     {toastText}
                   </button>
                 )}
-                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} compact />
-                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} compact />
+                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
               </div>
             </div>
           )}

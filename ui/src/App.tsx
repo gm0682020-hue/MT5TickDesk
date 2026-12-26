@@ -4,6 +4,7 @@ import { FocusBar } from './components/FocusBar';
 import { StudioModal } from './components/StudioModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import { ipc, isTauriRuntime } from './ipc';
+import { applyDocumentLanguage } from './i18n';
 import { applySanitizedThemes } from './theme';
 import type {
   AppSettings,
@@ -11,6 +12,7 @@ import type {
   DrawerLayout,
   JournalRailState,
   NewsEdgeStripeItem,
+  OutboxFailureInfo,
   PluginSummaryDto,
   ReplaySnapshot,
   SavePluginsConfig,
@@ -81,6 +83,33 @@ export const App: React.FC = () => {
 
   const [sessionSavedPulse, setSessionSavedPulse] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [outboxError, setOutboxError] = useState<OutboxFailureInfo | null>(null);
+
+  useEffect(() => {
+    applyDocumentLanguage(appSettings.language === 'fa' ? 'fa' : 'en');
+  }, [appSettings.language]);
+
+  const handleUpdateSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      try {
+        const updated = await ipc.appSettingsUpdate(patch);
+        setAppSettings(updated);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    []
+  );
+
+  const handleRetryOutbox = useCallback(async () => {
+    try {
+      await ipc.replayRetryFailedOutbox();
+      setOutboxError(null);
+      showToast('Retried failed MT5 batch.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   // Browser-preview-only fallback dialog for opening .ctf when native dialog is absent
   const [previewCtfOpen, setPreviewCtfOpen] = useState(false);
@@ -186,6 +215,9 @@ export const App: React.FC = () => {
         ipc.listenSettingsChanged((evt) => {
           setAppSettings(evt);
         }),
+        ipc.listenOutboxError((evt) => {
+          setOutboxError(evt ?? null);
+        }),
         ipc.listenPluginsVisibilityChanged((cfg) => {
           setSavePluginsCfg(cfg);
         }),
@@ -263,13 +295,18 @@ export const App: React.FC = () => {
         if (!isTextEditable(document.activeElement)) void ipc.inputFocusSet(false);
       }, 0);
     };
+    const onBlur = () => {
+      void ipc.inputFocusSet(false);
+    };
     window.addEventListener('focusin', onFocusIn);
     window.addEventListener('focusout', onFocusOut);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('error', onErr);
       window.removeEventListener('unhandledrejection', onRej);
       window.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -537,17 +574,17 @@ export const App: React.FC = () => {
         return;
       }
       if (e.repeat) return;
-      if (e.key === 'Escape' && (speedMenuOpen || helpMenuOpen)) {
+      if (e.code === 'Escape' && (speedMenuOpen || helpMenuOpen)) {
         setSpeedMenuOpen(false);
         setHelpMenuOpen(false);
         return;
       }
-      if (e.key === ' ' && snapshot.symbol) {
+      if (e.code === 'Space' && snapshot.symbol) {
         e.preventDefault();
         void handlePlayPause();
         return;
       }
-      if (e.key === '.' && !e.shiftKey && !e.ctrlKey && !e.altKey && snapshot.symbol && snapshot.state !== 'Playing') {
+      if (e.code === 'Period' && !e.shiftKey && !e.ctrlKey && !e.altKey && snapshot.symbol && snapshot.state !== 'Playing') {
         e.preventDefault();
         void handleStep({ ticks: 1 });
         return;
@@ -556,11 +593,29 @@ export const App: React.FC = () => {
         e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock';
       if (isModifierOnly) return;
 
-      const normalized = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      // Use physical e.code so Persian/non-US layouts and Shift+key map reliably
+      let normalized: string;
+      if (e.code.startsWith('Key') && e.code.length === 4) {
+        normalized = e.code.slice(3);
+      } else if (e.code.startsWith('Digit') && e.code.length === 6) {
+        normalized = e.code.slice(5);
+      } else if (e.code === 'Period') {
+        normalized = '.';
+      } else if (e.code === 'Space') {
+        normalized = 'Space';
+      } else if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+        normalized = 'Enter';
+      } else if (e.code === 'Escape') {
+        normalized = 'Escape';
+      } else {
+        normalized = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      }
       if (normalized === 'Enter' || (e.ctrlKey && normalized === 'Z')) {
         e.preventDefault();
       }
-      void ipc.hotkeyDispatchLocal(normalized, e.ctrlKey, e.shiftKey, e.altKey).catch(() => {});
+      void ipc.hotkeyDispatchLocal(normalized, e.ctrlKey, e.shiftKey, e.altKey).catch((err) => {
+        void ipc.logUiEvent('WARN', `Hotkey dispatch failed (${normalized}): ${String(err)}`, 'ui');
+      });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -587,6 +642,7 @@ export const App: React.FC = () => {
           bridgeStatus={bridgeStatus}
           plugins={plugins}
           appSettings={appSettings}
+          onUpdateSettings={handleUpdateSettings}
           onTimezoneChange={handleTimezoneChange}
           onStartSimulation={handleStartSimulation}
           onOpenCtf={() => void handleOpenCtf()}
@@ -602,6 +658,11 @@ export const App: React.FC = () => {
             bridgeStatus={bridgeStatus}
             plugins={plugins}
             themeVersion={themeVersion}
+            appSettings={appSettings}
+            savePluginsCfg={savePluginsCfg}
+            outboxError={outboxError}
+            onRetryOutbox={() => void handleRetryOutbox()}
+            onUpdateSettings={handleUpdateSettings}
             collapsed={collapsed}
             drawerOpen={mode === 'FocusBarWithDrawer'}
             isDock={mode === 'FocusBarWithDrawer' && drawerLayout === 'dock'}
@@ -704,6 +765,7 @@ export const App: React.FC = () => {
               plugins={plugins}
               themeVersion={themeVersion}
               layout={drawerLayout}
+              savePluginsCfg={savePluginsCfg}
               forcedTabKey={forcedDrawerTab}
               onConsumeForcedTab={() => setForcedDrawerTab(null)}
               onToggleLayout={() => {
@@ -739,6 +801,8 @@ export const App: React.FC = () => {
           bridgeStatus={bridgeStatus}
           plugins={plugins}
           appSettings={appSettings}
+          savePluginsCfg={savePluginsCfg}
+          onUpdateSettings={handleUpdateSettings}
           onTimezoneChange={handleTimezoneChange}
           themeVersion={themeVersion}
           anchored={anchored}

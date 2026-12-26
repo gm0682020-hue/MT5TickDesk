@@ -125,13 +125,19 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     };
   }, [pluginId, widgetId]);
 
-  // Forward iframe -> host postMessage straight to plugin_rpc
+  // Forward iframe -> host postMessage straight to plugin_rpc (intercepting focus reports)
   useEffect(() => {
+    let iframeFocused = false;
     const onWindowMessage = (event: MessageEvent) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
         return;
       }
       if (event.data === undefined || event.data === null) return;
+      if (typeof event.data === 'object' && (event.data as { type?: string }).type === 'cr:focus') {
+        iframeFocused = Boolean((event.data as { focused?: boolean }).focused);
+        void ipc.inputFocusSet(iframeFocused);
+        return;
+      }
       void ipc.pluginRpc({
         pluginId,
         widgetId,
@@ -141,6 +147,9 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     window.addEventListener('message', onWindowMessage);
     return () => {
       window.removeEventListener('message', onWindowMessage);
+      if (iframeFocused) {
+        void ipc.inputFocusSet(false);
+      }
     };
   }, [pluginId, widgetId]);
 

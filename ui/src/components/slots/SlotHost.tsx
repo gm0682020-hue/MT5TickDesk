@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { ipc } from '../../ipc';
-import type { PluginSummaryDto, UiSlot } from '../../types';
+import type { PluginSummaryDto, SavePluginsConfig, UiSlot } from '../../types';
+import { PluginErrorBoundary } from '../PluginErrorBoundary';
 import { DeclarativeSlot } from './DeclarativeSlot';
 import { SandboxedIframeSlot } from './SandboxedIframeSlot';
 
@@ -9,6 +10,8 @@ interface SlotHostProps {
   plugins: PluginSummaryDto[];
   themeVersion: number;
   compact?: boolean;
+  surface?: 'mini' | 'expanded' | 'drawer' | 'settings';
+  savePluginsCfg?: SavePluginsConfig | null;
   filterWidget?: (pluginId: string, widgetId: string) => boolean;
   className?: string;
 }
@@ -18,11 +21,21 @@ export const SlotHost: React.FC<SlotHostProps> = ({
   plugins,
   themeVersion,
   compact = false,
+  surface,
+  savePluginsCfg,
   filterWidget,
   className = '',
 }) => {
   const contributions = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    const policy = savePluginsCfg?.plugins?.[plugin.id];
+    if (policy && surface) {
+      if (!policy.enabled) return [];
+      if (surface === 'mini' && !policy.mini) return [];
+      if (surface === 'expanded' && !policy.expanded) return [];
+      if (surface === 'drawer' && !policy.drawer) return [];
+      if (surface === 'settings' && !policy.settings) return [];
+    }
     return plugin.contributes.ui
       .filter((u) => u.slot === slot && (!filterWidget || filterWidget(plugin.id, u.id)))
       .map((u) => ({ plugin, contribution: u }));
@@ -54,15 +67,16 @@ export const SlotHost: React.FC<SlotHostProps> = ({
         const key = `${plugin.id}:${contribution.id}`;
         if (contribution.mode === 'iframe' && contribution.entry) {
           return (
-            <SandboxedIframeSlot
-              key={key}
-              pluginId={plugin.id}
-              widgetId={contribution.id}
-              entry={contribution.entry}
-              title={contribution.title}
-              themeVersion={themeVersion}
-              className="min-h-[160px]"
-            />
+            <PluginErrorBoundary key={key} label={plugin.name}>
+              <SandboxedIframeSlot
+                pluginId={plugin.id}
+                widgetId={contribution.id}
+                entry={contribution.entry}
+                title={contribution.title}
+                themeVersion={themeVersion}
+                className="min-h-[160px]"
+              />
+            </PluginErrorBoundary>
           );
         }
 
@@ -71,13 +85,14 @@ export const SlotHost: React.FC<SlotHostProps> = ({
           return null;
         }
         return (
-          <DeclarativeSlot
-            key={key}
-            pluginId={plugin.id}
-            widgetId={contribution.id}
-            node={spec}
-            compact={compact}
-          />
+          <PluginErrorBoundary key={key} label={plugin.name}>
+            <DeclarativeSlot
+              pluginId={plugin.id}
+              widgetId={contribution.id}
+              node={spec}
+              compact={compact}
+            />
+          </PluginErrorBoundary>
         );
       })}
     </div>

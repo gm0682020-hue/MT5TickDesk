@@ -1,23 +1,42 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, FolderOpen, PanelTop, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  FolderOpen,
+  History,
+  PanelTop,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  TriangleAlert,
+} from 'lucide-react';
 import { ipc, isTauriRuntime } from '../ipc';
+import { t, type AppLang } from '../i18n';
 import type {
   AppSettings,
   BridgeStatusDto,
+  CtfProfileDto,
   LocalCtfEntry,
   PluginSummaryDto,
   ReplaySnapshot,
   StudioTabId,
+  WorkspaceSaveSummary,
 } from '../types';
 import { formatIsoDateTime, TZ_PRESETS } from '../utils/time';
+import { InfoTip } from './InfoTip';
 
-const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1', 'H4', 'D1'];
+const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+
+type HomeView = 'home' | 'new' | 'load';
 
 interface WorkspaceHomeProps {
   snapshot: ReplaySnapshot;
   bridgeStatus: BridgeStatusDto;
   plugins: PluginSummaryDto[];
   appSettings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
   onStartSimulation: (opts: {
     path: string;
@@ -37,21 +56,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   bridgeStatus,
   plugins,
   appSettings,
-  onTimezoneChange,
+  onUpdateSettings,
+  onTimezoneChange: _onTimezoneChange,
   onStartSimulation,
   onOpenCtf,
   onEnterFocusBar,
   onOpenStudio,
 }) => {
+  const lang: AppLang = appSettings.language === 'fa' ? 'fa' : 'en';
+  const [view, setView] = useState<HomeView>('home');
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+
   const [archives, setArchives] = useState<LocalCtfEntry[]>([]);
   const [scanning, setScanning] = useState(false);
-  const [selectedPath, setSelectedPath] = useState('');
-  const [startDate, setStartDate] = useState('');
+  const [selectedPath, setSelectedPath] = useState(appSettings.lastCtfPath || '');
+  const [profile, setProfile] = useState<CtfProfileDto | null>(null);
+  const [profiling, setProfiling] = useState(false);
+  const [startDate, setStartDate] = useState(appSettings.lastStartDate || '');
   const [timeframe, setTimeframe] = useState(appSettings.lastTimeframe || 'M5');
   const [warmupDays, setWarmupDays] = useState(appSettings.lastWarmupDays ?? 7);
   const [tzMode, setTzMode] = useState(appSettings.tzMode || 'NY_CLOSE_EET');
   const [customOffset, setCustomOffset] = useState(appSettings.customTzOffsetMinutes || 0);
   const [starting, setStarting] = useState(false);
+
+  const [saves, setSaves] = useState<WorkspaceSaveSummary[]>([]);
+  const [loadingSaves, setLoadingSaves] = useState(false);
 
   useEffect(() => {
     setTzMode(appSettings.tzMode || 'NY_CLOSE_EET');
@@ -65,6 +94,29 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     appSettings.lastWarmupDays,
   ]);
 
+  const inspectFile = async (path: string) => {
+    if (!path || !isTauriRuntime()) {
+      setProfile(null);
+      return;
+    }
+    setProfiling(true);
+    try {
+      const p = await ipc.replayInspectCtfProfile(path);
+      setProfile(p);
+      // Auto-recommend fixed UTC for 24/7 crypto or broker-shifted files
+      if (p.recommendedTz && p.recommendedTz !== tzMode && (p.is24_7 || p.clockGuess === 'possible_broker_shifted')) {
+        setTzMode(p.recommendedTz);
+      }
+      if (!startDate && p.firstDateIso && p.lastDateIso) {
+        setStartDate(defaultMidDate(p.firstDateIso, p.lastDateIso));
+      }
+    } catch {
+      setProfile(null);
+    } finally {
+      setProfiling(false);
+    }
+  };
+
   const scanArchives = async (extraDir?: string) => {
     setScanning(true);
     try {
@@ -77,17 +129,32 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         const picked = remembered ?? list[0];
         setSelectedPath(picked.path);
         setStartDate(defaultMidDate(picked.startDate, picked.endDate));
+        void inspectFile(picked.path);
       }
     } finally {
       setScanning(false);
     }
   };
 
-  useEffect(() => {
-    void scanArchives();
-  }, []);
+  const loadSaves = async () => {
+    setLoadingSaves(true);
+    try {
+      const ws = await ipc.workspaceStatus();
+      setSaves(ws.saves ?? []);
+    } catch {
+      setSaves([]);
+    } finally {
+      setLoadingSaves(false);
+    }
+  };
 
-  const selectedEntry = archives.find((a) => a.path === selectedPath) ?? null;
+  useEffect(() => {
+    if (view === 'new' && archives.length === 0) {
+      void scanArchives();
+    } else if (view === 'load') {
+      void loadSaves();
+    }
+  }, [view]);
 
   const handleSelectArchive = (path: string) => {
     setSelectedPath(path);
@@ -95,6 +162,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     if (entry) {
       setStartDate(defaultMidDate(entry.startDate, entry.endDate));
     }
+    void inspectFile(path);
   };
 
   const handleBrowseFolder = async () => {
@@ -102,22 +170,37 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
       onOpenCtf();
       return;
     }
-    const picked = await ipc.fsPickFolder('Select Historical .ctf Data Folder');
+    const picked = await ipc.fsPickFolder(t(lang, 'browseFolder'));
     if (picked) {
       await scanArchives(picked.path);
     }
   };
 
-  const handleStart = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPath) {
+  const handleBrowseFile = async () => {
+    if (!isTauriRuntime()) {
       onOpenCtf();
+      return;
+    }
+    const picked = await ipc.fsPickOpen(
+      [{ name: 'Tick Archive (.ctf)', extensions: ['ctf'] }],
+      t(lang, 'browseFile')
+    );
+    if (picked) {
+      setSelectedPath(picked.path);
+      void inspectFile(picked.path);
+    }
+  };
+
+  const handleStart = async (overridePath?: string) => {
+    const targetPath = overridePath ?? selectedPath;
+    if (!targetPath) {
+      void handleBrowseFile();
       return;
     }
     setStarting(true);
     try {
       await onStartSimulation({
-        path: selectedPath,
+        path: targetPath,
         startDate,
         timeframe,
         warmupDays,
@@ -129,395 +212,523 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     }
   };
 
+  const handleSwitchSave = async (name: string) => {
+    try {
+      await ipc.workspaceSwitchSave(name);
+      onEnterFocusBar();
+    } catch {
+      onOpenStudio('session');
+    }
+  };
+
   const activeCount = plugins.filter((p) => p.enabled).length;
   const hasSession = Boolean(snapshot.symbol);
   const mt5Connected = bridgeStatus.status === 'Connected';
+  const canRepeat = Boolean(appSettings.lastCtfPath);
+  const selectedEntry = archives.find((a) => a.path === selectedPath) ?? null;
 
   return (
     <div className="h-full w-full bg-[var(--cr-bg)] text-[var(--cr-ink)] flex flex-col overflow-hidden">
-      {/* TradeMetrix-authentic flat header */}
-      <header className="h-14 border-b border-[var(--cr-border)] bg-[var(--cr-surface)] px-8 flex items-center justify-between shrink-0">
-        <span className="text-[17px] font-bold tracking-tight text-[var(--cr-ink)] whitespace-nowrap">
-          MT5TickDesk
-        </span>
+      {/* Simple Flat Header */}
+      <header className="h-14 border-b border-[var(--cr-border)] bg-[var(--cr-surface)] px-6 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          {view !== 'home' && (
+            <button
+              type="button"
+              onClick={() => {
+                setView('home');
+                setWizardStep(1);
+              }}
+              className="h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:bg-[var(--cr-surface-subtle)] text-xs inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft size={13} className={lang === 'fa' ? 'rotate-180' : ''} />
+              <span>{t(lang, 'back')}</span>
+            </button>
+          )}
+          <span className="text-[17px] font-bold tracking-tight text-[var(--cr-ink)] whitespace-nowrap">
+            {t(lang, 'appName')}
+          </span>
+        </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => onOpenStudio('session')}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-[var(--cr-muted)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] cursor-pointer transition-colors"
+            title={mt5Connected ? t(lang, 'mt5Connected') : t(lang, 'mt5WaitingHint')}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-2 h-2 rounded-full ${
                 mt5Connected ? 'bg-[var(--cr-tp)]' : 'bg-[var(--cr-be)]'
               }`}
             />
-            <span>{mt5Connected ? 'MT5 Connected' : 'Waiting for MT5'}</span>
+            <span>{mt5Connected ? t(lang, 'mt5Connected') : t(lang, 'mt5Waiting')}</span>
+          </button>
+
+          {/* Instant Bilingual Toggle (EN / FA) */}
+          <button
+            type="button"
+            onClick={() => void onUpdateSettings({ language: lang === 'fa' ? 'en' : 'fa' })}
+            className="h-7 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-[11px] font-semibold text-[var(--cr-ink)] cursor-pointer"
+            title="Switch Language / تغییر زبان"
+          >
+            {lang === 'fa' ? 'EN' : 'فارسی'}
           </button>
 
           {hasSession && (
             <button
               type="button"
               onClick={onEnterFocusBar}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
+              className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <PanelTop size={14} />
-              <span>Focus Bar</span>
+              <PanelTop size={13} />
+              <span>{t(lang, 'focusBarBtn')}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => onOpenStudio('plugins')}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
-          >
-            <SlidersHorizontal size={14} />
-            <span>Plugins</span>
-          </button>
         </div>
       </header>
 
-      {/* Main Self-Explanatory Soft4FX-Style Setup Grid */}
-      <main className="flex-1 min-h-0 overflow-y-auto px-8 py-5">
-        <div className="w-full max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-5 items-start">
-          {/* Primary Card: New Historical Replay */}
-          <form
-            onSubmit={handleStart}
-            className="bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-2xl p-5 space-y-4"
-          >
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight text-[var(--cr-ink)]">
-                New Historical Replay
-              </h1>
-              <p className="text-xs text-[var(--cr-muted)] mt-1">
-                Pick your historical tick data and starting date to open a live replay chart inside MetaTrader 5.
-              </p>
+      {/* Main Content */}
+      <main className="flex-1 min-h-0 overflow-y-auto px-6 py-8 flex items-start justify-center">
+        {view === 'home' && (
+          <div className="w-full max-w-xl my-auto flex flex-col gap-4">
+            {!mt5Connected && (
+              <div className="px-4 py-3 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-be-bg)] text-xs text-[var(--cr-be)] flex items-center gap-2.5">
+                <TriangleAlert size={15} className="shrink-0" />
+                <span>{t(lang, 'mt5WaitingHint')}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setView('new');
+                setWizardStep(1);
+              }}
+              className="w-full p-5 rounded-xl border border-[var(--cr-border)] hover:border-[var(--cr-ink)] bg-[var(--cr-surface)] text-start flex items-center justify-between gap-4 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-4 min-w-0">
+                <span className="w-11 h-11 rounded-xl bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] inline-flex items-center justify-center shrink-0">
+                  <Play size={18} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-base font-semibold text-[var(--cr-ink)]">
+                    {t(lang, 'startNewSession')}
+                  </div>
+                  <div className="text-xs text-[var(--cr-muted)] mt-0.5">
+                    {t(lang, 'startNewSessionDesc')}
+                  </div>
+                </div>
+              </div>
+              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${lang === 'fa' ? 'rotate-180' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setView('load')}
+              className="w-full p-5 rounded-xl border border-[var(--cr-border)] hover:border-[var(--cr-ink)] bg-[var(--cr-surface)] text-start flex items-center justify-between gap-4 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-4 min-w-0">
+                <span className="w-11 h-11 rounded-xl bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] inline-flex items-center justify-center shrink-0">
+                  <History size={18} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-base font-semibold text-[var(--cr-ink)]">
+                    {t(lang, 'loadPrevSession')}
+                  </div>
+                  <div className="text-xs text-[var(--cr-muted)] mt-0.5">
+                    {t(lang, 'loadPrevSessionDesc')}
+                  </div>
+                </div>
+              </div>
+              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${lang === 'fa' ? 'rotate-180' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenStudio('session')}
+              className="w-full p-5 rounded-xl border border-[var(--cr-border)] hover:border-[var(--cr-ink)] bg-[var(--cr-surface)] text-start flex items-center justify-between gap-4 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-4 min-w-0">
+                <span className="w-11 h-11 rounded-xl bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] inline-flex items-center justify-center shrink-0">
+                  <SlidersHorizontal size={18} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-base font-semibold text-[var(--cr-ink)]">
+                    {t(lang, 'settings')}
+                  </div>
+                  <div className="text-xs text-[var(--cr-muted)] mt-0.5">
+                    {t(lang, 'settingsDesc')}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-[var(--cr-muted)] shrink-0">
+                {activeCount} {t(lang, 'pluginsActive')}
+              </span>
+            </button>
+
+            {canRepeat && (
+              <div className="pt-1 flex items-center justify-between text-xs text-[var(--cr-muted)] px-1">
+                <button
+                  type="button"
+                  disabled={starting}
+                  onClick={() => void handleStart(appSettings.lastCtfPath ?? undefined)}
+                  className="inline-flex items-center gap-1.5 text-[var(--cr-ink)] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw size={13} />
+                  <span>{t(lang, 'repeatLastSetup')}</span>
+                </button>
+                <span className="font-mono text-[11px] truncate max-w-[260px]" dir="ltr">
+                  {appSettings.lastTimeframe} · {appSettings.tzMode}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {view === 'new' && (
+          <div className="w-full max-w-2xl rounded-2xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-6 space-y-5">
+            {/* Stepper Header */}
+            <div className="flex items-center gap-2 text-xs">
+              {([1, 2, 3] as const).map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  onClick={() => step <= wizardStep && setWizardStep(step)}
+                  className={`flex-1 py-2 px-2 rounded-lg text-center font-medium transition-colors ${
+                    wizardStep === step
+                      ? 'bg-[var(--cr-primary)] text-[var(--cr-primary-ink)]'
+                      : step < wizardStep
+                        ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] cursor-pointer'
+                        : 'bg-[var(--cr-surface-inset)] text-[var(--cr-subtle-ink)]'
+                  }`}
+                >
+                  {step === 1
+                    ? t(lang, 'step1Title')
+                    : step === 2
+                      ? t(lang, 'step2Title')
+                      : t(lang, 'step3Title')}
+                </button>
+              ))}
             </div>
 
-            {/* Step 1: Historical Data */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="sim-archive-select"
-                  className="text-xs font-medium text-[var(--cr-ink)]"
-                >
-                  1. Historical Symbol (.ctf)
-                </label>
-                <div className="flex items-center gap-2 text-[11px]">
+            {wizardStep === 1 && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void scanArchives()}
-                    className="inline-flex items-center gap-1 text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer"
-                    title="Rescan local folders"
+                    onClick={() => void handleBrowseFile()}
+                    className="h-9 px-3.5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <RefreshCw size={11} className={scanning ? 'animate-spin' : ''} />
-                    <span>Rescan</span>
+                    <FolderOpen size={14} />
+                    <span>{t(lang, 'browseFile')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleBrowseFolder()}
-                    className="text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] font-medium cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Add Folder
+                    <FolderOpen size={14} />
+                    <span>{t(lang, 'browseFolder')}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenCtf}
-                    className="text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] font-medium cursor-pointer"
+                    onClick={() => void scanArchives()}
+                    className="h-9 px-3 rounded-lg border border-[var(--cr-border)] text-xs inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Pick File
+                    <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
+                    <span>{t(lang, 'rescan')}</span>
                   </button>
                 </div>
-              </div>
 
-              {archives.length > 0 ? (
-                <select
-                  id="sim-archive-select"
-                  value={selectedPath}
-                  onChange={(e) => handleSelectArchive(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono text-[var(--cr-ink)] focus-visible:outline-none focus-visible:border-[var(--cr-ink)]"
-                >
-                  {archives.map((a) => (
-                    <option key={a.path} value={a.path}>
-                      {a.symbol} · {a.startDate} to {a.endDate} ({Math.round(a.sizeMb)} MB)
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenCtf}
-                  className="w-full h-9 px-3 rounded-lg border border-dashed border-[var(--cr-border-hover)] bg-[var(--cr-surface-inset)] text-xs text-[var(--cr-muted)] hover:text-[var(--cr-ink)] inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <FolderOpen size={14} />
-                  <span>{scanning ? 'Scanning historical files...' : 'Select a .ctf tick file'}</span>
-                </button>
-              )}
+                {archives.length === 0 ? (
+                  <p className="text-xs text-[var(--cr-muted)] p-4 rounded-xl bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
+                    {t(lang, 'noFilesFound')}
+                  </p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto border border-[var(--cr-border)] rounded-xl divide-y divide-[var(--cr-border-soft)]">
+                    {archives.map((item) => {
+                      const active = item.path === selectedPath;
+                      return (
+                        <button
+                          key={item.path}
+                          type="button"
+                          onClick={() => handleSelectArchive(item.path)}
+                          className={`w-full px-4 py-2.5 flex items-center justify-between text-start text-xs cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--cr-surface-subtle)] font-semibold text-[var(--cr-ink)]'
+                              : 'hover:bg-[var(--cr-surface-inset)] text-[var(--cr-ink-secondary)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono text-[var(--cr-ink)]" dir="ltr">{item.symbol}</span>
+                            <span className="ms-2 text-[11px] text-[var(--cr-muted)]" dir="ltr">
+                              {item.startDate} → {item.endDate}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-[var(--cr-muted)] shrink-0" dir="ltr">
+                            {item.sizeMb.toFixed(1)} MB
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-              {selectedEntry && (
-                <p className="text-[11px] font-mono text-[var(--cr-muted)] truncate" title={selectedEntry.path}>
-                  Available: {selectedEntry.startDate} to {selectedEntry.endDate} · {selectedEntry.digits} digits
-                </p>
-              )}
-              {isThinLiquidityDate(startDate) && (
-                <p className="text-[11px] text-[var(--cr-ink-secondary)] border-l-2 border-[var(--cr-border-hover)] pl-2">
-                  Weekend or holiday date selected — raw tick feed may have gaps, flat bars, and wide spreads.
-                </p>
-              )}
-            </div>
+                {/* MT5 Simulator-style Live Green File Preview + Telegram Auto-Detection */}
+                {(profiling || profile) && (
+                  <div className="p-4 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] space-y-2 text-xs">
+                    {profiling ? (
+                      <div className="text-[var(--cr-muted)]">Checking file clock & range...</div>
+                    ) : profile && (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[var(--cr-tp)] inline-flex items-center gap-1.5">
+                            <CheckCircle2 size={14} />
+                            <span>
+                              {t(lang, 'availableData')}:{' '}
+                              <span className="font-mono" dir="ltr">
+                                {profile.firstDateIso} → {profile.lastDateIso}
+                              </span>{' '}
+                              ({profile.activeDays} {t(lang, 'activeDays')})
+                            </span>
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-[var(--cr-surface)] border border-[var(--cr-border)] font-mono text-[11px]" dir="ltr">
+                            {t(lang, 'digitsLabel')}: {profile.digits} (e.g. {profile.examplePrice}) · {t(lang, 'pointLabel')}: {profile.pointSize}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--cr-ink-secondary)]">
+                          {profile.clockGuess === 'utc'
+                            ? t(lang, 'clockUtc')
+                            : profile.clockGuess === 'possible_broker_shifted'
+                              ? t(lang, 'clockShifted')
+                              : t(lang, 'clockUnknown')}
+                        </div>
+                        {profile.warning && (
+                          <div className="p-2 rounded-lg bg-[var(--cr-be-bg)] text-[var(--cr-be)] text-[11px] flex items-start gap-2">
+                            <TriangleAlert size={13} className="mt-0.5 shrink-0" />
+                            <span>{profile.is24_7 ? t(lang, 'cryptoWarning') : profile.warning}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
 
-            {/* Step 2: Start Date & Warm-up */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="sim-start-date"
-                  className="block text-xs font-medium text-[var(--cr-ink)]"
-                >
-                  2. Start Date
-                </label>
-                <input
-                  id="sim-start-date"
-                  type="date"
-                  value={startDate}
-                  min={selectedEntry?.startDate}
-                  max={selectedEntry?.endDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono text-[var(--cr-ink)] tabular-nums"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="sim-warmup-days"
-                  className="block text-xs font-medium text-[var(--cr-ink)]"
-                >
-                  Warm-up History (days)
-                </label>
-                <input
-                  id="sim-warmup-days"
-                  type="number"
-                  min={0}
-                  max={60}
-                  value={warmupDays}
-                  onChange={(e) => setWarmupDays(Math.max(0, Math.min(60, Number(e.target.value) || 0)))}
-                  className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono text-[var(--cr-ink)] tabular-nums"
-                />
-              </div>
-            </div>
-
-            {/* Step 3: Chart Timeframe & Timezone */}
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-[var(--cr-ink)]">
-                3. Initial Chart Timeframe
-              </span>
-              <div className="grid grid-cols-6 bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
-                {TIMEFRAMES.map((tf) => (
+                <div className="flex justify-end">
                   <button
-                    key={tf}
                     type="button"
-                    onClick={() => setTimeframe(tf)}
-                    className={`h-7 rounded-md text-xs font-mono font-medium cursor-pointer transition-colors ${
-                      timeframe === tf
-                        ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]'
-                        : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)]'
-                    }`}
+                    disabled={!selectedPath}
+                    onClick={() => setWizardStep(2)}
+                    className="h-9 px-5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-semibold cursor-pointer disabled:opacity-40"
                   >
-                    {tf}
+                    {t(lang, 'next')}
                   </button>
-                ))}
-              </div>
-            </div>
-
-            <div
-              className={
-                tzMode === 'CUSTOM_OFFSET'
-                  ? 'grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_120px] gap-3 items-end'
-                  : 'space-y-1.5'
-              }
-            >
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="sim-tz-select"
-                  className="block text-xs font-medium text-[var(--cr-ink)]"
-                >
-                  4. Chart Timezone
-                </label>
-                <select
-                  id="sim-tz-select"
-                  value={tzMode}
-                  onChange={(e) => {
-                    const nextMode = e.target.value;
-                    setTzMode(nextMode);
-                    void onTimezoneChange(nextMode, customOffset);
-                  }}
-                  className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)] focus-visible:outline-none focus-visible:border-[var(--cr-ink)] cursor-pointer"
-                >
-                  {TZ_PRESETS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {tzMode === 'CUSTOM_OFFSET' && (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="sim-tz-offset"
-                    className="block text-xs font-medium text-[var(--cr-ink)]"
-                  >
-                    Offset (min)
-                  </label>
-                  <input
-                    id="sim-tz-offset"
-                    type="number"
-                    min={-720}
-                    max={840}
-                    value={customOffset}
-                    onChange={(e) => {
-                      const v = Math.max(-720, Math.min(840, Number(e.target.value) || 0));
-                      setCustomOffset(v);
-                      void onTimezoneChange('CUSTOM_OFFSET', v);
-                    }}
-                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono tabular-nums text-[var(--cr-ink)]"
-                  />
                 </div>
-              )}
-            </div>
-
-            {/* Action CTA */}
-            <button
-              type="submit"
-              disabled={starting}
-              className="w-full h-10 rounded-xl bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
-            >
-              <span>{starting ? 'Loading historical candles...' : 'Start Replay'}</span>
-              {!starting && <ArrowRight size={16} />}
-            </button>
-          </form>
-
-          {/* Side Card: Quick Guide & Resume */}
-          <div className="space-y-4">
-            {hasSession && (
-              <div className="bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-2xl p-5 space-y-3">
-                <div className="text-sm font-semibold text-[var(--cr-ink)]">
-                  Active Session · {snapshot.symbol}
-                </div>
-                <div className="text-xs font-mono tabular-nums text-[var(--cr-muted)]">
-                  {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
-                </div>
-                <button
-                  type="button"
-                  onClick={onEnterFocusBar}
-                  className="w-full h-9 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <PanelTop size={14} />
-                  <span>Return to Focus Bar</span>
-                </button>
               </div>
             )}
 
-            <div className="bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-2xl p-5 space-y-3.5">
-              <div className="text-sm font-semibold text-[var(--cr-ink)]">
-                How It Works
-              </div>
-              <ol className="space-y-2.5 text-xs text-[var(--cr-ink-secondary)] list-decimal list-inside">
-                <li>
-                  In MT5, attach <span className="font-mono text-[var(--cr-ink)]">Expert Advisors -&gt; MT5TickDesk</span> to one idle chart with <span className="font-medium text-[var(--cr-ink)]">Allow DLL imports</span> enabled.
-                </li>
-                <li>
-                  Pick a historical symbol, start date, warm-up days, and timeframe, then click <span className="font-medium text-[var(--cr-ink)]">Start Replay</span>.
-                </li>
-                <li>
-                  A native MT5 chart opens with candles pre-loaded. Use <span className="font-mono text-[var(--cr-ink)]">Space</span> to Play/Pause and <span className="font-mono text-[var(--cr-ink)]">.</span> to step ticks.
-                </li>
-              </ol>
+            {wizardStep === 2 && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-[var(--cr-ink)]">{t(lang, 'startDate')}</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      min={profile?.firstDateIso || selectedEntry?.startDate || undefined}
+                      max={profile?.lastDateIso || selectedEntry?.endDate || undefined}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      dir="ltr"
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] font-mono"
+                    />
+                  </label>
 
-              <div className="pt-3 border-t border-[var(--cr-border-soft)] flex items-center justify-between text-xs">
-                <span className="text-[var(--cr-muted)]">
-                  Plugins: <span className="text-[var(--cr-ink)] tabular-nums">{activeCount}/{plugins.length}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onOpenStudio('plugins')}
-                  className="font-medium text-[var(--cr-ink)] hover:underline cursor-pointer"
-                >
-                  Manage plugins
-                </button>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-[var(--cr-ink)] inline-flex items-center gap-1.5">
+                      <span>{t(lang, 'timezone')}</span>
+                      <InfoTip text={t(lang, 'timezoneTip')} />
+                    </span>
+                    <select
+                      value={tzMode}
+                      onChange={(e) => setTzMode(e.target.value)}
+                      dir="ltr"
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)]"
+                    >
+                      {TZ_PRESETS.map((z) => (
+                        <option key={z.value} value={z.value}>{z.label}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-[var(--cr-ink)] inline-flex items-center gap-1.5">
+                      <span>{t(lang, 'timeframe')}</span>
+                      <InfoTip text={t(lang, 'timeframeTip')} />
+                    </span>
+                    <select
+                      value={timeframe}
+                      onChange={(e) => setTimeframe(e.target.value)}
+                      dir="ltr"
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] font-mono"
+                    >
+                      {TIMEFRAMES.map((tf) => (
+                        <option key={tf} value={tf}>{tf}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-[var(--cr-ink)] inline-flex items-center gap-1.5">
+                      <span>{t(lang, 'warmupDays')}</span>
+                      <InfoTip text={t(lang, 'warmupTip')} />
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={warmupDays}
+                      onChange={(e) => setWarmupDays(Math.max(0, Math.min(60, Number(e.target.value) || 0)))}
+                      dir="ltr"
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] font-mono"
+                    />
+                  </label>
+                </div>
+
+                {tzMode === 'CUSTOM_OFFSET' && (
+                  <label className="block space-y-1.5 max-w-xs">
+                    <span className="font-medium text-[var(--cr-ink)]">Custom UTC Offset (minutes)</span>
+                    <input
+                      type="number"
+                      min={-720}
+                      max={840}
+                      step={15}
+                      value={customOffset}
+                      onChange={(e) => setCustomOffset(Number(e.target.value) || 0)}
+                      dir="ltr"
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] font-mono"
+                    />
+                  </label>
+                )}
+
+                <div className="flex justify-between pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep(1)}
+                    className="h-9 px-4 rounded-lg border border-[var(--cr-border)] font-medium cursor-pointer"
+                  >
+                    {t(lang, 'back')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep(3)}
+                    className="h-9 px-5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] font-semibold cursor-pointer"
+                  >
+                    {t(lang, 'next')}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+
+            {wizardStep === 3 && (
+              <div className="space-y-4 text-xs">
+                <div className="p-4 rounded-xl bg-[var(--cr-surface-inset)] border border-[var(--cr-border)] space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--cr-muted)]">File</span>
+                    <span className="font-mono font-medium truncate max-w-[380px]" dir="ltr">{selectedPath}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--cr-muted)]">{t(lang, 'startDate')}</span>
+                    <span className="font-mono font-semibold" dir="ltr">{startDate || '(first available)'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--cr-muted)]">{t(lang, 'timezone')}</span>
+                    <span className="font-mono font-semibold" dir="ltr">{tzMode}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--cr-muted)]">{t(lang, 'timeframe')}</span>
+                    <span className="font-mono font-semibold" dir="ltr">{timeframe} ({warmupDays}d)</span>
+                  </div>
+                </div>
+
+                {hasSession && (
+                  <div className="text-[11px] text-[var(--cr-muted)] font-mono" dir="ltr">
+                    Current: {snapshot.symbol} · {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
+                  </div>
+                )}
+
+                <div className="flex justify-between pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep(2)}
+                    className="h-9 px-4 rounded-lg border border-[var(--cr-border)] font-medium cursor-pointer"
+                  >
+                    {t(lang, 'back')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={starting}
+                    onClick={() => void handleStart()}
+                    className="h-10 px-6 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Play size={14} />
+                    <span>{starting ? t(lang, 'starting') : t(lang, 'startBacktest')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      </main>
+        )}
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-[var(--cr-border)] bg-[var(--cr-surface)] px-8 py-3 flex items-center justify-between text-xs text-[var(--cr-muted)] shrink-0">
-        <span>MT5TickDesk v2.1.1</span>
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            onClick={() => onOpenStudio('session')}
-            className="hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
-          >
-            Session & Bridge
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenStudio('export')}
-            className="hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
-          >
-            Export
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenStudio('plugins')}
-            className="hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
-          >
-            Plugins
-          </button>
-        </div>
-      </footer>
+        {view === 'load' && (
+          <div className="w-full max-w-2xl rounded-2xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-[var(--cr-ink)]">{t(lang, 'savedSessions')}</h2>
+              <button
+                type="button"
+                onClick={() => void loadSaves()}
+                className="h-8 px-3 rounded-lg border border-[var(--cr-border)] text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw size={12} className={loadingSaves ? 'animate-spin' : ''} />
+                <span>{t(lang, 'rescan')}</span>
+              </button>
+            </div>
+            {saves.length === 0 ? (
+              <p className="text-xs text-[var(--cr-muted)] p-4 rounded-xl bg-[var(--cr-surface-inset)]">
+                {t(lang, 'noSavedSessions')}
+              </p>
+            ) : (
+              <div className="border border-[var(--cr-border)] rounded-xl divide-y divide-[var(--cr-border-soft)]">
+                {saves.map((sv) => (
+                  <div key={sv.name} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[var(--cr-ink)] truncate">{sv.name}</div>
+                      <div className="text-[11px] font-mono text-[var(--cr-muted)]" dir="ltr">
+                        {sv.updatedUtc || '—'} · {sv.backupCount} backups · {sv.snapshotCount} snaps
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchSave(sv.name)}
+                      className="h-8 px-3.5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] font-medium cursor-pointer shrink-0"
+                    >
+                      {t(lang, 'openSession')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
     </div>
   );
 };
 
-function isThinLiquidityDate(dateStr: string): boolean {
-  if (!dateStr) return false;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return false;
-  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-  const dow = d.getUTCDay(); // 0=Sun, 6=Sat
-  const mo = d.getUTCMonth() + 1;
-  const day = d.getUTCDate();
-  return dow === 0 || dow === 6 || (mo === 12 && day >= 23) || (mo === 1 && day <= 3);
-}
-
-function defaultMidDate(start: string, end: string): string {
-  // Default to a normal liquid weekday ~90 days before end_date (avoiding weekends and Dec 19 - Jan 4 holidays)
-  if (!end) return start;
-  const parts = end.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return start;
-  const endMs = Date.UTC(parts[0], parts[1] - 1, parts[2]);
-  const startParts = start.split('-').map(Number);
-  const startMs =
-    startParts.length === 3 && !startParts.some(Number.isNaN)
-      ? Date.UTC(startParts[0], startParts[1] - 1, startParts[2])
-      : endMs;
-  let candidate = Math.max(startMs, endMs - 90 * 86_400_000);
-  for (let i = 0; i < 24; i++) {
-    const d = new Date(candidate);
-    const dow = d.getUTCDay(); // 0=Sun, 6=Sat
-    const mo = d.getUTCMonth() + 1;
-    const day = d.getUTCDate();
-    const isHoliday = (mo === 12 && day >= 19) || (mo === 1 && day <= 4);
-    if (dow >= 2 && dow <= 4 && !isHoliday) {
-      break;
-    }
-    candidate = Math.max(startMs, candidate - 86_400_000);
-  }
-  const d = new Date(candidate);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+function defaultMidDate(startIso: string, endIso: string): string {
+  const s = Date.parse(startIso);
+  const e = Date.parse(endIso);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return startIso || '';
+  const mid = new Date(s + Math.floor((e - s) * 0.65));
+  return mid.toISOString().slice(0, 10);
 }

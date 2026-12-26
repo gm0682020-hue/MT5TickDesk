@@ -7,9 +7,12 @@ import type {
   DrawerLayout,
   PluginSummaryDto,
   ReplaySnapshot,
+  SavePluginsConfig,
   StudioTabId,
 } from '../types';
 import { formatIsoDateTime, TZ_PRESETS } from '../utils/time';
+import { t, type AppLang } from '../i18n';
+import { InfoTip } from './InfoTip';
 import { LogsPanel } from './LogsPanel';
 import { PluginManager } from './PluginManager';
 import { SlotHost } from './slots/SlotHost';
@@ -22,6 +25,8 @@ interface StudioModalProps {
   bridgeStatus: BridgeStatusDto;
   plugins: PluginSummaryDto[];
   appSettings: AppSettings;
+  savePluginsCfg?: SavePluginsConfig | null;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => Promise<void>;
   onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
   themeVersion: number;
   anchored: boolean;
@@ -50,6 +55,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   bridgeStatus,
   plugins,
   appSettings,
+  savePluginsCfg = null,
+  onUpdateSettings,
   onTimezoneChange,
   themeVersion,
   anchored,
@@ -456,19 +463,94 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <WorkspaceSavesPanel />
 
             {/* Dual-License Notice */}
-            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-2 text-xs">
-              <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                Licensing &amp; Attribution
-              </h2>
-              <p className="text-[var(--cr-muted)]">
-                <strong>MT5TickDesk Core Engine &amp; Desktop Shell</strong> are licensed under{' '}
-                <span className="font-mono text-[var(--cr-ink)]">PolyForm Noncommercial 1.0.0</span>{' '}
-                (source-available for personal/noncommercial study &amp; use; attribution required; no commercial use without permission).
-              </p>
-              <p className="text-[var(--cr-muted)]">
-                <strong>Plugin Runtime (<span className="font-mono">crates/plugins</span>), SDK Types, Templates &amp; All 13 Official Plugins</strong> are licensed under the permissive{' '}
-                <span className="font-mono text-[var(--cr-ink)]">MIT License</span>.
-              </p>
+            {/* Language & Optional Dock Controls */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3 text-xs">
+              {(() => {
+                const lang: AppLang = appSettings.language === 'fa' ? 'fa' : 'en';
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-[var(--cr-ink)]">{t(lang, 'optionalControls')}</h2>
+                      <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => void onUpdateSettings?.({ language: 'en' })}
+                          className={`h-7 px-2.5 rounded-md font-medium cursor-pointer ${lang === 'en' ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]' : 'text-[var(--cr-muted)]'}`}
+                        >
+                          English
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onUpdateSettings?.({ language: 'fa' })}
+                          className={`h-7 px-2.5 rounded-md font-medium cursor-pointer ${lang === 'fa' ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]' : 'text-[var(--cr-muted)]'}`}
+                        >
+                          فارسی
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between py-1 border-t border-[var(--cr-border-soft)] pt-3">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-[var(--cr-ink)]">{t(lang, 'barModeToggle')}</span>
+                        <InfoTip text={t(lang, 'barModeTip')} />
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(appSettings.showBarModeToggle)}
+                        onChange={(e) => void onUpdateSettings?.({ showBarModeToggle: e.target.checked })}
+                        className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between py-1 border-t border-[var(--cr-border-soft)] pt-3">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-[var(--cr-ink)]">{t(lang, 'dailySavesToggle')}</span>
+                        <InfoTip text={t(lang, 'dailySavesTip')} />
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={appSettings.dailySavesEnabled !== false}
+                        onChange={(e) => void onUpdateSettings?.({ dailySavesEnabled: e.target.checked })}
+                        className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-2 border-t border-[var(--cr-border-soft)] pt-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium text-[var(--cr-ink)]">{t(lang, 'autoPauseToggle')}</span>
+                          <InfoTip text={t(lang, 'autoPauseTip')} />
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(appSettings.autoPauseEnabled)}
+                          onChange={(e) => void onUpdateSettings?.({ autoPauseEnabled: e.target.checked })}
+                          className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
+                        />
+                      </div>
+                      {appSettings.autoPauseEnabled && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[var(--cr-muted)]">{t(lang, 'autoPausePrice')}:</span>
+                          <input
+                            type="number"
+                            step="any"
+                            dir="ltr"
+                            defaultValue={appSettings.autoPausePrice ?? ''}
+                            placeholder="e.g. 42250.5"
+                            onBlur={(e) => {
+                              const raw = e.target.value.trim();
+                              void onUpdateSettings?.({
+                                autoPausePrice: raw ? Number(raw) : null,
+                              });
+                            }}
+                            className="h-7 w-36 px-2 rounded border border-[var(--cr-border)] font-mono text-xs"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </section>
 
             {/* Window & Item 16 Anchor */}
@@ -607,6 +689,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   slot="settings.tabs"
                   plugins={plugins}
                   themeVersion={themeVersion}
+                  surface="settings"
+                  savePluginsCfg={savePluginsCfg}
                   filterWidget={(pid, wid) =>
                     exportSettingsTabs.some((t) => t.pluginId === pid && t.widgetId === wid)
                   }
@@ -615,15 +699,17 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               </div>
             )}
             {hasExportSections && (
-              <SlotHost
-                slot="export.sections"
-                plugins={plugins}
-                themeVersion={themeVersion}
-                filterWidget={(pid, wid) =>
-                  !(hasExportPanel && pid === 'export-center' && wid === 'export-summary')
-                }
-                className="flex-col items-stretch gap-4 shrink-0"
-              />
+                <SlotHost
+                  slot="export.sections"
+                  plugins={plugins}
+                  themeVersion={themeVersion}
+                  surface="settings"
+                  savePluginsCfg={savePluginsCfg}
+                  filterWidget={(pid, wid) =>
+                    !(hasExportPanel && pid === 'export-center' && wid === 'export-summary')
+                  }
+                  className="flex-col items-stretch gap-4 shrink-0"
+                />
             )}
             {!hasExportPanel && !hasExportSections && (
               <div className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-8 text-center">
@@ -707,6 +793,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   slot="settings.tabs"
                   plugins={plugins}
                   themeVersion={themeVersion}
+                  surface="settings"
+                  savePluginsCfg={savePluginsCfg}
                   filterWidget={(pid, wid) =>
                     pid === currentTab.pluginId && wid === currentTab.widgetId
                   }

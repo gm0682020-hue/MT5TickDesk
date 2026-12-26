@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, ExternalLink, Rows2, SlidersHorizontal, X } from 'lucide-react';
-import type { DrawerLayout, PluginSummaryDto, StudioTabId } from '../types';
+import type { DrawerLayout, PluginSummaryDto, SavePluginsConfig, StudioTabId } from '../types';
 import { SlotHost } from './slots/SlotHost';
 
 interface DrawerPanelProps {
   plugins: PluginSummaryDto[];
   themeVersion: number;
   layout: DrawerLayout;
+  savePluginsCfg?: SavePluginsConfig | null;
   forcedTabKey?: string | null;
   onConsumeForcedTab?: () => void;
   onToggleLayout: () => void;
@@ -19,6 +20,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
   plugins,
   themeVersion,
   layout,
+  savePluginsCfg = null,
   forcedTabKey = null,
   onConsumeForcedTab,
   onToggleLayout,
@@ -160,6 +162,8 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
               slot="drawer.tabs"
               plugins={plugins}
               themeVersion={themeVersion}
+              surface="drawer"
+              savePluginsCfg={savePluginsCfg}
               filterWidget={(pid, wid) => `${pid}:${wid}` === activeTab.key}
               className="flex-1 h-full w-full items-stretch"
             />
@@ -185,12 +189,16 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
           slot="journal.fields"
           plugins={plugins}
           themeVersion={themeVersion}
+          surface="drawer"
+          savePluginsCfg={savePluginsCfg}
           className="flex-col items-stretch"
         />
         <SlotHost
           slot="journal.actions"
           plugins={plugins}
           themeVersion={themeVersion}
+          surface="drawer"
+          savePluginsCfg={savePluginsCfg}
           className="flex-wrap"
         />
       </div>
