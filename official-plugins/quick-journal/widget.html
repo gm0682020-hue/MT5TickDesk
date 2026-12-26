@@ -11,6 +11,17 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 8px; font-size: 11px; background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827); }
+    body.compact { padding: 6px 8px; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    body.compact #entrySection { display: none; }
+    body.compact .recent-wrap { margin-top: 0; padding-top: 0; border-top: none; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    body.compact #recentList { flex: 1; min-height: 0; overflow-y: auto; }
+    .recent-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px; }
+    .count-badge {
+      padding: 1px 6px; border-radius: 9999px;
+      background: var(--cr-surface-subtle, #F3F4F6);
+      color: var(--cr-ink-secondary, #4B5563);
+      font-size: 10px; font-weight: 600;
+    }
     .hdr {
       display: flex; justify-content: space-between; align-items: center;
       padding-bottom: 5px; margin-bottom: 6px;
@@ -70,8 +81,8 @@
     .out-BE { color: var(--cr-be, #B45309); font-weight: 600; }
     dialog {
       border: 1px solid var(--cr-border, #E5E7EB); border-radius: 10px;
-      padding: 10px; width: 204px; max-width: calc(100vw - 12px); background: var(--cr-surface, #FFFFFF);
-      color: var(--cr-ink, #111827);
+      padding: 10px; width: 204px; max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); overflow-y: auto;
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
     }
     dialog::backdrop { background: rgba(17, 24, 39, 0.25); }
     .dlg-actions { display: flex; justify-content: space-between; margin-top: 8px; gap: 6px; }
@@ -82,30 +93,35 @@
   </style>
 </head>
 <body>
-  <div class="hdr">
-    <span style="font-weight:600;font-size:10px;color:var(--cr-muted,#6B7280);">DATE</span>
-    <span class="mono" id="replayDate">---- -- --</span>
-  </div>
+  <div id="entrySection">
+    <div class="hdr">
+      <span style="font-weight:600;font-size:10px;color:var(--cr-muted,#6B7280);">DATE</span>
+      <span class="mono" id="replayDate">---- -- --</span>
+    </div>
 
-  <div class="lbl">Direction</div>
-  <div class="seg" id="dirSeg"></div>
+    <div class="lbl">Direction</div>
+    <div class="seg" id="dirSeg"></div>
 
-  <div id="setupGroups"></div>
+    <div id="setupGroups"></div>
 
-  <div class="lbl">Result</div>
-  <div class="seg" id="resSeg"></div>
+    <div class="lbl">Result</div>
+    <div class="seg" id="resSeg"></div>
 
-  <div id="extraFields"></div>
+    <div id="extraFields"></div>
 
-  <button class="save-btn" id="btnSave" type="button">Save Trade</button>
+    <button class="save-btn" id="btnSave" type="button">Save Trade</button>
 
-  <div class="undo-bar" id="undoBar" hidden>
-    <span>Logged</span>
-    <button class="ghost-btn" id="btnUndo" type="button">Undo (Ctrl+Z)</button>
+    <div class="undo-bar" id="undoBar" hidden>
+      <span>Logged</span>
+      <button class="ghost-btn" id="btnUndo" type="button">Undo (Ctrl+Z)</button>
+    </div>
   </div>
 
   <div class="recent-wrap">
-    <div class="lbl" style="margin-top:0;">Recent</div>
+    <div class="recent-hdr">
+      <div class="lbl" style="margin:0;">Recent</div>
+      <span class="mono count-badge" id="recentCount" dir="ltr">0</span>
+    </div>
     <div id="recentList"></div>
   </div>
 
@@ -205,6 +221,12 @@
 
       const recEl = document.getElementById("recentList");
       const list = Array.isArray(view.recent_trades) ? view.recent_trades : [];
+      const totalTrades = typeof view.total_trades === "number" ? view.total_trades : list.length;
+      const countEl = document.getElementById("recentCount");
+      if (countEl) {
+        countEl.textContent = totalTrades > list.length ? `${list.length} / ${totalTrades}` : String(totalTrades);
+        countEl.title = `${totalTrades} logged trade(s) total`;
+      }
       if (list.length === 0) {
         recEl.innerHTML = `<div style="color:var(--cr-muted,#6B7280);font-size:12px;">No trades logged yet.</div>`;
       } else {
@@ -353,6 +375,8 @@
       } else if (msg.type === "cr:i18n") {
         __crI18n = { lang: msg.lang || "en", dir: msg.dir || "ltr", strings: msg.strings || {} };
         __crApplyI18n(__crI18n.lang, __crI18n.dir, __crI18n.strings);
+      } else if (msg.type === "cr:journalMode") {
+        document.body.classList.toggle("compact", Boolean(msg.compact));
       } else if (msg.type === "state") {
         view = msg.view;
         // Mirror live keyboard FSM draft into corner journal controls and clear on reset!

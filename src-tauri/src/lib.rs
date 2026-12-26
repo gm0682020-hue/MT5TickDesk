@@ -390,6 +390,7 @@ pub fn run() {
             commands::jump_emit_hook,
             commands::journal_window_toggle,
             commands::journal_window_set_topmost,
+            commands::journal_window_set_compact,
             commands::window_set_mode,
             commands::window_set_anchor,
             commands::window_set_topmost,

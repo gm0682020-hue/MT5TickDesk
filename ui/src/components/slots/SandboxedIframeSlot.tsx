@@ -23,6 +23,7 @@ interface SandboxedIframeSlotProps {
   themeVersion: number;
   lang?: string;
   plugins?: PluginSummaryDto[];
+  journalCompact?: boolean;
   className?: string;
 }
 
@@ -51,6 +52,7 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
   themeVersion,
   lang = 'en',
   plugins,
+  journalCompact,
   className = '',
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -107,7 +109,10 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
       },
       '*'
     );
-  }, [themeVersion, srcDoc, lang, plugins, pluginId]);
+    if (journalCompact !== undefined) {
+      win.postMessage({ type: 'cr:journalMode', compact: journalCompact }, '*');
+    }
+  }, [themeVersion, srcDoc, lang, plugins, pluginId, journalCompact]);
 
   // Forward plugin:iframe_msg -> iframe.contentWindow.postMessage,
   // and request fresh state AFTER listener attaches to avoid mount race!
@@ -204,6 +209,9 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
             },
             '*'
           );
+          if (journalCompact !== undefined) {
+            win.postMessage({ type: 'cr:journalMode', compact: journalCompact }, '*');
+          }
         }
         void ipc.pluginRpc({
           pluginId,

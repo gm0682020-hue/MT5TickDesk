@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { GripVertical, Pin, X } from 'lucide-react';
+import { GripVertical, List, Pin, SquarePen, X } from 'lucide-react';
 import { applyDocumentLanguage, registerPluginLocales, resolveLocaleDir, t } from '../i18n';
 import { ipc } from '../ipc';
 import { applySanitizedThemes } from '../theme';
@@ -10,6 +10,7 @@ export const JournalCornerWindow: React.FC = () => {
   const [plugins, setPlugins] = useState<PluginSummaryDto[]>([]);
   const [themeVersion, setThemeVersion] = useState(0);
   const [topmost, setTopmost] = useState(true);
+  const [compact, setCompact] = useState(false);
   const [lang, setLang] = useState('en');
 
   useEffect(() => {
@@ -22,6 +23,7 @@ export const JournalCornerWindow: React.FC = () => {
         registerPluginLocales(list);
         setPlugins(list);
         setTopmost(settings.journalTopmost);
+        setCompact(Boolean(settings.journalCompact));
         setLang(settings.language || 'en');
         applyDocumentLanguage(settings.language || 'en', resolveLocaleDir(settings.language || 'en', list));
         const themes = list
@@ -54,6 +56,7 @@ export const JournalCornerWindow: React.FC = () => {
     void ipc
       .listenSettingsChanged((s) => {
         setLang(s.language || 'en');
+        setCompact(Boolean(s.journalCompact));
         applyDocumentLanguage(s.language || 'en');
       })
       .then((fn) => {
@@ -79,6 +82,16 @@ export const JournalCornerWindow: React.FC = () => {
     setTopmost(next);
   };
 
+  const toggleCompact = async () => {
+    const next = !compact;
+    setCompact(next);
+    try {
+      await ipc.journalWindowSetCompact(next);
+    } catch {
+      setCompact(!next);
+    }
+  };
+
   return (
     <div className="h-full w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-xl overflow-hidden select-none">
       {/* Slim draggable corner header */}
@@ -95,6 +108,24 @@ export const JournalCornerWindow: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void toggleCompact()}
+            title={
+              compact
+                ? (lang === 'fa' ? 'نمایش فرم کامل ثبت معامله' : 'Show full journal form')
+                : (lang === 'fa' ? 'فقط لیست معاملات ثبت‌شده (اندازه کوچک)' : 'Trades only (hide new-entry form & shrink)')
+            }
+            aria-label={compact ? 'Show full journal form' : 'Show logged trades only'}
+            aria-pressed={compact}
+            className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer ${
+              compact
+                ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] border border-[var(--cr-border)]'
+                : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)]'
+            }`}
+          >
+            {compact ? <SquarePen size={10} /> : <List size={10} />}
+          </button>
           <button
             type="button"
             onClick={() => void toggleTopmost()}
@@ -129,6 +160,7 @@ export const JournalCornerWindow: React.FC = () => {
             plugins={plugins}
             themeVersion={themeVersion}
             lang={lang}
+            journalCompact={compact}
             filterWidget={(pid, wid) => pid === 'quick-journal' && wid === 'journal-drawer'}
             className="flex-1 h-full w-full items-stretch gap-0"
           />

@@ -13,6 +13,7 @@ interface SlotHostProps {
   compact?: boolean;
   surface?: 'mini' | 'expanded' | 'drawer' | 'settings';
   savePluginsCfg?: SavePluginsConfig | null;
+  journalCompact?: boolean;
   filterWidget?: (pluginId: string, widgetId: string) => boolean;
   className?: string;
 }
@@ -25,6 +26,7 @@ export const SlotHost: React.FC<SlotHostProps> = ({
   compact = false,
   surface,
   savePluginsCfg,
+  journalCompact,
   filterWidget,
   className = '',
 }) => {
@@ -78,7 +80,8 @@ export const SlotHost: React.FC<SlotHostProps> = ({
                 themeVersion={themeVersion}
                 lang={lang}
                 plugins={plugins}
-                className="min-h-[160px]"
+                journalCompact={journalCompact}
+                className={journalCompact ? 'min-h-0' : 'min-h-[160px]'}
               />
             </PluginErrorBoundary>
           );

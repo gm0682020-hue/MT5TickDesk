@@ -1255,10 +1255,13 @@ fn test_app_settings_last_ctf_dir_roundtrip() {
     let legacy_json = r#"{"tzMode":"UTC","customTzOffsetMinutes":0,"lastCtfPath":null,"lastTimeframe":"M5","lastWarmupDays":7,"journalX":null,"journalY":null,"journalTopmost":false}"#;
     let parsed: crate::state::AppSettings = serde_json::from_str(legacy_json).unwrap();
     assert!(parsed.last_ctf_dir.is_none());
+    assert!(!parsed.journal_compact);
 
     let mut with_dir = parsed;
     with_dir.last_ctf_dir = Some(r"E:\data\ticks".to_string());
+    with_dir.journal_compact = true;
     let rt: crate::state::AppSettings =
         serde_json::from_str(&serde_json::to_string(&with_dir).unwrap()).unwrap();
     assert_eq!(rt.last_ctf_dir.as_deref(), Some(r"E:\data\ticks"));
+    assert!(rt.journal_compact);
 }

@@ -427,6 +427,9 @@ pub fn app_settings_update(
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty());
         }
+        if let Some(v) = patch.get("journalCompact").and_then(|v| v.as_bool()) {
+            s.journal_compact = v;
+        }
         s.clone()
     };
     state.shared.save_app_settings();
@@ -2069,13 +2072,16 @@ pub async fn journal_window_toggle(
         return Ok(false);
     }
 
-    let (saved_x, saved_y, topmost) = {
+    let (saved_x, saved_y, topmost, compact) = {
         let s = state.shared.settings.lock().unwrap();
-        (s.journal_x, s.journal_y, s.journal_topmost)
+        (s.journal_x, s.journal_y, s.journal_topmost, s.journal_compact)
     };
 
-    let width = 236.0_f64;
-    let height = 344.0_f64;
+    let (width, height) = if compact {
+        (220.0_f64, 176.0_f64)
+    } else {
+        (236.0_f64, 344.0_f64)
+    };
     let mut builder = tauri::WebviewWindowBuilder::new(
         &app,
         "journal",
@@ -2083,7 +2089,7 @@ pub async fn journal_window_toggle(
     )
     .title("MT5TickDesk Journal")
     .inner_size(width, height)
-    .min_inner_size(204.0, 220.0)
+    .min_inner_size(196.0, 112.0)
     .decorations(false)
     .resizable(true)
     .always_on_top(false);
@@ -2162,6 +2168,87 @@ pub fn journal_window_set_topmost(
         let _ = win.set_always_on_top(enabled);
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+pub fn journal_window_set_compact(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    compact: bool,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let updated = {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.journal_compact = compact;
+        s.clone()
+    };
+    state.shared.save_app_settings();
+
+    if let Some(win) = app.get_webview_window("journal") {
+        let (width, height) = if compact {
+            (220_i32, 176_i32)
+        } else {
+            (236_i32, 344_i32)
+        };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let pos = win.outer_position().ok();
+        let raw_x = pos
+            .map(|p| (p.x as f64 / scale).round() as i32)
+            .or(updated.journal_x)
+            .unwrap_or(40);
+        let raw_y = pos
+            .map(|p| (p.y as f64 / scale).round() as i32)
+            .or(updated.journal_y)
+            .unwrap_or(80);
+        let monitors: Vec<ScreenRect> = win
+            .available_monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let ms = m.scale_factor();
+                let mp = m.position();
+                let msz = m.size();
+                ScreenRect {
+                    x: (mp.x as f64 / ms).round() as i32,
+                    y: (mp.y as f64 / ms).round() as i32,
+                    width: (msz.width as f64 / ms).round() as i32,
+                    height: (msz.height as f64 / ms).round() as i32,
+                }
+            })
+            .collect();
+        let (cx, cy) = clamp_rect_to_monitors(raw_x, raw_y, width, height, &monitors);
+        let _ = win.set_min_size(Some(LogicalSize::new(196.0, 112.0)));
+        let _ = win.set_size(LogicalSize::new(width as f64, height as f64));
+        let _ = win.set_position(LogicalPosition::new(cx as f64, cy as f64));
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            let px = (cx as f64 * scale).round() as i32;
+            let py = (cy as f64 * scale).round() as i32;
+            let pw = (width as f64 * scale).round() as i32;
+            let ph = (height as f64 * scale).round() as i32;
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+                };
+                SetWindowPos(
+                    hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    std::ptr::null_mut(),
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        state.shared.logger.info(
+            "window",
+            format!("Journal corner window compact={compact} -> ({width}x{height})@({cx},{cy})"),
+        );
+    }
+
+    state.shared.emit_json("settings:changed", json!(updated));
+    Ok(compact)
 }
 
 #[tauri::command]

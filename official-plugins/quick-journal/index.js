@@ -271,6 +271,8 @@ export default function apply(ctx) {
     return {
       replay_date: getReplayDate(),
       recent_trades: recent,
+      total_trades: trades.length,
+      recent_limit: n,
       blind_mode: schema.blindMode,
       schema: {
         ...schema,

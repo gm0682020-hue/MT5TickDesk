@@ -47,6 +47,12 @@
     "R-Multiple": "نسبت R",
     "Edit Trade": "ویرایش معامله",
     "Recent Trades": "معاملات اخیر",
+    "Recent": "معاملات اخیر",
+    "Logged": "ثبت شد",
+    "Save Trade": "ثبت معامله",
+    "Undo (Ctrl+Z)": "واگرد (Ctrl+Z)",
+    "DATE": "تاریخ",
+    "Replay Date (locked)": "تاریخ ری‌پلی (قفل)",
     "No trades logged yet.": "هنوز معامله‌ای ثبت نشده است."
   }
 }

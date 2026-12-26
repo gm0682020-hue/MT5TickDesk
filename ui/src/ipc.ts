@@ -296,6 +296,8 @@ async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       return Boolean(args?.open ?? true) as T;
     case 'journal_window_set_topmost':
       return Boolean(args?.enabled ?? true) as T;
+    case 'journal_window_set_compact':
+      return Boolean(args?.compact ?? false) as T;
     case 'window_set_mode': {
       const mode = (args?.mode as WindowMode) ?? previewState.windowMode.mode;
       const collapsed = Boolean(args?.collapsed ?? false);
@@ -484,6 +486,8 @@ export const ipc = {
     tauriInvoke<boolean>('journal_window_toggle', open === undefined ? {} : { open }),
   journalWindowSetTopmost: (enabled: boolean) =>
     tauriInvoke<boolean>('journal_window_set_topmost', { enabled }),
+  journalWindowSetCompact: (compact: boolean) =>
+    tauriInvoke<boolean>('journal_window_set_compact', { compact }),
 
   windowSetMode: (
     mode: WindowMode,

@@ -345,6 +345,8 @@ pub struct AppSettings {
     pub journal_y: Option<i32>,
     pub journal_topmost: bool,
     #[serde(default)]
+    pub journal_compact: bool,
+    #[serde(default)]
     pub workspace_root: Option<String>,
     #[serde(default = "default_auto_save_sec")]
     pub auto_save_interval_sec: u64,
@@ -406,6 +408,7 @@ impl Default for AppSettings {
             journal_x: None,
             journal_y: None,
             journal_topmost: false,
+            journal_compact: false,
             workspace_root: None,
             auto_save_interval_sec: default_auto_save_sec(),
             keep_backups: default_keep_backups(),

@@ -131,6 +131,7 @@ export interface AppSettings {
   journalX: number | null;
   journalY: number | null;
   journalTopmost: boolean;
+  journalCompact?: boolean;
   workspaceRoot?: string | null;
   autoSaveIntervalSec?: number;
   keepBackups?: number;
