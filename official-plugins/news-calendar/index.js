@@ -667,6 +667,20 @@ export default function apply(ctx) {
     });
   };
 
+  const matchWatchlistRule = (ev) => {
+    if (!ev || watchlist.length === 0) return null;
+    for (const w of watchlist) {
+      const kw = String(w.keyword || "").trim().toLowerCase();
+      if (!kw) continue;
+      const ccyOk = !w.currency || w.currency === "ALL" || ev.currency === w.currency.toUpperCase();
+      const impOk = ev.impact_level >= (Number(w.minImpact) || 0);
+      if (ccyOk && impOk && ev.title.toLowerCase().includes(kw)) {
+        return w;
+      }
+    }
+    return null;
+  };
+
   const pushState = () => {
     const replayUtc = getReplayUtc();
     const fromUtc = Math.max(0, replayUtc - 12 * 3600);
@@ -678,7 +692,7 @@ export default function apply(ctx) {
         })
       : [];
 
-    // On quiet weekends/holidays with 0 events in today's window, show next upcoming events
+    // On quiet weekends/holidays with 0 events in today's window, show next upcoming events in drawer only
     if (events.length === 0 && index && replayUtc > 0) {
       events = index.queryRange(replayUtc, replayUtc + 7 * 86400, replayUtc, { ...filters, limit: 15 }).map((ev) => {
         const p = projectUtc(ev.ts_utc);
@@ -686,7 +700,23 @@ export default function apply(ctx) {
       });
     }
 
-    const upcoming = events.find((e) => e.ts_utc >= replayUtc) || null;
+    // FocusBar news-pill shows ONLY watchlisted/marked upcoming events — never unmarked ones!
+    let upcoming = null;
+    if (index && replayUtc > 0 && watchlist.length > 0) {
+      const pillWindow = index.queryRange(
+        replayUtc,
+        replayUtc + 24 * 3600,
+        replayUtc,
+        { currency: "ALL", minImpact: 0, revealActualEarly: false, limit: 5000 }
+      );
+      for (const ev of pillWindow) {
+        if (matchWatchlistRule(ev)) {
+          const p = projectUtc(ev.ts_utc);
+          upcoming = { ...ev, chart_date: p.date_iso, chart_hms: p.time_hms.slice(0, 5) };
+          break;
+        }
+      }
+    }
     renderPill(upcoming);
 
     // Right-edge vertical news color stripe for active replay day (future Actual masked!)
@@ -702,20 +732,14 @@ export default function apply(ctx) {
       for (const ev of dayEvents) {
         const proj = projectUtc(ev.ts_utc);
         if (proj.date_iso !== activeDayIso) continue;
-        for (const w of watchlist) {
-          const kw = String(w.keyword || "").trim().toLowerCase();
-          if (!kw) continue;
-          const ccyOk = !w.currency || w.currency === "ALL" || ev.currency === w.currency.toUpperCase();
-          const impOk = ev.impact_level >= (Number(w.minImpact) || 0);
-          if (ccyOk && impOk && ev.title.toLowerCase().includes(kw)) {
-            edgeItems.push({
-              title: ev.title,
-              currency: ev.currency,
-              time: proj.time_hms.slice(0, 5),
-              color: String(w.color || "#DC2626")
-            });
-            break;
-          }
+        const w = matchWatchlistRule(ev);
+        if (w) {
+          edgeItems.push({
+            title: ev.title,
+            currency: ev.currency,
+            time: proj.time_hms.slice(0, 5),
+            color: String(w.color || "#DC2626")
+          });
         }
         if (edgeItems.length >= 6) break;
       }

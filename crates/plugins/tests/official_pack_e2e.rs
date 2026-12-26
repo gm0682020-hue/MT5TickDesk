@@ -1647,3 +1647,72 @@ fn test_official_plugins_persian_locales_and_portuguese_language_pack() {
     assert!(notices.iter().any(|n| n.1.ends_with("fa:rtl:سلام")), "got {notices:?}");
     assert!(notices.iter().any(|n| n.1.ends_with("pt:ltr:Olá")), "got {notices:?}");
 }
+
+#[test]
+fn test_news_pill_shows_only_watchlisted_events() {
+    let mt5_csv = "\
+ValueID,EventID,DateTime,Currency,Importance,EventName,Actual,Forecast,Previous
+1,100,2024.01.15 03:30:00,AUD,2,Monetary Policy Meeting Minutes,0,0,0
+2,101,2024.01.15 15:30:00,USD,3,CPI m/m,500000,-100000,0
+";
+    let host = Arc::new(E2eHostApi::new(None));
+    // 2024-01-15 00:00:00 UTC (02:00 EET) -> AUD Monetary Policy at 03:30 EET is upcoming, USD CPI at 15:30 EET is later
+    host.set_utc(1_705_276_800);
+    host.enqueue_picked_file("news_watchlist.csv", mt5_csv.as_bytes().to_vec());
+
+    let kernel = PluginKernel::new(host.clone());
+    kernel
+        .register_packages(load_selected_official(&["timezone-presets", "news-calendar"]))
+        .unwrap();
+    kernel.activate_plugin("timezone-presets").unwrap();
+    kernel.activate_plugin("news-calendar").unwrap();
+
+    // First clear watchlist completely -> news-pill must show plain "News", never unmarked AUD event!
+    kernel
+        .dispatch_ui_message("news-calendar", "news-import", json!({ "type": "setWatchlist", "watchlist": [] }))
+        .unwrap();
+    host.ui_renders.lock().unwrap().clear();
+    kernel
+        .dispatch_ui_message("news-calendar", "news-import", json!({ "type": "import" }))
+        .unwrap();
+
+    let pill_empty = host
+        .ui_renders
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(p, w, _)| p == "news-calendar" && w == "news-pill")
+        .map(|(_, _, s)| s["label"].as_str().unwrap_or("").to_string())
+        .expect("news-pill render with empty watchlist");
+    assert_eq!(pill_empty, "News", "unmarked AUD event must NOT show in news-pill");
+
+    // Now watch ONLY USD CPI -> news-pill must skip unmarked AUD and show USD CPI!
+    host.ui_renders.lock().unwrap().clear();
+    kernel
+        .dispatch_ui_message(
+            "news-calendar",
+            "news-import",
+            json!({
+                "type": "setWatchlist",
+                "watchlist": [
+                    { "id": "cpi", "keyword": "CPI", "currency": "USD", "minImpact": 4, "color": "#D97706" }
+                ]
+            }),
+        )
+        .unwrap();
+    let pill_watched = host
+        .ui_renders
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(p, w, _)| p == "news-calendar" && w == "news-pill")
+        .map(|(_, _, s)| s["label"].as_str().unwrap_or("").to_string())
+        .expect("news-pill render with CPI watchlist");
+    assert!(
+        pill_watched.starts_with("USD CPI"),
+        "expected watched USD CPI in news-pill, got {pill_watched}"
+    );
+    assert!(!pill_watched.contains("AUD"), "unmarked AUD must never leak into news-pill");
+}
