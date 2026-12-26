@@ -133,7 +133,8 @@ void OnChartEvent(const int id,
             if(shift) packed |= 0x20000;
             if(alt)   packed |= 0x40000;
             packed |= (((long)(i & 0xFF)) << 24);
-            EventChartCustom(InpBridgeChartId, CR_EVT_KEY, packed, (double)ChartID(), g_bindings[i].commandId);
+            string meta = StringFormat("%I64d|%s", ChartID(), g_bindings[i].commandId);
+            EventChartCustom(InpBridgeChartId, CR_EVT_KEY, packed, 0.0, meta);
             return;
          }
       }

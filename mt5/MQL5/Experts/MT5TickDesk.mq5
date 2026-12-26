@@ -8,6 +8,7 @@
 #property version   "2.00"
 #property strict
 
+#define CR_IS_EXPERT 1
 #include <CleanReplay\CleanReplayIpc.mqh>
 
 #define CR_LOG_FILE      "CleanReplay\\mt5_bridge.log"
@@ -582,6 +583,7 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
             int mt5Err = GetLastError();
             CrLogBridge("ERROR", StringFormat("CustomTicksAdd failed sym=%s seq=%I64d err=%d count=%u first_ms=%I64d",
                                               sym, batchSeq, mt5Err, count, ticks[0].time_msc));
+            FileDelete(relBatch, FILE_COMMON);
             CrEmitError(cmdSeq, action, mt5Err, StringFormat("CustomTicksAdd failed err=%d", mt5Err), batchSeq);
             return;
          }
@@ -593,11 +595,15 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
             PrintFormat("MT5TickDesk: CustomTicksAdd added %d/%u ticks for %s (err=%d, first_ms=%I64d, last_ms=%I64d)",
                         added, count, sym, mt5Err, ticks[0].time_msc, ticks[(int)count - 1].time_msc);
          }
-         if(ticks[(int)count - 1].time_msc > g_last_time_msc)
-            g_last_time_msc = ticks[(int)count - 1].time_msc;
-         int expectedM1 = 0;
-         CrSyncM1RatesFromTicks(sym, ticks, count, expectedM1);
-         g_ticks_dirty = true;
+         if(added > 0)
+         {
+            int useCount = (added < (int)count) ? added : (int)count;
+            if(ticks[useCount - 1].time_msc > g_last_time_msc)
+               g_last_time_msc = ticks[useCount - 1].time_msc;
+            int expectedM1 = 0;
+            CrSyncM1RatesFromTicks(sym, ticks, (uint)useCount, expectedM1);
+            g_ticks_dirty = true;
+         }
       }
       FileDelete(relBatch, FILE_COMMON);
       g_active_symbol = sym;
@@ -1150,11 +1156,17 @@ void OnChartEvent(const int id,
       int bindIdx = (int)((lparam >> 24) & 0xFF);
 
       string keyName = CrVkToKeyName(vk);
+      long srcChartId = (long)dparam;
       string cmdId = sparam;
+      int pipePos = StringFind(sparam, "|");
+      if(pipePos > 0)
+      {
+         srcChartId = StringToInteger(StringSubstr(sparam, 0, pipePos));
+         cmdId = StringSubstr(sparam, pipePos + 1);
+      }
       if(bindIdx >= 0 && bindIdx < ArraySize(g_hotkeys) && StringLen(g_hotkeys[bindIdx].commandId) > 0)
          cmdId = g_hotkeys[bindIdx].commandId;
 
-      long srcChartId = (long)dparam;
       string p = StringFormat("{\"key\":\"%s\",\"vk\":%d,\"ctrl\":%s,\"shift\":%s,\"alt\":%s,\"chart_id\":%I64d,\"commandId\":\"%s\"}",
                               CrJsonEscape(keyName), vk,
                               ctrl ? "true" : "false",

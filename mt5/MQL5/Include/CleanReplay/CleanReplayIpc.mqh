@@ -67,8 +67,39 @@ void CrEnsureMailboxDirs()
 //+------------------------------------------------------------------+
 long CrNowUtcMs()
 {
-   datetime sec = TimeGMT();
-   return (long)sec * 1000 + (long)(GetTickCount64() % 1000);
+   static long s_last_sec = 0;
+   static ulong s_sec_start_tick = 0;
+   static long s_last_ms = 0;
+
+   long sec = (long)TimeGMT();
+   ulong tick = GetTickCount64();
+   if(sec != s_last_sec)
+   {
+      s_last_sec = sec;
+      s_sec_start_tick = tick;
+   }
+   long sub_ms = (long)(tick - s_sec_start_tick);
+   if(sub_ms < 0) sub_ms = 0;
+   if(sub_ms > 999) sub_ms = 999;
+   long candidate = sec * 1000 + sub_ms;
+   if(candidate <= s_last_ms)
+      candidate = s_last_ms + 1;
+   s_last_ms = candidate;
+   return candidate;
+}
+
+bool CrFileMoveCommonRetry(const string src, const string dst)
+{
+   for(int attempt = 0; attempt < 4; attempt++)
+   {
+      ResetLastError();
+      if(FileMove(src, FILE_COMMON, dst, FILE_COMMON | FILE_REWRITE))
+         return true;
+#ifdef CR_IS_EXPERT
+      Sleep(2);
+#endif
+   }
+   return false;
 }
 
 //+------------------------------------------------------------------+
@@ -114,7 +145,9 @@ bool CrNormalizeRelPath(const string rawInput, const string defaultSubdir, strin
 //+------------------------------------------------------------------+
 bool CrWriteFileAtomicUtf8(const string commonRelPath, const string content)
 {
-   string tmpPath = commonRelPath + ".tmp";
+   static ulong s_tmp_seq = 0;
+   s_tmp_seq++;
+   string tmpPath = StringFormat("%s.%I64u_%I64u.tmp", commonRelPath, GetTickCount64(), s_tmp_seq);
    uchar bytes[];
    int encoded = StringToCharArray(content, bytes, 0, WHOLE_ARRAY, CP_UTF8);
    int writeLen = encoded;
@@ -137,7 +170,7 @@ bool CrWriteFileAtomicUtf8(const string commonRelPath, const string content)
    }
    FileClose(h);
 
-   if(!FileMove(tmpPath, FILE_COMMON, commonRelPath, FILE_COMMON | FILE_REWRITE))
+   if(!CrFileMoveCommonRetry(tmpPath, commonRelPath))
    {
       FileDelete(tmpPath, FILE_COMMON);
       return false;
@@ -200,7 +233,9 @@ bool CrCopyLocalToCommon(const string localFilesPath, const string commonRelPath
    }
    FileClose(hr);
 
-   string tmpPath = commonRelPath + ".tmp";
+   static ulong s_copy_seq = 0;
+   s_copy_seq++;
+   string tmpPath = StringFormat("%s.%I64u_%I64u.tmp", commonRelPath, GetTickCount64(), s_copy_seq);
    int hw = FileOpen(tmpPath, FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(hw == INVALID_HANDLE)
       return false;
@@ -217,7 +252,7 @@ bool CrCopyLocalToCommon(const string localFilesPath, const string commonRelPath
    }
    FileClose(hw);
 
-   if(!FileMove(tmpPath, FILE_COMMON, commonRelPath, FILE_COMMON | FILE_REWRITE))
+   if(!CrFileMoveCommonRetry(tmpPath, commonRelPath))
    {
       FileDelete(tmpPath, FILE_COMMON);
       return false;
@@ -1068,11 +1103,35 @@ bool CrLoadHotkeys(CrHotkeyBinding &outBindings[])
 }
 
 //+------------------------------------------------------------------+
-//| Unified Namespaced Plugin Objects (CR_PLG_<namespace>_<id>)      |
+//| Unified Namespaced Plugin Objects (CR_PLG_<crc32(ns)>_<id>)      |
+//| Enforces MT5 63-char object name limit and prevents prefix bleed |
 //+------------------------------------------------------------------+
+uint CrCrc32String(const string s)
+{
+   uchar bytes[];
+   int encoded = StringToCharArray(s, bytes, 0, WHOLE_ARRAY, CP_UTF8);
+   int len = (encoded > 0 && bytes[encoded - 1] == 0) ? encoded - 1 : encoded;
+   if(len <= 0)
+      return 0;
+   return CrCrc32(bytes, 0, len);
+}
+
+string CrNamespacePrefix(const string ns)
+{
+   return CR_PLG_PREFIX + StringFormat("%08X_", CrCrc32String(ns));
+}
+
 string CrMakePluginObjName(const string ns, const string id)
 {
-   return CR_PLG_PREFIX + ns + "_" + id;
+   string prefix = CrNamespacePrefix(ns); // fixed 16 chars: CR_PLG_XXXXXXXX_
+   string full = prefix + id;
+   if(StringLen(full) <= 63)
+      return full;
+   // Deterministic 63-char truncation with 8-hex CRC32 suffix of full id
+   uint h = CrCrc32String(ns + "|" + id);
+   int keep = 63 - StringLen(prefix) - 9; // "_" + 8 hex chars
+   if(keep < 1) keep = 1;
+   return prefix + StringSubstr(id, 0, keep) + StringFormat("_%08X", h);
 }
 
 bool CrIsPluginOrMarkerObj(const string objName)
@@ -1193,13 +1252,15 @@ bool CrDeleteNamespacedObject(const long cid, const string ns, const string id)
 
 int CrClearNamespace(const long cid, const string ns)
 {
-   string prefix = CR_PLG_PREFIX + ns + "_";
+   string prefix = CrNamespacePrefix(ns);
+   string legacyPrefix = CR_PLG_PREFIX + ns + "_";
    int removed = 0;
    int total = ObjectsTotal(cid, -1, -1);
    for(int i = total - 1; i >= 0; i--)
    {
       string name = ObjectName(cid, i, -1, -1);
-      if(StringFind(name, prefix) == 0)
+      if(StringFind(name, prefix) == 0 ||
+         (StringLen(ns) >= 9 && StringFind(name, legacyPrefix) == 0 && StringGetCharacter(name, 15) != '_'))
       {
          if(ObjectDelete(cid, name))
             removed++;
