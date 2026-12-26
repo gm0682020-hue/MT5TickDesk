@@ -9,7 +9,13 @@ function escHtml(s) {
 }
 
 function csvCell(v) {
-  const s = String(v == null ? "" : v);
+  if (typeof v === "number" && Number.isFinite(v)) {
+    return String(v);
+  }
+  let s = String(v == null ? "" : v);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, "\"\"")}"`;
   }
