@@ -12,8 +12,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
+
+static MAILBOX_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use crate::protocol::{BridgeHeartbeat, HotkeysConfig, IpcCommand, IpcEvent};
 use crate::tick::{encode_batch, RawMqlTickWire};
@@ -183,6 +186,7 @@ pub struct Mailbox {
     last_heartbeat: Option<BridgeHeartbeat>,
     stale_after_ms: i64,
     disconnect_after_ms: i64,
+    quarantined_errors: Vec<String>,
 }
 
 impl Mailbox {
@@ -224,6 +228,7 @@ impl Mailbox {
             last_heartbeat: None,
             stale_after_ms: DEFAULT_WATCHDOG_STALE_MS,
             disconnect_after_ms: DEFAULT_WATCHDOG_DISCONNECT_MS,
+            quarantined_errors: Vec::new(),
         })
     }
 
@@ -279,6 +284,24 @@ impl Mailbox {
 
     pub fn last_evt_seq(&self) -> u64 {
         self.last_evt_seq
+    }
+
+    pub fn take_quarantined_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.quarantined_errors)
+    }
+
+    fn quarantine_event_file(&mut self, path: &Path, reason: String) {
+        let bad_dir = self.evts_dir().join("bad");
+        let _ = fs::create_dir_all(&bad_dir);
+        if let Some(name) = path.file_name() {
+            let dst = bad_dir.join(name);
+            if fs::rename(path, &dst).is_err() {
+                let _ = remove_file_with_retry(path);
+            }
+        } else {
+            let _ = remove_file_with_retry(path);
+        }
+        self.quarantined_errors.push(reason);
     }
 
     /// Synchronizes sequence numbers with an already-running MT5 EA instance on desktop startup.
@@ -405,12 +428,23 @@ impl Mailbox {
             };
             let event: IpcEvent = match serde_json::from_slice(&bytes) {
                 Ok(ev) => ev,
-                Err(_) => {
-                    let _ = remove_file_with_retry(&path);
+                Err(e) => {
+                    let msg = format!(
+                        "quarantined unreadable event {}: {e}",
+                        path.file_name().and_then(|s| s.to_str()).unwrap_or("evt")
+                    );
+                    self.quarantine_event_file(&path, msg);
                     continue;
                 }
             };
-            event.validate()?;
+            if let Err(e) = event.validate() {
+                let msg = format!(
+                    "quarantined invalid event {}: {e}",
+                    path.file_name().and_then(|s| s.to_str()).unwrap_or("evt")
+                );
+                self.quarantine_event_file(&path, msg);
+                continue;
+            }
 
             // If MT5 EA restarted (different ea_instance_id), accept its fresh sequence from 1.
             if let Some(inst) = event.ea_instance_id {
@@ -522,16 +556,24 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<()> {
     let file_name = target.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         BridgeError::InvalidPath(format!("invalid UTF-8 file name: {}", target.display()))
     })?;
-    let tmp_path = parent.join(format!("{file_name}.tmp"));
+    let seq = MAILBOX_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{seq}.tmp",
+        std::process::id()
+    ));
 
-    {
+    let write_res = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&tmp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
 
     if let Err(err) = rename_with_retry(&tmp_path, target) {
@@ -846,6 +888,48 @@ mod tests {
         assert_eq!(events[0].event, IpcEventKind::Ack);
         assert_eq!(events[1].as_hotkey().unwrap().unwrap().command_id, "replay.toggle");
         assert_eq!(events[2].as_error().unwrap().unwrap().err_code, 5310);
+    }
+
+    #[test]
+    fn poll_events_quarantines_invalid_event_and_keeps_valid_neighbors() {
+        let tmp = TempDir::new("quarantine_bad_evt");
+        let mut mbox = Mailbox::open(&tmp.path).expect("open");
+
+        let valid1 = json!({
+            "protocol": 1,
+            "seq": 1,
+            "ts_utc_ms": 1000,
+            "event": "ack",
+            "payload": { "batch_seq": 1, "added": 10 }
+        });
+        let bad_proto = json!({
+            "protocol": 999,
+            "seq": 2,
+            "ts_utc_ms": 1001,
+            "event": "ack",
+            "payload": { "batch_seq": 2 }
+        });
+        let valid3 = json!({
+            "protocol": 1,
+            "seq": 3,
+            "ts_utc_ms": 1002,
+            "event": "ack",
+            "payload": { "batch_seq": 3, "added": 10 }
+        });
+
+        fs::write(mbox.evts_dir().join("evt_1.json"), serde_json::to_vec(&valid1).unwrap()).unwrap();
+        fs::write(mbox.evts_dir().join("evt_2.json"), serde_json::to_vec(&bad_proto).unwrap()).unwrap();
+        fs::write(mbox.evts_dir().join("evt_3.json"), serde_json::to_vec(&valid3).unwrap()).unwrap();
+
+        let events = mbox.poll_events().expect("poll must not abort on poisoned file");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].seq, 1);
+        assert_eq!(events[1].seq, 3);
+        assert!(mbox.evts_dir().join("bad").join("evt_2.json").is_file());
+        assert!(!mbox.evts_dir().join("evt_2.json").exists());
+        let q = mbox.take_quarantined_errors();
+        assert_eq!(q.len(), 1);
+        assert!(q[0].contains("evt_2.json"));
     }
 
     #[test]
