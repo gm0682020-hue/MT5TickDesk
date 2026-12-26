@@ -118,6 +118,9 @@ impl SiblingWindowManager {
         }
 
         let click_through = matches!(kind, SiblingWindowKind::Toast | SiblingWindowKind::EdgeOverlay);
+        #[cfg(windows)]
+        let url_str = format!("http://crplugin.localhost/{plugin_id}/{entry}");
+        #[cfg(not(windows))]
         let url_str = format!("crplugin://localhost/{plugin_id}/{entry}");
         let url = url_str
             .parse::<tauri::Url>()
@@ -263,7 +266,13 @@ impl SiblingWindowManager {
         }
         let _ = toast_win.show();
         let _ = app.emit_to(DOCK_TOAST_LABEL, "dock:toast_show", payload.clone());
-        let _ = app.emit("dock:toast_fallback", payload);
+        let _ = app.emit("dock:toast_fallback", payload.clone());
+        // Re-emit shortly after mount in case the webview just initialized (prevents dropping 1st toast)
+        let app_re = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(280));
+            let _ = app_re.emit_to(DOCK_TOAST_LABEL, "dock:toast_show", payload);
+        });
         Ok(())
     }
 

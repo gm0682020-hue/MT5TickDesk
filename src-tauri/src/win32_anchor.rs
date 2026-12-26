@@ -74,9 +74,9 @@ mod win32_impl {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
-        SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GW_OWNER, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER,
+        EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GW_OWNER,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
     };
 
     struct EnumSearch {
@@ -154,6 +154,13 @@ mod win32_impl {
         find_mt5_main_window().map(|(h, _)| h)
     }
 
+    pub fn is_window_alive(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe { IsWindow(hwnd as HWND) != 0 && IsWindowVisible(hwnd as HWND) != 0 }
+    }
+
     /// Never attaches `GWLP_HWNDPARENT` to MT5 so minimizing MT5 keeps MT5TickDesk visible!
     /// Z-order relative to MT5 vs other apps is managed by `spawn_smart_z_order_watcher`.
     pub fn apply_win32_owner_anchor(window_hwnd: isize, enable: bool) -> AnchorResult {
@@ -204,11 +211,13 @@ mod win32_impl {
         }
 
         let mut target_hwnds: Vec<HWND> = Vec::with_capacity(3);
-        for lbl in ["main", "journal", "dock-toast"] {
+        let mut vis_mask: u8 = 0;
+        for (bit, lbl) in ["main", "journal", "dock-toast"].iter().enumerate() {
             if let Some(w) = app.get_webview_window(lbl) {
                 if w.is_visible().unwrap_or(false) {
                     if let Ok(h) = w.hwnd() {
                         target_hwnds.push(h.0 as HWND);
+                        vis_mask |= 1u8 << bit;
                     }
                 }
             }
@@ -247,18 +256,40 @@ mod win32_impl {
             let mt5_hwnd = z_state.mt5_hwnd.load(Ordering::Relaxed);
             let mt5_pid = z_state.mt5_pid.load(Ordering::Relaxed);
 
+            // Detect minimized MT5 even when another app (e.g. Brave) sits behind it
+            if mt5_hwnd != 0 && IsWindow(mt5_hwnd as HWND) != 0 && IsIconic(mt5_hwnd as HWND) != 0 {
+                if z_state.last_z_mode.swap(4, Ordering::Relaxed) != 4 {
+                    for h in &target_hwnds {
+                        ShowWindow(*h, SW_HIDE);
+                    }
+                    z_state.hidden_for_mt5_min.store(true, Ordering::Release);
+                }
+                return;
+            } else if z_state.hidden_for_mt5_min.swap(false, Ordering::AcqRel) {
+                for h in &target_hwnds {
+                    ShowWindow(*h, SW_SHOWNOACTIVATE);
+                }
+                z_state.reset_cache();
+            }
+
             let is_app = fg_pid == z_state.app_pid;
             let is_mt5 = (mt5_hwnd != 0 && (fg as isize) == mt5_hwnd)
                 || (mt5_pid != 0 && fg_pid == mt5_pid);
 
-            // Check for desktop / taskbar shell windows (activated when MT5 is minimized!)
+            // Check for desktop / taskbar / Alt+Tab / Start shell windows
             let mut class_buf = [0u16; 128];
             let class_len = GetClassNameW(fg, class_buf.as_mut_ptr(), class_buf.len() as i32);
             let is_shell = if class_len > 0 {
                 let cn = OsString::from_wide(&class_buf[..class_len as usize]).to_string_lossy().into_owned();
                 matches!(
                     cn.as_str(),
-                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW"
+                    "Shell_TrayWnd"
+                        | "Shell_SecondaryTrayWnd"
+                        | "Progman"
+                        | "WorkerW"
+                        | "XamlExplorerHostIslandWindow"
+                        | "MultitaskingViewFrame"
+                        | "Windows.UI.Core.CoreWindow"
                 )
             } else {
                 false
@@ -277,11 +308,13 @@ mod win32_impl {
 
             let prev_mode = z_state.last_z_mode.load(Ordering::Relaxed);
             let prev_fg = z_state.last_fg_hwnd.load(Ordering::Relaxed);
-            if prev_mode == desired_mode && prev_fg == fg_key {
+            let prev_vis = z_state.last_vis_mask.load(Ordering::Relaxed);
+            if prev_mode == desired_mode && prev_fg == fg_key && prev_vis == vis_mask {
                 return;
             }
             z_state.last_z_mode.store(desired_mode, Ordering::Relaxed);
             z_state.last_fg_hwnd.store(fg_key, Ordering::Relaxed);
+            z_state.last_vis_mask.store(vis_mask, Ordering::Relaxed);
 
             match desired_mode {
                 1 | 2 => {
@@ -360,6 +393,10 @@ mod non_win32_impl {
         None
     }
 
+    pub fn is_window_alive(_hwnd: isize) -> bool {
+        false
+    }
+
     pub fn apply_win32_owner_anchor(_window_hwnd: isize, enable: bool) -> AnchorResult {
         AnchorResult {
             anchored: false,
@@ -385,6 +422,8 @@ pub struct SmartZOrderState {
     pub mt5_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub last_z_mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
     pub last_fg_hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+    pub last_vis_mask: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    pub hidden_for_mt5_min: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub app_pid: u32,
 }
 
@@ -397,6 +436,8 @@ impl Default for SmartZOrderState {
             mt5_pid: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             last_z_mode: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             last_fg_hwnd: std::sync::Arc::new(std::sync::atomic::AtomicIsize::new(0)),
+            last_vis_mask: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            hidden_for_mt5_min: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             app_pid: std::process::id(),
         }
     }
@@ -406,19 +447,20 @@ impl SmartZOrderState {
     pub fn reset_cache(&self) {
         self.last_z_mode.store(0, std::sync::atomic::Ordering::Relaxed);
         self.last_fg_hwnd.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.last_vis_mask.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 #[cfg(windows)]
 pub use win32_impl::{
     apply_smart_z_order, apply_win32_owner_anchor, find_mt5_main_hwnd, find_mt5_main_window,
-    set_webview2_memory_level,
+    is_window_alive, set_webview2_memory_level,
 };
 
 #[cfg(not(windows))]
 pub use non_win32_impl::{
     apply_smart_z_order, apply_win32_owner_anchor, find_mt5_main_hwnd, find_mt5_main_window,
-    set_webview2_memory_level,
+    is_window_alive, set_webview2_memory_level,
 };
 
 pub fn spawn_smart_z_order_watcher(

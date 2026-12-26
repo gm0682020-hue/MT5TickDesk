@@ -107,7 +107,7 @@ mod win_impl {
                         }
                         ctx.swallowed_down.store(false, Ordering::Release);
                     } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                        if ctx.swallowed_down.swap(false, Ordering::AcqRel) {
+                        if ctx.swallowed_down.swap(false, Ordering::AcqRel) && should_intercept(ctx) {
                             return 1;
                         }
                     }
