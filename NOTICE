@@ -2,7 +2,7 @@
 
 > **Important:** This file documents the technical license split configured by the project author. It is **not** formal legal advice.
 
-**MT5TickDesk** *(internal engine codename: `cleanreplay`)* uses a **dual-license** boundary so the core tick-replay engine remains protected against unauthorized commercial reuse while the **entire plugin runtime, SDK, templates, and all 13 official plugins** are completely open under the **MIT License**.
+**MT5TickDesk** *(internal engine codename: `cleanreplay`)* uses a **dual-license** boundary so the core tick-replay engine remains protected against unauthorized commercial reuse while the **entire plugin runtime, SDK, templates, and all 15 official plugins** are completely open under the **MIT License**.
 
 ## Directory-by-Directory License Map
 
@@ -18,7 +18,7 @@
 | `crates/plugins/` | **MIT License** | Yes | Plugin Kernel runtime, manifest validator, sandbox, lifecycle, inspector |
 | `mt5tickdesk-sdk.d.ts` | **MIT License** | Yes | TypeScript declarations for plugin authors |
 | `schema/` | **MIT License** | Yes | JSON Schemas for manifests, IPC messages, profiles, packages |
-| `official-plugins/` (all 13 plugins) | **MIT License** | Yes | Every official standalone plugin includes its own `LICENSE` (MIT) |
+| `official-plugins/` (all 15 plugins) | **MIT License** | Yes | Every official standalone plugin includes its own `LICENSE` (MIT) |
 | `template-plugin/` | **MIT License** | Yes | Starter template for community plugin developers |
 | `scripts/pack-plugins.ps1`, `scripts/pack-plugins.sh` | **MIT License** | Yes | `.mtdplug` packaging helper scripts |
 | `docs/plugins/` & plugin guides | **MIT License** | Yes | Plugin SDK & per-plugin micro-architecture documentation |
@@ -30,7 +30,7 @@
 - **No Broker / Company / Influencer Promotion:** No broker, prop firm, company, educator, signal service, affiliate marketer, influencer, or third party may use MT5TickDesk (code, binaries, UI, screenshots, name, or logo) for advertising, marketing, sponsorships, referral funnels, giveaways, white-labeling, bundling, or re-hosting/mirroring.
 - **Official-Link-Only Sharing:** The **sole permitted way** to introduce or share MT5TickDesk is a direct, unmodified link to `https://github.com/gm0682020-hue/MT5TickDesk`.
 - **Commercial use prohibited** without prior written permission from the author.
-- See [LICENSE](./LICENSE) (full text + Additional Terms Addendum) and [LICENSE-POLYFORM-NC.txt](./LICENSE-POLYFORM-NC.txt) (verbatim PolyForm NC 1.0.0).
+- See [LICENSE](./LICENSE) (full text + Additional Terms Addendum) and [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt) (verbatim PolyForm NC 1.0.0).
 
 ### Plugin System & All Plugins (`MIT License`)
 - **Permissive open source:** free to use, copy, modify, merge, publish, distribute, sublicense, and use commercially — provided copyright & permission notices are preserved.

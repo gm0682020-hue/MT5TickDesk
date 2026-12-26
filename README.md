@@ -1,65 +1,123 @@
+<div dir="rtl">
+
 # MT5TickDesk
 
-**English** · [فارسی](./README.fa.md)
+**فارسی** · [English](./README.en.md)
 
-Offline tick-by-tick chart replay and manual backtesting companion for MetaTrader 5. It reads historical `.ctf` tick files and streams them onto native MT5 **Custom Symbol** charts (`RPL_<SYMBOL>`), so your own indicators, templates, and chart drawings stay inside MetaTrader 5.
+[![CI](https://github.com/gm0682020-hue/MT5TickDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/gm0682020-hue/MT5TickDesk/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/gm0682020-hue/MT5TickDesk)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
+[![Core License](https://img.shields.io/badge/Core-PolyForm%20NC%201.0-111827.svg)](./LICENSE)
+[![Plugins License](https://img.shields.io/badge/Plugins%20%26%20SDK-MIT-059669.svg)](./crates/plugins/LICENSE)
 
-- **Who it is for:** Discretionary traders who want to practice on historical tick data inside MT5 without broker trading calls or external cloud accounts.
-- **No trading execution:** `MT5TickDesk.ex5` contains zero `OrderSend`, `PositionOpen`, or account credential code.
-- **MetaQuotes Demo Only for Simulated Trading:** If you enable the `paper-trader` simulated trading plugin, always connect MetaTrader 5 to a **MetaQuotes Demo** account — never a real broker account. Simulated order placement automatically locks if MT5 reports a real account (`ACCOUNT_TRADE_MODE_REAL`).
+ابزار آفلاین برای بازپخش کندل‌به‌کندل و تیک‌به‌تیک چارت و بک‌تست دستی در **MetaTrader 5**. این برنامه فایل‌های تاریخی `.ctf` را می‌خواند و آن‌ها را روی چارت‌های بومی **Custom Symbol** متاتریدر ۵ (`RPL_<SYMBOL>`) پخش می‌کند؛ بنابراین اندیکاتورها، تمپلیت‌ها و خطوط خودتان دقیقاً داخل فضای خود متاتریدر باقی می‌مانند.
 
-![MT5TickDesk Workspace Home](./docs/screenshots/workspace-home.png)
-![MT5TickDesk Focus Bar over MetaTrader 5](./docs/screenshots/focus-bar.png)
+- **مناسب برای چه کسانی:** معامله‌گرانی که می‌خواهند روی دیتای تیک تاریخی واقعی داخل متاتریدر ۵ تمرین کنند، بدون نیاز به سرور ابری، اکانت آنلاین یا ارسال سفارش واقعی.
+- **بدون هیچ دستور معاملاتی (`OrderSend = 0`):** اکسپرت `MT5TickDesk.ex5` و اندیکاتور `CleanReplayHelper.ex5` هیچ دستور `OrderSend`، `PositionOpen`، `CTrade` یا کد خواندن رمز حساب ندارند.
+- **هشدار مهم حساب دمو برای ترید شبیه‌سازی‌شده:** اگر پلاگین اختیاری `paper-trader` را فعال می‌کنید، حتماً متاتریدر ۵ را روی یک **حساب دمو در بروکر MetaQuotes** باز کنید و هرگز روی حساب واقعی اجرا نکنید. در صورت تشخیص حساب واقعی (`ACCOUNT_TRADE_MODE_REAL`)، ثبت سفارش شبیه‌سازی‌شده به‌صورت خودکار قفل می‌شود.
 
-## Step-by-Step Installation (Beginners)
+![صفحه اصلی MT5TickDesk](./docs/screenshots/workspace-home.png)
+![نوار فوکوس MT5TickDesk روی متاتریدر ۵](./docs/screenshots/focus-bar.png)
 
-### Windows 10 / 11
+<sub>تصاویر بالا از رابط دسکتاپ نسخه `v2.1` گرفته شده‌اند.</sub>
 
-1. **Download the installer** from the [official Releases page](https://github.com/gm0682020-hue/MT5TickDesk/releases). Download both `MT5TickDesk_<version>_x64-setup.exe` and `SHA256SUMS.txt`.
-2. *(Recommended)* **Verify the file hash** in PowerShell:
+## قابلیت‌های کلیدی
+
+- **هسته ریپلی دقیق و بدون افت تیک:** خواندن باینری `.ctf` با فریم‌بندی `60` بایتی `MqlTick` و `CRTB` (CRC-32)، پرش سریع روی فایل‌های چندساله بدون هنگ کردن، همگام‌سازی خودکار `M1` و محافظ اجباری ساعت (`error 5310`).
+- **معماری پریزهای دوطرفه (`Kernel v4`):** ارتباط استاندارد میان **پلاگین ⇄ پلاگین**، **پلاگین ⇄ هسته** و **پلاگین ⇄ MT5** (صحنه ARGB تک‌سطحی `OBJ_BITMAP_LABEL`، رویدادهای ویوپورت/ماوس/درگ، مشخصات نماد و حالت حساب) — جزئیات در [docs/SOCKETS.md](./docs/SOCKETS.md).
+- **۱۵ پلاگین رسمی مستقل با لایسنس MIT:** هر قابلیت خارج از ریپلی پایه به‌صورت پلاگین ایزوله داخل `rquickjs` اجرا می‌شود و با بستن یا آپدیت، منابع و اشیاء چارت آن به‌صورت خودکار پاک‌سازی می‌شوند.
+- **ژورنال نابینا با صفحه‌کلید (`Blind Quick-Journal`):** ثبت سریع بدون نمایش آمار زنده (`1=Sell`، `2=Buy`، `Q/W/E/R+` ستاپ‌ها، `A=TP`، `S=SL`، `D=BE`، `Enter=Save`) با تاریخ خودِ ریپلی، به‌علاوه افزونهٔ `journal-addon-trader` برای تفکیک خروجی دستی / شبیه‌سازی‌شده / اصلی.
+- **مدیریت جلسه واقعی (`MT5TickDesk_Workspace`):** با شروع هر جلسه جدید یک پوشه اختصاصی ساخته می‌شود؛ اسنپ‌شات‌های PNG در همان پوشه ذخیره می‌شوند، **۱۰ نسخه بکاپ چرخشی** با `SHA-256` نگه داشته می‌شود و هنگام حذف جلسه، درباره حذف یا بایگانی اسنپ‌شات‌ها از شما پرسیده می‌شود.
+- **ثبت رویدادهای ۳۰ روزه (`Event Trace`):** ثبت همبسته رخدادها با فشرده‌سازی خودکار `.jsonl.gz` (نگهداری ۳۰ روزه)، گزارش‌گیر `panic` برای خطاهای غیرمنتظره و خروجی زیپ عیب‌یابی (با پنهان‌سازی خودکار توکن‌ها و مسیر کاربر).
+- **دوزبانه آفلاین:** پشتیبانی کامل از **فارسی (RTL)** و **انگلیسی (LTR)** به همراه فونت **وزیرمتن (`Vazirmatn`)** باندل‌شده در برنامه و قابلیت افزودن زبان جدید توسط پلاگین‌های بسته زبان (`contributes.locales`).
+
+## ۱۵ پلاگین رسمی (`MIT`)
+
+تمام پلاگین‌های زیر مستقل هستند، از طریق صفحه **Plugins** در برنامه قابل فعال/غیرفعال‌سازی یا نصب هستند و مستندات فارسی جداگانه دارند:
+
+| پلاگین | نسخه | سرویس / افزونه | توضیح کوتاه |
+|---|---|---|---|
+| [`multi-file-catalog`](./docs/plugins/multi-file-catalog.fa.md) | `2.1.0` | `data.provider@1` | اسکن و اتصال چند فایل `.ctf` بدون هم‌پوشانی و نمایش گپ‌های دیتا |
+| [`timezone-presets`](./docs/plugins/timezone-presets.fa.md) | `2.1.0` | `time.projector@1` | تغییر منطقه زمانی چارت (`NY Close`، `UTC`، `New York`، `London`، `Tokyo` و سفارشی) |
+| [`hotkey-profiles`](./docs/plugins/hotkey-profiles.fa.md) | `2.1.0` | — | پروفایل کلیدهای میانبر قابل تنظیم و هماهنگ با چارت MT5 (شامل `CapsLock` محدود به فوکوس) |
+| [`jump-slots`](./docs/plugins/jump-slots.fa.md) | `2.1.0` | — | پرش یک‌کلیکه به ساعت‌های مشخص روز (یا روز معاملاتی بعد) |
+| [`target-markers`](./docs/plugins/target-markers.fa.md) | `2.1.0` | — | خط عمودی هدف و مخفی‌سازی خودکار چند دقیقه پیش از رسیدن قیمت بدون مکث ریپلی |
+| [`quick-journal`](./docs/plugins/quick-journal.fa.md) | `2.1.0` | `journal@1` | ژورنال سریع نابینا با FSM صفحه‌کلید و ثبت تاریخ ریپلی |
+| [`paper-trader`](./docs/plugins/paper-trader.fa.md) | `1.0.0` | `trader@1` | ترید شبیه‌سازی‌شده (**فقط دمو MetaQuotes**، `OrderSend = 0`) با نوار `canvas` یا `webview`، اسپرد/کمیسیون و درگ SL/TP |
+| [`journal-addon-trader`](./docs/plugins/journal-addon-trader.fa.md) | `1.0.0` | `extends: quick-journal` | اتصال تریدهای شبیه‌سازی‌شده به ژورنال با برچسب `origin` و خروجی سه‌مسیره |
+| [`export-center`](./docs/plugins/export-center.fa.md) | `2.1.0` | — | محاسبه آمار فقط هنگام خروجی گرفتن (`HTML`، `CSV`، `Markdown`، `JSON`) |
+| [`session-persistence`](./docs/plugins/session-persistence.fa.md) | `2.1.0` | `session.manager@1` | ذخیره/بارگذاری اتمیک، ذخیره خودکار و ۱۰ نسخه بکاپ چرخشی با `SHA-256` |
+| [`drawings-templates`](./docs/plugins/drawings-templates.fa.md) | `2.1.0` | — | ذخیره و بازیابی ترسیم‌های کاربر و تمپلیت‌های `.tpl` (با پاک‌سازی امنیتی در Rust) |
+| [`news-calendar`](./docs/plugins/news-calendar.fa.md) | `2.1.0` | — | تقویم اقتصادی آفلاین (۱۲ فرمت + مخفی‌سازی مقدار `actual` تا زمان انتشار خبر) |
+| [`sessions-overlay`](./docs/plugins/sessions-overlay.fa.md) | `2.1.0` | — | نمایش سشن‌های آسیا، لندن و نیویورک و خطوط مرزی روی چارت |
+| [`chart-snap`](./docs/plugins/chart-snap.fa.md) | `2.1.0` | `snap@1` | اسنپ‌شات PNG واقعی با `ReplayMoment`، کالیبراسیون ویوپورت و Blind Vault |
+| [`theme-calm-dark`](./docs/plugins/theme-calm-dark.fa.md) | `2.1.0` | — | تم تیره مینیمال فقط با CSS (`0` رم جاوااسکریپت) |
+
+## راهنمای نصب قدم‌به‌قدم (برای تازه‌کارها)
+
+### ویندوز ۱۰ و ۱۱
+
+1. **دانلود فایل نصب:** از [صفحه رسمی Releases در گیتهاب](https://github.com/gm0682020-hue/MT5TickDesk/releases)، فایل `MT5TickDesk_<version>_x64-setup.exe` و `SHA256SUMS.txt` را دانلود کنید.
+2. *(پیشنهادی)* **بررسی سلامت فایل:** در PowerShell دستور زیر را اجرا و هش را با `SHA256SUMS.txt` مقایسه کنید:
    ```powershell
    Get-FileHash .\MT5TickDesk_*_x64-setup.exe -Algorithm SHA256
    ```
-   Compare the output with `SHA256SUMS.txt`.
-3. **Run the installer** (`MT5TickDesk_*_x64-setup.exe`):
-   - On **MetaTrader 5 Bridge Setup**, leave auto-install checked (or click **Browse...** and pick your portable MT5 folder if not listed).
-   - On **Official Plugins Pack**, keep the plugins you want (you can change or disable any plugin later inside the app).
-   - Click **Next** and **Finish**. Existing broker accounts, indicators, and EAs are never modified.
-4. **Attach the bridge inside MetaTrader 5:**
-   - Open MetaTrader 5.
-   - Open the **Navigator** panel (`Ctrl+N`), right-click **Expert Advisors**, and click **Refresh**.
-   - Open any idle chart (for example, `EURUSD` H1) and drag **MT5TickDesk** onto it.
-   - To make **MT5TickDesk** launch automatically when you attach the EA, check **Allow DLL imports** in the **Common** tab and click **OK**. *(Auto-launch uses only the fixed `%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` path — never `install_path.txt` — or you can leave DLL imports off and open MT5TickDesk from the Start Menu.)*
-5. **Start your backtest:**
-   - Wait for the **MT5TickDesk** window to open (or open it from the Start Menu) and check that the top-right status turns green (**MT5 Connected**).
-   - Click **Start a new session**, select a `.ctf` tick file, pick your start date, timeframe, and timezone, then click **Start Backtest**.
+3. **اجرای نصاب:**
+   - در صفحه **MetaTrader 5 Bridge Setup**، تیک نصب خودکار را روشن بگذارید (اگر متاتریدر شما پرتابل است و در لیست نبود، با **Browse...** پوشه آن را انتخاب کنید).
+   - در صفحه **Official Plugins Pack**، پلاگین‌های دلخواه خود (از جمله ۱۵ پلاگین رسمی) را انتخاب کنید؛ بعداً داخل برنامه هم می‌توانید هر کدام را خاموش یا روشن کنید.
+   - **Next** و سپس **Finish** را بزنید. حساب‌ها، اندیکاتورها و اکسپرت‌های قبلی شما هیچ تغییری نمی‌کنند.
+4. **قرار دادن اکسپرت روی چارت متاتریدر ۵:**
+   - متاتریدر ۵ را باز کنید.
+   - پنل **Navigator** (`Ctrl+N`) را باز کنید، روی **Expert Advisors** راست‌کلیک کنید و **Refresh** را بزنید.
+   - یک چارت خالی (مثلاً `EURUSD` تایم‌فریم `H1`) باز کنید و **MT5TickDesk** را روی آن بیندازید.
+   - برای اجرای خودکار برنامه هنگام انداختن اکسپرت، در تب **Common** گزینه **Allow DLL imports** را تیک بزنید و **OK** را بزنید. *(اجرای خودکار فقط از مسیر ثابت `%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` استفاده می‌کند و هیچ فایل مسیر دلخواهی را نمی‌خواند؛ در صورت خاموش بودن این گزینه هم می‌توانید برنامه را از منوی استارت باز کنید.)*
+5. **شروع بکتست:**
+   - صبر کنید نشانگر بالای پنجره **MT5TickDesk** سبز شود (**متاتریدر متصل است**).
+   - روی **شروع جلسه جدید** بزنید، فایل `.ctf` را انتخاب کنید، تاریخ شروع، تایم‌فریم و منطقه زمانی را مشخص کنید و **شروع بکتست** را بزنید.
 
-> **Tip:** To use Persian (RTL) or English (LTR), click the **`فارسی` / `EN`** button in the top-right corner of the home screen or inside **Settings**. The `Vazirmatn` font is bundled inside the app.
+> **نکته:** برای تغییر زبان بین فارسی (راست‌به‌چپ) و انگلیسی (چپ‌به‌راست)، دکمه **`فارسی` / `EN`** را در گوشه بالا یا داخل **تنظیمات** بزنید.
 
-### Linux (Wine / Bottles)
+### لینوکس (Wine / Bottles)
 
-1. Install the `.deb` package from Releases (or run the AppImage).
-2. Run the helper script to copy `MT5TickDesk.ex5` and `CleanReplayHelper.ex5` into your Wine/Bottles MT5 terminal:
+1. بسته `.deb` را از Releases نصب کنید (یا AppImage را اجرا کنید).
+2. برای کپی شدن `MT5TickDesk.ex5` و `CleanReplayHelper.ex5` داخل متاتریدر Wine یا Bottles:
    ```sh
    /usr/share/cleanreplay/install-mt5.sh --dry-run
    /usr/share/cleanreplay/install-mt5.sh
    ```
-   If MT5 is in a custom prefix, pass `--terminal-dir <path-to-MetaQuotes/Terminal/<32-hex-id>>`.
-3. Follow steps 4–5 above.
+   برای مسیر سفارشی، `--terminal-dir <path-to-MetaQuotes/Terminal/<32-hex-id>>` را اضافه کنید.
+3. سپس مراحل ۴ و ۵ بالا را انجام دهید.
 
-## Known Limitations
+## بیلد و تست از سورس (برای توسعه‌دهندگان)
 
-- **Supported input format:** Historical replay reads `.ctf` tick archives only (CSV→`.ctf` conversion is not yet included).
-- **24/7 symbols & DST fall-back:** Crypto/24-7 `.ctf` files contain ticks during DST overlap hours; the wizard detects 24/7 data and defaults to fixed `UTC` so candles are never compressed.
-- **No automated trade fills:** This tool is built for manual visual replay and journaling; draw your own lines and log outcomes in Quick Journal.
-- **No Ed25519 plugin signatures yet:** Remote `.mtdplug` installs require a 64-hex `SHA-256` digest, which checks file integrity against the source URL, not publisher identity.
-- **Untested on Linux/Wine in this build:** The `install-mt5.sh` script is syntax-checked and dry-run verified; live end-to-end tests were run on Windows 11.
+```powershell
+# رابط کاربری
+npm --prefix ui ci
+npm --prefix ui run lint
+npm --prefix ui run build
 
-## License
+# تست‌های Rust (core, bridge, plugins, tauri)
+cargo test --workspace
+```
 
-- **Core app, MT5 bridge, UI & packaging:** [PolyForm Noncommercial 1.0.0](./LICENSE) with the Brand / Anti-Promotion / Official-Link-Only Addendum ([NOTICE](./NOTICE)). Personal and noncommercial use with attribution is allowed; brokers, firms, and influencers may not promote, bundle, or mirror it — link only to `https://github.com/gm0682020-hue/MT5TickDesk`.
-- **Plugin kernel, SDK, schemas & all 13 official plugins:** [MIT License](./crates/plugins/LICENSE).
+## وضعیت فعلی و محدودیت‌های شناخته‌شده
 
-## More Docs
+- **فرمت دیتا:** فعلاً فقط فایل‌های تاریخی `.ctf` خوانده می‌شوند (مبدل CSV به `.ctf` در نقشه راه است).
+- **نمادهای ۲۴/۷ و ساعت رسمی (DST):** فایل‌های ۲۴/۷ (مثل کریپتو) توسط ویزارد شناسایی می‌شوند و به‌صورت پیش‌فرض روی `UTC` ثابت می‌مانند تا کندل‌ها فشرده نشوند.
+- **ترید شبیه‌سازی‌شده (`paper-trader`):** اکسپرت اصلی هیچ `OrderSend` واقعی ندارد. ترید مجازی به‌صورت محلی در پلاگین `paper-trader` انجام می‌شود و فقط برای استفاده روی **حساب دمو MetaQuotes** طراحی شده است (روی حساب واقعی به‌طور خودکار قفل می‌شود).
+- **امضای ناشر برای پلاگین‌های راه دور:** نصب از اینترنت هش ۶۴ کاراکتری `SHA-256` را اجباری می‌کند و دسترسی‌های جدید را با تأیید صریح کاربر بررسی می‌کند؛ اما امضای دیجیتال `Ed25519` برای تأیید هویت ناشر هنوز اضافه نشده است.
+- **محیط تست:** این بیلد به‌صورت زنده روی ویندوز ۱۱ تست شده و CI لینوکس روی Ubuntu 22.04 سبز است؛ اسکریپت `install-mt5.sh` با `sh -n` و `--dry-run` راستی‌آزمایی شده است (آزمون تعاملی کامل روی Wine هنوز گزارش نشده).
+- **انتشار بعدی:** تگ رسمی قبلی (`v2.1.0`) شامل نسخه قدیمی‌تر با ۱۳ پلاگین بود؛ تغییرات فعلی `v2.1.1` (۱۵ پلاگین، Kernel v4 و اصلاحات EGM) روی شاخه `main` قرار دارد و CI آن سبز است.
 
-- [Architecture](./docs/ARCHITECTURE.md) · [Plugins Technical Guide](./docs/PLUGINS_TECHNICAL_GUIDE.md) · [Packaging & Updates](./docs/PLUGIN_PACKAGING_AND_UPDATES.md) · [Journal FSM & Dock](./docs/JOURNAL_FSM_AND_DOCK.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md) · [Security Policy](./SECURITY.md)
+## لایسنس
+
+- **هسته اصلی، پل متاتریدر، رابط کاربری و نصاب:** [PolyForm Noncommercial 1.0.0](./LICENSE) به همراه متمم منع استفاده تجاری، تبلیغاتی و بازتوزیع ([NOTICE](./NOTICE) · متن خام: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). استفاده شخصی و غیرتجاری با ذکر منبع آزاد است؛ هیچ بروکر، پراپ‌فرم، شرکت یا اینفلوئنسری مجاز به تبلیغ، باندل یا آپلود مجدد نیست و تنها راه مجاز معرفی، لینک مستقیم به `https://github.com/gm0682020-hue/MT5TickDesk` است.
+- **هسته پلاگین، SDK، اسکیماها و هر ۱۵ پلاگین رسمی:** [لایسنس MIT](./crates/plugins/LICENSE).
+
+## مستندات تکمیلی
+
+- [معماری سیستم](./docs/ARCHITECTURE.fa.md) · [معماری پریزهای دوطرفه (`SOCKETS`)](./docs/SOCKETS.md) · [راهنمای شروع سریع](./docs/QUICKSTART_FA.md)
+- [راهنمای فنی پلاگین‌ها](./docs/PLUGINS_TECHNICAL_GUIDE.fa.md) · [بسته‌بندی و آپدیت `.mtdplug`](./docs/PLUGIN_PACKAGING_AND_UPDATES.fa.md)
+- [ژورنال FSM و داک](./docs/JOURNAL_FSM_AND_DOCK.fa.md) · [Event Trace و عیب‌یابی](./docs/EVENT_TRACE_AND_DIAGNOSTICS.fa.md)
+- [تغییرات نسخه (`CHANGELOG`)](./CHANGELOG.md) · [مشارکت (`CONTRIBUTING`)](./CONTRIBUTING.md) · [سیاست امنیتی (`SECURITY`)](./SECURITY.md) · [محدوده لایسنس‌ها (`NOTICE`)](./NOTICE)
+
+</div>

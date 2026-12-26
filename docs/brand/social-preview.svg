@@ -20,7 +20,7 @@
   <text x="446" y="505" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="500" fill="#111827">Native MT5 60B</text>
 
   <rect x="562" y="476" width="212" height="44" rx="10" fill="#F3F4F6" stroke="#E5E7EB" stroke-width="1.5"/>
-  <text x="668" y="505" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="500" fill="#111827">13 .mtdplug MIT</text>
+  <text x="668" y="505" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="500" fill="#111827">15 .mtdplug MIT</text>
 
   <rect x="792" y="476" width="186" height="44" rx="10" fill="#F3F4F6" stroke="#E5E7EB" stroke-width="1.5"/>
   <text x="885" y="505" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="500" fill="#111827">~212 MB Live</text>

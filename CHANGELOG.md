@@ -2,6 +2,23 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [2.1.1] - 2026-12-26
+
+### Added
+- **Bidirectional Socket Architecture (`Kernel v4`, [docs/SOCKETS.md](./docs/SOCKETS.md)):** Plugin ⇄ Plugin, Plugin ⇄ Core, and Plugin ⇄ MT5 contracts (`set_scene`, `clear_all_plugin_scenes`, `query_chart_state`, `query_symbol_spec`, `upload_sprite`, `chart_viewport`, `pointer_event`, `object_changed`, `chart_lifecycle`, `symbol_spec`, `account_info`, `scene_action`), `extends` plugin DAG ordering, and 63-char CRC-32 `CR_PLG_<CRC32:08X>_<id>` naming parity between Rust and MQL5.
+- **Single-Surface ARGB Scene Canvas & Rasterizer (`src-tauri/src/chart_graphics.rs`):** Renders plugin HUD pills and graphics onto one `OBJ_BITMAP_LABEL` canvas with `generation_id` lifecycle cleanup, `TextOut` labels, hitbox routing, and `hide_hud` snapshot isolation.
+- **Two New Official MIT Plugins (`15` total):**
+  - **`paper-trader` (`v1.0.0`, `trader@1`):** Simulated trading engine strictly inside the plugin/Core layer (`OrderSend = 0`) with MetaQuotes Demo-only warning & fail-closed lock on real accounts, selectable `canvas` vs `webview` trade bar, Bid/Ask or fixed spread override, round-turn commission, and draggable SL/TP lines.
+  - **`journal-addon-trader` (`v1.0.0`, `extends: ["quick-journal"]`):** Origin tagging (`manual`, `simulated`, `hybrid`), chart setup tagging toggle, and 3-way export buckets (`Manual` / `Trade` / `Master`).
+- **`chart-snap` (`snap@1` v2) Blind Vault:** Fast `ReplayMoment` sidecar capture with `viewport_calibration` and redaction of sensitive IDs/paths in Blind Mode.
+- **Per-Session Workspace Folders & Archive-Aware Delete:** Immediately creates an isolated save directory on starting a new session; deleting a session prompts whether to remove snapshots or move them into `archived_snapshots/`.
+- **30-Day Gzip Event Trace & Panic Hook:** Compresses rotated trace logs (`.jsonl.gz`), retains up to 30 days with size caps, and captures panic crash reports safely.
+- **Persian Main README & Clean Root License Layout:** Switched root `README.md` to Persian (`فارسی`, RTL) with `README.en.md` for English; relocated verbatim `LICENSE-POLYFORM-NC.txt` to `docs/licenses/PolyForm-Noncommercial-1.0.0.txt` to eliminate GitHub's duplicate `License` tab.
+
+### Fixed
+- Resolved 16+ tick-pipeline bugs, 12.8-year linear seek hang (`initial_jump_ahead` / `far_forward_skip`), AB-BA plugin lock deadlock, MQL5 uninitialized struct warnings (`0 errors, 0 warnings`), `.tpl` template sanitizer hardening, `fs_ask` Linux path traversal test failure (CI green), and EGM Goldfish re-audit findings across core, bridge, plugins, packaging (`hooks.nsh`), and UI.
+- Refreshed all 15 `.mtdplug` bundles and SHA-256 descriptors (`dist/mtdplug/SHA256SUMS.txt`).
+
 ## [2.1.0] - 2026-12-26
 
 ### Added

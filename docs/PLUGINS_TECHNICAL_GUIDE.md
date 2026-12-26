@@ -1,7 +1,7 @@
 # CleanReplay Official Plugins — Technical Guide & Build-From-Scratch Handbook
 
 > **SDK Contract:** Plugin SDK v2 (`apiVersion: "2.0"`) — see [PLUGIN_SDK_V2.md](./architecture/PLUGIN_SDK_V2.md) and [mt5tickdesk-sdk.d.ts](../mt5tickdesk-sdk.d.ts).  
-> **Zero Private APIs:** Every single one of the **13 official plugins** in `official-plugins/` runs exclusively through the public `ctx` API inside the `rquickjs 0.9.0` sandbox (or pure `--cr-*` CSS for `theme-calm-dark`).  
+> **Zero Private APIs:** Every single one of the **15 official plugins** in `official-plugins/` runs exclusively through the public `ctx` API inside the `rquickjs` sandbox (or pure `--cr-*` CSS for `theme-calm-dark`). See also [`docs/SOCKETS.md`](./SOCKETS.md) for the v2.2 / Kernel v4 bidirectional sockets used by `paper-trader`, `journal-addon-trader`, and `chart-snap` (`snap@1` v2).  
 > **Purpose:** Deep technical reference showing **how each official plugin works internally** and **how any developer can build the exact same plugin (or a better one) from scratch**.
 
 ---

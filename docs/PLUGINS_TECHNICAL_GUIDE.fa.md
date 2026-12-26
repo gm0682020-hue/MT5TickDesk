@@ -4,7 +4,7 @@
 
 [English](./PLUGINS_TECHNICAL_GUIDE.md) · **فارسی**
 
-تمامی بخش‌های هسته پلاگین (`crates/plugins/`)، تعاریف تایپ‌اسکریپت (`mt5tickdesk-sdk.d.ts`)، قالب `template-plugin/` و هر **۱۳ پلاگین رسمی** تحت لایسنس آزاد **MIT** منتشر می‌شوند.
+تمامی بخش‌های هسته پلاگین (`crates/plugins/`)، تعاریف تایپ‌اسکریپت (`mt5tickdesk-sdk.d.ts`)، قالب `template-plugin/` و هر **۱۵ پلاگین رسمی** تحت لایسنس آزاد **MIT** منتشر می‌شوند.
 
 ## فضای نام‌های موجود روی `ctx`
 
@@ -22,9 +22,9 @@
   - `ctx.workers.runChunked(items, size, fn)` — پردازش تکه‌تکه بدون بلاک کردن پخش تیک
   - `ctx.migrations.onUpgrade(targetVer, fn)` — مهاجرت امن داده‌های ذخیره‌شده
 
-## فهرست راهنمای ریزمهندسی ۱۳ پلاگین رسمی
+## فهرست راهنمای ریزمهندسی ۱۵ پلاگین رسمی
 
-تمام ۱۳ پلاگین دارای مستندات دوزبانه در `docs/plugins/<id>.fa.md` و `docs/plugins/<id>.md` و همچنین فایل‌های `README.md`، `README.fa.md`، `LICENSE` (MIT)، `assets/icon.svg` و `mt5tickdesk-plugin.json` هستند.
+تمام ۱۵ پلاگین دارای مستندات دوزبانه در `docs/plugins/<id>.fa.md` و `docs/plugins/<id>.md` و همچنین فایل‌های `README.md`، `README.fa.md`، `LICENSE` (MIT) و ترجمه فارسی در `locales/fa.json` هستند. دو پلاگین جدید **`paper-trader`** (`trader@1`) و **`journal-addon-trader`** (`extends: quick-journal`) بر پایه پریزهای دوطرفه [`docs/SOCKETS.md`](./SOCKETS.md) ساخته شده‌اند.
 
 </div>
 
@@ -33,7 +33,7 @@
 
 ## چندزبانه‌سازی پلاگین‌ها و بسته‌های زبان (`contributes.locales`)
 
-هر پلاگین می‌تواند فایل ترجمه خودش را در مسیر `locales/<code>.json` قرار دهد (تمام ۱۳ پلاگین رسمی فایل `locales/fa.json` دارند). علاوه بر این، **هر پلاگین مستقل و بدون نیاز به جاوااسکریپت (`0` رم)** می‌تواند یک **زبان جدید (مثل پرتغالی `pt`) به کل برنامه اضافه کند**:
+هر پلاگین می‌تواند فایل ترجمه خودش را در مسیر `locales/<code>.json` قرار دهد (تمام ۱۵ پلاگین رسمی فایل `locales/fa.json` دارند). علاوه بر این، **هر پلاگین مستقل و بدون نیاز به جاوااسکریپت (`0` رم)** می‌تواند یک **زبان جدید (مثل پرتغالی `pt`) به کل برنامه اضافه کند**:
 
 ```json
 {

@@ -24,7 +24,7 @@ cargo test --workspace -- --ignored
 
 ## Non-Negotiable Guidelines
 - **Clean-room only:** Never submit code, assets, or licensing bypasses copied from proprietary simulators.
-- **No trading calls:** `CleanReplayBridge.mq5` and `CleanReplayHelper.mq5` must never call `OrderSend`, `OrderCheck`, or touch broker account credentials.
-- **Zero private plugin APIs:** Official and community plugins must use **only** the public Plugin SDK v2 (`mt5tickdesk-sdk.d.ts`).
-- **RAM discipline:** Keep total process tree RAM strictly `<= 300 MB` (no heavy charting libs inside the live Focus Bar/Drawer).
+- **No trading calls:** `MT5TickDesk.mq5` and `CleanReplayHelper.mq5` must never call `OrderSend`, `OrderCheck`, or touch broker account credentials.
+- **Zero private plugin APIs:** Official and community plugins must use **only** the public Plugin SDK (`mt5tickdesk-sdk.d.ts` / [docs/SOCKETS.md](./docs/SOCKETS.md)).
+- **RAM discipline:** Keep the idle core lightweight and respect the adaptive Memory Governor ceiling (`<= 1 GB` total; `32 MB` default per plugin, zero heavy charting libs inside the Focus Bar).
 - **UI restraint:** Follow [docs/ui/DESIGN_SYSTEM.md](./docs/ui/DESIGN_SYSTEM.md) (flat Swiss monochrome, offline WOFF2 fonts, zero emojis, zero external CDNs).

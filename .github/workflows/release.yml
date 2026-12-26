@@ -51,7 +51,7 @@ jobs:
       - name: Run Rust workspace test gate
         run: cargo test --workspace
 
-      - name: Package 13 official .mtdplug bundles (Linux)
+      - name: Package 15 official .mtdplug bundles (Linux)
         if: matrix.os == 'ubuntu-22.04'
         run: |
           mkdir -p dist-assets/mtdplug
