@@ -236,6 +236,22 @@ pub struct UiContribution {
     pub title: String,
 }
 
+fn default_locale_dir() -> String {
+    "ltr".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocaleContribution {
+    pub code: String,
+    pub name: String,
+    #[serde(rename = "nativeName")]
+    pub native_name: String,
+    #[serde(default = "default_locale_dir")]
+    pub dir: String,
+    pub file: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contributes {
@@ -243,6 +259,8 @@ pub struct Contributes {
     pub commands: Vec<CommandContribution>,
     #[serde(default)]
     pub ui: Vec<UiContribution>,
+    #[serde(default)]
+    pub locales: Vec<LocaleContribution>,
     #[serde(rename = "settingsSchema", default)]
     pub settings_schema: Option<serde_json::Value>,
 }
@@ -493,16 +511,16 @@ impl PluginManifest {
             InjectSpec::parse(inj)?;
         }
 
-        // Main / Theme rule: main optional ONLY for CSS-only theme plugins
+        // Main / Theme / Locales rule: main optional for CSS-only themes and locale-only language packs
         match (&self.main, &self.theme) {
-            (None, None) => {
+            (None, None) if self.contributes.locales.is_empty() => {
                 return Err(PluginError::ManifestInvalid(
-                    "manifest must specify 'main' (only CSS-only theme plugins may omit 'main')"
+                    "manifest must specify 'main' (only CSS-only theme or locale-pack plugins may omit 'main')"
                         .into(),
                 ));
             }
             (Some(main), _) => validate_relative_path(main, "main")?,
-            (None, Some(_)) => {}
+            _ => {}
         }
         if let Some(theme) = &self.theme {
             validate_relative_path(theme, "theme")?;
@@ -569,6 +587,41 @@ impl PluginManifest {
             }
         }
 
+        let mut locale_codes = HashSet::new();
+        for loc in &self.contributes.locales {
+            if !is_valid_locale_code(&loc.code) {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "invalid locale code '{}' in contributes.locales",
+                    loc.code
+                )));
+            }
+            if loc.name.trim().is_empty() || loc.native_name.trim().is_empty() {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "locale '{}' requires non-empty name and nativeName",
+                    loc.code
+                )));
+            }
+            if loc.dir != "ltr" && loc.dir != "rtl" {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "locale '{}' dir must be 'ltr' or 'rtl'",
+                    loc.code
+                )));
+            }
+            validate_relative_path(&loc.file, "contributes.locales[].file")?;
+            if !loc.file.to_ascii_lowercase().ends_with(".json") {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "locale '{}' file must be a .json file",
+                    loc.code
+                )));
+            }
+            if !locale_codes.insert(loc.code.to_ascii_lowercase()) {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "duplicate locale code '{}'",
+                    loc.code
+                )));
+            }
+        }
+
         if let Some(schema) = &self.contributes.settings_schema {
             if !schema.is_object() {
                 return Err(PluginError::ManifestInvalid(
@@ -582,6 +635,10 @@ impl PluginManifest {
 
     pub fn is_css_only_theme(&self) -> bool {
         self.main.is_none() && self.theme.is_some()
+    }
+
+    pub fn is_zero_js_plugin(&self) -> bool {
+        self.main.is_none() && (self.theme.is_some() || !self.contributes.locales.is_empty())
     }
 
     pub fn has_permission(&self, perm: Permission) -> bool {
@@ -681,6 +738,26 @@ pub fn resolve_load_order(manifests: &[PluginManifest]) -> Result<Vec<String>, P
     }
 
     Ok(order)
+}
+
+pub fn is_valid_locale_code(code: &str) -> bool {
+    let trimmed = code.trim();
+    if !(2..=16).contains(&trimmed.len()) {
+        return false;
+    }
+    let mut parts = trimmed.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    for sub in parts {
+        if sub.is_empty() || sub.len() > 8 || !sub.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn is_valid_plugin_id(id: &str) -> bool {

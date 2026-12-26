@@ -196,6 +196,32 @@ pub fn run() {
                 eprintln!("[CleanReplay] plugin initialization warning: {err}");
                 let _ = state.sync_hotkeys();
             }
+            {
+                let lang = state.shared.settings.lock().unwrap().language.clone();
+                let mut dir = match lang.split('-').next().unwrap_or("en") {
+                    "fa" | "ar" | "he" | "ur" => "rtl",
+                    _ => "ltr",
+                };
+                let disabled = state.shared.disabled_plugins.lock().unwrap();
+                let manifests = state.shared.manifests.lock().unwrap();
+                for (pid, m) in manifests.iter() {
+                    if disabled.contains(pid) {
+                        continue;
+                    }
+                    if let Some(loc) = m
+                        .contributes
+                        .locales
+                        .iter()
+                        .find(|l| l.code.eq_ignore_ascii_case(&lang))
+                    {
+                        dir = if loc.dir == "rtl" { "rtl" } else { "ltr" };
+                        break;
+                    }
+                }
+                drop(manifests);
+                drop(disabled);
+                state.kernel.set_language(&lang, dir);
+            }
 
             // Publish desktop heartbeat for MT5TickDesk.ex5 (install_path.txt no longer used)
             state.write_desktop_heartbeat();

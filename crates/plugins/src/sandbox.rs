@@ -1245,6 +1245,65 @@ fn build_ctx_object<'js>(
         )?;
     }
 
+    // ctx.i18n ({ lang(), dir(), t(key, fallback?) })
+    {
+        let i18n_obj = Object::new(ctx.clone())?;
+        i18n_obj.set(
+            "lang",
+            Function::new(ctx.clone(), |c: Ctx<'js>| {
+                let shared = upgrade_shared(&c)?;
+                let lang = shared.inner.lock().unwrap().active_lang.clone();
+                Ok::<String, rquickjs::Error>(lang)
+            })?,
+        )?;
+        i18n_obj.set(
+            "dir",
+            Function::new(ctx.clone(), |c: Ctx<'js>| {
+                let shared = upgrade_shared(&c)?;
+                let dir = shared.inner.lock().unwrap().active_dir.clone();
+                Ok::<String, rquickjs::Error>(dir)
+            })?,
+        )?;
+        let pid = plugin_id.to_string();
+        i18n_obj.set(
+            "t",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, key: String, fallback: Rest<String>| {
+                let shared = upgrade_shared(&c)?;
+                let inner = shared.inner.lock().unwrap();
+                let lang = inner.active_lang.to_ascii_lowercase();
+                let own_hit = inner
+                    .sources
+                    .get(&pid)
+                    .and_then(|pkg| pkg.locales.get(&lang))
+                    .and_then(|b| b.get("strings"))
+                    .and_then(|s| s.get(&key))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if let Some(hit) = own_hit {
+                    return Ok::<String, rquickjs::Error>(hit);
+                }
+                for (other_id, pkg) in &inner.sources {
+                    if other_id == &pid {
+                        continue;
+                    }
+                    if let Some(hit) = pkg
+                        .locales
+                        .get(&lang)
+                        .and_then(|b| b.get("plugins"))
+                        .and_then(|pm| pm.get(&pid))
+                        .and_then(|entry| entry.get("strings"))
+                        .and_then(|s| s.get(&key))
+                        .and_then(|v| v.as_str())
+                    {
+                        return Ok::<String, rquickjs::Error>(hit.to_string());
+                    }
+                }
+                Ok::<String, rquickjs::Error>(fallback.0.into_iter().next().unwrap_or(key))
+            })?,
+        )?;
+        root.set("i18n", i18n_obj)?;
+    }
+
     // Timers: setTimeout, setInterval, clearTimeout, clearInterval
     {
         let pid = plugin_id.to_string();

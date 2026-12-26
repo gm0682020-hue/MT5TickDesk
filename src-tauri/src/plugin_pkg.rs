@@ -278,6 +278,11 @@ fn extract_mtdplug_zip_inner(zip_path: &Path, dest_dir: &Path) -> Result<PluginM
             return Err(format!("package missing theme CSS '{theme_rel}'"));
         }
     }
+    for loc in &manifest.contributes.locales {
+        if !dest_dir.join(&loc.file).is_file() {
+            return Err(format!("package missing locale file '{}'", loc.file));
+        }
+    }
 
     Ok(manifest)
 }

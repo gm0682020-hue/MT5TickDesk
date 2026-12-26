@@ -1146,6 +1146,7 @@ fn test_quick_journal_fsm_and_mixed_multi_exclusive() {
             manifest,
             main_js: Some(main_js),
             theme_css: None,
+            locales: std::collections::HashMap::new(),
             root_dir: Some(dir),
         }])
         .unwrap();

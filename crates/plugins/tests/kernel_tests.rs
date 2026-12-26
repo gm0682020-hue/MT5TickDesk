@@ -182,6 +182,7 @@ fn pkg(manifest_json: &str, js: Option<&str>, css: Option<&str>) -> PluginPackag
         manifest: PluginManifest::from_json_str(manifest_json).expect("valid manifest"),
         main_js: js.map(str::to_string),
         theme_css: css.map(str::to_string),
+        locales: std::collections::HashMap::new(),
         root_dir: None,
     }
 }

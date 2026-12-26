@@ -339,10 +339,36 @@ pub fn app_settings_update(
     state: State<'_, AppState>,
     patch: Value,
 ) -> Result<crate::state::AppSettings, String> {
+    let mut changed_lang: Option<(String, String)> = None;
     let updated = {
         let mut s = state.shared.settings.lock().unwrap();
         if let Some(lang) = patch.get("language").and_then(|v| v.as_str()) {
-            s.language = if lang == "fa" { "fa".to_string() } else { "en".to_string() };
+            let trimmed = lang.trim().to_ascii_lowercase();
+            if cleanreplay_plugins::manifest::is_valid_locale_code(&trimmed) {
+                let mut dir = match trimmed.split('-').next().unwrap_or("en") {
+                    "fa" | "ar" | "he" | "ur" => "rtl",
+                    _ => "ltr",
+                };
+                // Allow enabled language-pack plugins to declare exact direction
+                let disabled = state.shared.disabled_plugins.lock().unwrap();
+                let manifests = state.shared.manifests.lock().unwrap();
+                for (pid, m) in manifests.iter() {
+                    if disabled.contains(pid) {
+                        continue;
+                    }
+                    if let Some(loc) = m
+                        .contributes
+                        .locales
+                        .iter()
+                        .find(|l| l.code.eq_ignore_ascii_case(&trimmed))
+                    {
+                        dir = if loc.dir == "rtl" { "rtl" } else { "ltr" };
+                        break;
+                    }
+                }
+                s.language = trimmed.clone();
+                changed_lang = Some((trimmed, dir.to_string()));
+            }
         }
         if let Some(v) = patch.get("showBarModeToggle").and_then(|v| v.as_bool()) {
             s.show_bar_mode_toggle = v;
@@ -375,6 +401,9 @@ pub fn app_settings_update(
         s.clone()
     };
     state.shared.save_app_settings();
+    if let Some((lang, dir)) = changed_lang {
+        state.kernel.set_language(&lang, &dir);
+    }
     state.shared.emit_json("settings:changed", json!(updated));
     Ok(updated)
 }

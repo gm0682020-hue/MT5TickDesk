@@ -637,6 +637,7 @@ pub struct PluginPackage {
     pub manifest: PluginManifest,
     pub main_js: Option<String>,
     pub theme_css: Option<String>,
+    pub locales: HashMap<String, serde_json::Value>,
     pub root_dir: Option<PathBuf>,
 }
 
@@ -723,6 +724,8 @@ pub(crate) struct KernelInner {
     pub command_owners: HashMap<String, (String, u64)>,
     /// Tracks (plugin_id, widget_id) -> callback_ref for UI message listeners.
     pub ui_message_handlers: HashMap<(String, String), Vec<u64>>,
+    pub active_lang: String,
+    pub active_dir: String,
     pub now_ms: u64,
 }
 
@@ -737,6 +740,8 @@ impl Default for KernelInner {
             sources: HashMap::new(),
             command_owners: HashMap::new(),
             ui_message_handlers: HashMap::new(),
+            active_lang: "en".to_string(),
+            active_dir: "ltr".to_string(),
             now_ms: 0,
         }
     }
@@ -883,6 +888,85 @@ fn read_plugin_file_safe(dir: &Path, rel: &str) -> Result<String, PluginError> {
         .map_err(|e| PluginError::Io(format!("read {}: {e}", cand_canon.display())))
 }
 
+const MAX_LOCALE_JSON_BYTES: usize = 256 * 1024;
+
+fn load_plugin_locales_safe(
+    dir: &Path,
+    manifest: &PluginManifest,
+) -> Result<HashMap<String, serde_json::Value>, PluginError> {
+    let mut out = HashMap::new();
+
+    // 1. Auto-discover optional locales/*.json bundles on any plugin
+    let locales_dir = dir.join("locales");
+    if locales_dir.is_dir()
+        && !std::fs::symlink_metadata(&locales_dir)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+    {
+        if let Ok(rd) = std::fs::read_dir(&locales_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let fname = match p.file_name().and_then(|s| s.to_str()) {
+                    Some(n) => n.to_string(),
+                    None => continue,
+                };
+                if !fname.to_ascii_lowercase().ends_with(".json") {
+                    continue;
+                }
+                let stem = fname[..fname.len() - 5].to_ascii_lowercase();
+                if !manifest::is_valid_locale_code(&stem) {
+                    continue;
+                }
+                let raw = read_plugin_file_safe(dir, &format!("locales/{fname}"))?;
+                if raw.len() > MAX_LOCALE_JSON_BYTES {
+                    return Err(PluginError::ManifestInvalid(format!(
+                        "locale file 'locales/{fname}' exceeds {MAX_LOCALE_JSON_BYTES} bytes"
+                    )));
+                }
+                let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                    PluginError::ManifestInvalid(format!("invalid JSON in 'locales/{fname}': {e}"))
+                })?;
+                if !parsed.is_object() {
+                    return Err(PluginError::ManifestInvalid(format!(
+                        "locale file 'locales/{fname}' must be a JSON object"
+                    )));
+                }
+                out.insert(stem, parsed);
+            }
+        }
+    }
+
+    // 2. Load any explicitly declared contributes.locales[].file bundles
+    for loc in &manifest.contributes.locales {
+        let key = loc.code.to_ascii_lowercase();
+        if out.contains_key(&key) {
+            continue;
+        }
+        let raw = read_plugin_file_safe(dir, &loc.file)?;
+        if raw.len() > MAX_LOCALE_JSON_BYTES {
+            return Err(PluginError::ManifestInvalid(format!(
+                "locale file '{}' exceeds {MAX_LOCALE_JSON_BYTES} bytes",
+                loc.file
+            )));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            PluginError::ManifestInvalid(format!("invalid JSON in '{}': {e}", loc.file))
+        })?;
+        if !parsed.is_object() {
+            return Err(PluginError::ManifestInvalid(format!(
+                "locale file '{}' must be a JSON object",
+                loc.file
+            )));
+        }
+        out.insert(key, parsed);
+    }
+
+    Ok(out)
+}
+
 pub struct PluginKernel {
     shared: Arc<KernelShared>,
 }
@@ -941,10 +1025,12 @@ impl PluginKernel {
                 Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
+            let locales = load_plugin_locales_safe(&dir, &manifest)?;
             packages.push(PluginPackage {
                 manifest,
                 main_js,
                 theme_css,
+                locales,
                 root_dir: Some(dir),
             });
         }
@@ -1065,8 +1151,8 @@ impl PluginKernel {
             pkg
         };
 
-        // CSS-only theme plugins never allocate a QuickJS Runtime/Context!
-        if pkg.manifest.is_css_only_theme() {
+        // CSS-only themes and locale-only language packs never allocate a QuickJS Runtime/Context!
+        if pkg.manifest.is_zero_js_plugin() {
             let mut inner = self.shared.inner.lock().unwrap();
             inner.registry.mark_active(plugin_id);
             if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
@@ -1178,6 +1264,7 @@ impl PluginKernel {
                 Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
+            let locales = load_plugin_locales_safe(&dir, &manifest)?;
             let mut inner = self.shared.inner.lock().unwrap();
             inner.registry.upsert_manifest(manifest.clone())?;
             if let Some(css) = &theme_css {
@@ -1195,6 +1282,7 @@ impl PluginKernel {
                     manifest,
                     main_js,
                     theme_css,
+                    locales,
                     root_dir: Some(dir),
                 },
             );
@@ -1503,6 +1591,36 @@ impl PluginKernel {
     ) -> Result<serde_json::Value, PluginError> {
         self.shared
             .call_service_method_shared(provider_id, service_name, method, args)
+    }
+
+    pub fn plugin_locales(&self, plugin_id: &str) -> HashMap<String, serde_json::Value> {
+        self.shared
+            .inner
+            .lock()
+            .unwrap()
+            .sources
+            .get(plugin_id)
+            .map(|p| p.locales.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_language(&self, lang: &str, dir: &str) {
+        let norm_lang = lang.trim().to_ascii_lowercase();
+        let norm_dir = if dir == "rtl" { "rtl" } else { "ltr" };
+        {
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.active_lang = norm_lang.clone();
+            inner.active_dir = norm_dir.to_string();
+        }
+        self.emit_action(
+            "language.changed",
+            &serde_json::json!({ "lang": norm_lang, "dir": norm_dir }),
+        );
+    }
+
+    pub fn active_language(&self) -> (String, String) {
+        let inner = self.shared.inner.lock().unwrap();
+        (inner.active_lang.clone(), inner.active_dir.clone())
     }
 
     pub fn inspect_plugin(&self, plugin_id: &str) -> Result<PluginInspectorSnapshot, PluginError> {

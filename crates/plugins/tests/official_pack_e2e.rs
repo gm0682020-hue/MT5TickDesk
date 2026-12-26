@@ -69,6 +69,7 @@ fn load_package_from_dir(dir: &Path) -> PluginPackage {
         manifest,
         main_js,
         theme_css,
+        locales: std::collections::HashMap::new(),
         root_dir: Some(dir.to_path_buf()),
     }
 }
@@ -1513,4 +1514,136 @@ fn test_drawings_templates_flat_roundtrip_and_chart_snap_data_uri() {
             .contains("data:image/png;base64,"),
         "chart-snap v2.1+ must NOT bloat session JSON with base64 PNGs"
     );
+}
+
+#[test]
+fn test_official_plugins_persian_locales_and_portuguese_language_pack() {
+    let tmp = TempDir::new("i18n_lang_pack");
+    let plugins_dir = tmp.path.as_path();
+
+    // 1. Copy all 13 official plugins? Even faster: load official-plugins directly via load_from_directory!
+    let official_root = repo_root().join("official-plugins");
+    let host = Arc::new(E2eHostApi::new(None));
+    let kernel_off = PluginKernel::new(host.clone());
+    let loaded = kernel_off.load_from_directory(&official_root).expect("load official plugins with locales");
+    assert_eq!(loaded.len(), 13, "expected all 13 official plugins");
+    for pid in &loaded {
+        let locales = kernel_off.plugin_locales(pid);
+        let fa = locales.get("fa").unwrap_or_else(|| panic!("{pid} missing locales/fa.json"));
+        assert!(
+            fa.get("meta").and_then(|m| m.get("name")).and_then(|v| v.as_str()).is_some(),
+            "{pid} locales/fa.json must define meta.name"
+        );
+    }
+
+    // 2. Test a zero-JS standalone Portuguese language-pack plugin (`lang-pt`) + a JS consumer plugin
+    let pt_dir = plugins_dir.join("lang-pt");
+    fs::create_dir_all(pt_dir.join("locales")).unwrap();
+    fs::write(
+        pt_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "lang-pt",
+            "name": "Portuguese Language Pack",
+            "version": "1.0.0",
+            "apiVersion": "2.1",
+            "permissions": [],
+            "activation": [],
+            "contributes": {
+                "locales": [
+                    {
+                        "code": "pt",
+                        "name": "Portuguese",
+                        "nativeName": "Português",
+                        "dir": "ltr",
+                        "file": "locales/pt.json"
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        pt_dir.join("locales/pt.json"),
+        serde_json::to_string_pretty(&json!({
+            "app": {
+                "startNewSession": "Iniciar nova sessão",
+                "loadPrevSession": "Carregar sessão anterior",
+                "settings": "Configurações"
+            },
+            "plugins": {
+                "i18n-probe": {
+                    "strings": {
+                        "hello": "Olá"
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let probe_dir = plugins_dir.join("i18n-probe");
+    fs::create_dir_all(probe_dir.join("locales")).unwrap();
+    fs::write(
+        probe_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "i18n-probe",
+            "name": "i18n Probe",
+            "version": "1.0.0",
+            "apiVersion": "2.1",
+            "permissions": ["ui:slots"],
+            "activation": ["onStartup"],
+            "main": "index.js"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        probe_dir.join("locales/fa.json"),
+        r#"{"meta":{"name":"تست زبان"},"strings":{"hello":"سلام"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        probe_dir.join("index.js"),
+        r#"export default function apply(ctx) {
+            ctx.on("language.changed", (evt) => {
+                ctx.notice(`${evt.lang}:${evt.dir}:${ctx.i18n.t("hello", "Hello")}`);
+            });
+        }"#,
+    )
+    .unwrap();
+
+    // Reject invalid locale codes
+    let bad_manifest = json!({
+        "id": "bad-lang",
+        "name": "Bad Lang",
+        "version": "1.0.0",
+        "apiVersion": "2.1",
+        "permissions": [],
+        "contributes": {
+            "locales": [
+                { "code": "../evil", "name": "Bad", "nativeName": "Bad", "dir": "ltr", "file": "locales/x.json" }
+            ]
+        }
+    });
+    assert!(PluginManifest::from_json_str(&bad_manifest.to_string()).is_err());
+
+    let host2 = Arc::new(E2eHostApi::new(None));
+    let kernel2 = PluginKernel::new(host2.clone());
+    kernel2.load_from_directory(plugins_dir).expect("load lang-pt + i18n-probe");
+    kernel2.activate_plugin("lang-pt").expect("zero-JS language pack activates with 0 QuickJS heap");
+    let snap_pt = kernel2.inspect_plugin("lang-pt").unwrap();
+    assert_eq!(snap_pt.heap_bytes, 0, "language-pack plugin must allocate 0 QuickJS heap");
+    assert_eq!(
+        kernel2.plugin_locales("lang-pt")["pt"]["app"]["startNewSession"],
+        "Iniciar nova sessão"
+    );
+
+    kernel2.activate_plugin("i18n-probe").unwrap();
+    kernel2.set_language("fa", "rtl");
+    kernel2.set_language("pt", "ltr");
+    let notices = host2.notices.lock().unwrap().clone();
+    assert!(notices.iter().any(|n| n.1.ends_with("fa:rtl:سلام")), "got {notices:?}");
+    assert!(notices.iter().any(|n| n.1.ends_with("pt:ltr:Olá")), "got {notices:?}");
 }

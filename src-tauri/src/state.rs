@@ -253,6 +253,8 @@ pub struct PluginSummaryDto {
     pub contributes: Contributes,
     pub theme_css: Option<String>,
     pub widgets: HashMap<String, Value>,
+    #[serde(default)]
+    pub locales: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1542,6 +1544,7 @@ impl AppState {
                     contributes: m.map(|x| x.contributes.clone()).unwrap_or_default(),
                     theme_css,
                     widgets: plugin_widgets,
+                    locales: self.kernel.plugin_locales(&snap.id),
                 }
             })
             .collect()
