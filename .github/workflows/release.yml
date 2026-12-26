@@ -56,6 +56,7 @@ jobs:
         run: |
           mkdir -p dist-assets/mtdplug
           bash scripts/pack-plugins.sh official-plugins dist-assets/mtdplug
+          zip -j dist-assets/MT5TickDesk-Plugins-Pack.zip dist-assets/mtdplug/*.mtdplug dist-assets/mtdplug/SHA256SUMS.txt
           cp packaging/linux/install-mt5.sh dist-assets/install-mt5.sh
           cp packaging/linux/cleanreplay-wrapper.sh dist-assets/cleanreplay-wrapper.sh
           cp src-tauri/resources/mt5/MT5TickDesk.ex5 dist-assets/MT5TickDesk.ex5
@@ -96,6 +97,7 @@ jobs:
           draft: true
           tag_name: ${{ github.ref_name }}
           files: |
+            dist-assets/MT5TickDesk-Plugins-Pack.zip
             dist-assets/mtdplug/*.mtdplug
             dist-assets/mtdplug/SHA256SUMS.txt
             dist-assets/*.ex5
