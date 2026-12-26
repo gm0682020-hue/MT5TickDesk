@@ -959,22 +959,37 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
 
    if(action == "capture_screenshot")
    {
-      long cid = 0, w = 1280, h = 720;
+      long cid = 0, w = 0, h = 0;
+      bool hideHud = false;
       string outFile = StringFormat("screenshots/shot_%I64d.png", cmdSeq);
       CrJsonGetLong(payload, "chart_id", cid, 0);
       CrJsonGetString(payload, "out_file", outFile, outFile);
-      CrJsonGetLong(payload, "width", w, 1280);
-      CrJsonGetLong(payload, "height", h, 720);
+      CrJsonGetLong(payload, "width", w, 0);
+      CrJsonGetLong(payload, "height", h, 0);
+      CrJsonGetBool(payload, "hide_hud", hideHud, false);
       if(cid <= 0) cid = CrGetDefaultReplayChartId();
       if(cid <= 0)
       {
          CrEmitError(cmdSeq, action, -1, "no active replay chart");
          return;
       }
+      if(w <= 0) w = ChartGetInteger(cid, CHART_WIDTH_IN_PIXELS);
+      if(h <= 0) h = ChartGetInteger(cid, CHART_HEIGHT_IN_PIXELS);
+      if(w < 100) w = 1280;
+      if(h < 100) h = 720;
+
+      string hudObj = StringFormat("CR_HUD_%I64d", cid);
+      bool hadHud = (hideHud && ObjectFind(cid, hudObj) >= 0);
+      if(hadHud)
+      {
+         ObjectSetInteger(cid, hudObj, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+         ChartRedraw(cid);
+      }
 
       string commonOut = "";
       if(!CrNormalizeRelPath(outFile, "screenshots", commonOut))
       {
+         if(hadHud) { ObjectSetInteger(cid, hudObj, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS); ChartRedraw(cid); }
          CrEmitError(cmdSeq, action, -1, "invalid out_file path");
          return;
       }
@@ -983,8 +998,14 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       if(!ChartScreenShot(cid, localTmp, (int)w, (int)h, ALIGN_RIGHT))
       {
          int err = GetLastError();
+         if(hadHud) { ObjectSetInteger(cid, hudObj, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS); ChartRedraw(cid); }
          CrEmitError(cmdSeq, action, err, StringFormat("ChartScreenShot failed err=%d", err));
          return;
+      }
+      if(hadHud)
+      {
+         ObjectSetInteger(cid, hudObj, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+         ChartRedraw(cid);
       }
       bool copied = CrCopyLocalToCommon(localTmp, commonOut);
       FileDelete(localTmp);
@@ -993,7 +1014,72 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          CrEmitError(cmdSeq, action, -1, "failed moving screenshot to Common\\Files");
          return;
       }
-      CrEmitEvt(cmdSeq, "screenshot_ready", StringFormat("{\"chart_id\":%I64d,\"out_file\":\"%s\"}", cid, CrJsonEscape(outFile)));
+      CrEmitEvt(cmdSeq, "screenshot_ready", StringFormat("{\"chart_id\":%I64d,\"out_file\":\"%s\",\"width\":%I64d,\"height\":%I64d}", cid, CrJsonEscape(outFile), w, h));
+      return;
+   }
+
+   if(action == "query_chart_state")
+   {
+      long cid = 0;
+      CrJsonGetLong(payload, "chart_id", cid, 0);
+      if(cid <= 0) cid = CrGetDefaultReplayChartId();
+      if(cid > 0) CrEmitChartViewport(cid);
+      CrEmitAccountInfo();
+      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"chart_id\":%I64d}", cid));
+      return;
+   }
+
+   if(action == "query_symbol_spec")
+   {
+      string sym = g_active_symbol;
+      CrJsonGetString(payload, "symbol", sym, g_active_symbol);
+      if(StringLen(sym) > 0) CrEmitSymbolSpec(sym);
+      CrEmitAccountInfo();
+      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"symbol\":\"%s\"}", CrJsonEscape(sym)));
+      return;
+   }
+
+   if(action == "clear_all_plugin_scenes")
+   {
+      CrClearAllPluginScenes();
+      CrEmitEvt(cmdSeq, "ack", "{\"cleared\":true}");
+      return;
+   }
+
+   if(action == "upload_sprite")
+   {
+      string spriteFile = "";
+      string spriteId = "";
+      CrJsonGetString(payload, "sprite_id", spriteId, "");
+      CrJsonGetString(payload, "sprite_file", spriteFile, "");
+      string rel = "";
+      if(StringLen(spriteId) > 0 && CrNormalizeRelPath(spriteFile, "sprites", rel))
+         CrEmitEvt(cmdSeq, "ack", StringFormat("{\"sprite_id\":\"%s\"}", CrJsonEscape(spriteId)));
+      else
+         CrEmitError(cmdSeq, action, -1, "invalid sprite_id or sprite_file");
+      return;
+   }
+
+   if(action == "set_scene")
+   {
+      string ns = "";
+      long cid = 0;
+      long layerMask = 3;
+      long sceneHash = 0;
+      CrJsonGetString(payload, "namespace", ns, "");
+      CrJsonGetLong(payload, "chart_id", cid, 0);
+      CrJsonGetLong(payload, "layer_mask", layerMask, 3);
+      CrJsonGetLong(payload, "scene_hash", sceneHash, 0);
+      if(cid <= 0) cid = CrGetDefaultReplayChartId();
+      if(StringLen(ns) == 0 || cid <= 0)
+      {
+         CrEmitError(cmdSeq, action, -1, "missing namespace or active replay chart");
+         return;
+      }
+      string primArr = "[]";
+      CrJsonGetArray(payload, "primitives", primArr);
+      CrApplyScene(cid, ns, (uint)layerMask, sceneHash, primArr);
+      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"namespace\":\"%s\",\"chart_id\":%I64d}", CrJsonEscape(ns), cid));
       return;
    }
 
@@ -1143,6 +1229,301 @@ void CrMaybeAutoLaunchDesktop()
 //+------------------------------------------------------------------+
 //| EA Lifecycle                                                     |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Kernel v4 Telemetry + Single-Surface ARGB Scene Canvas           |
+//+------------------------------------------------------------------+
+struct CrHudHitbox
+{
+   long   chart_id;
+   string element_id;
+   int    x;
+   int    y;
+   int    w;
+   int    h;
+};
+
+struct CrSceneCacheEntry
+{
+   long   chart_id;
+   string ns;
+   long   scene_hash;
+};
+
+CrHudHitbox       g_hitboxes[];
+CrSceneCacheEntry g_scene_cache[];
+ulong             g_scroll_unlock_ms   = 0;
+
+string CrTfToString(const ENUM_TIMEFRAMES tf)
+{
+   switch(tf)
+   {
+      case PERIOD_M1:  return "M1";
+      case PERIOD_M5:  return "M5";
+      case PERIOD_M15: return "M15";
+      case PERIOD_M30: return "M30";
+      case PERIOD_H1:  return "H1";
+      case PERIOD_H4:  return "H4";
+      case PERIOD_D1:  return "D1";
+      case PERIOD_W1:  return "W1";
+      case PERIOD_MN1: return "MN1";
+      default:         return EnumToString(tf);
+   }
+}
+
+void CrEmitChartViewport(const long cid)
+{
+   string sym = ChartSymbol(cid);
+   if(StringLen(sym) == 0) return;
+   ENUM_TIMEFRAMES tf = ChartPeriod(cid);
+   int firstVis = (int)ChartGetInteger(cid, CHART_FIRST_VISIBLE_BAR);
+   int visBars  = (int)ChartGetInteger(cid, CHART_VISIBLE_BARS);
+   int rightIdx = firstVis - visBars + 1;
+   if(rightIdx < 0) rightIdx = 0;
+   long tLeft  = (long)iTime(sym, tf, firstVis);
+   long tRight = (long)iTime(sym, tf, rightIdx);
+   double pMin = ChartGetDouble(cid, CHART_PRICE_MIN);
+   double pMax = ChartGetDouble(cid, CHART_PRICE_MAX);
+   int wPx = (int)ChartGetInteger(cid, CHART_WIDTH_IN_PIXELS);
+   int hPx = (int)ChartGetInteger(cid, CHART_HEIGHT_IN_PIXELS);
+   int scale = (int)ChartGetInteger(cid, CHART_SCALE);
+   double dpi = (double)TerminalInfoInteger(TERMINAL_SCREEN_DPI) / 96.0;
+   if(dpi <= 0.0) dpi = 1.0;
+
+   string p = StringFormat(
+      "{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"first_visible_bar\":%d,\"visible_bars\":%d,\"time_left\":%I64d,\"time_right\":%I64d,\"price_min\":%.8f,\"price_max\":%.8f,\"width_px\":%d,\"height_px\":%d,\"chart_scale\":%d,\"dpi_scale\":%.2f}",
+      cid, CrJsonEscape(sym), CrTfToString(tf), firstVis, visBars, tLeft, tRight, pMin, pMax, wPx, hPx, scale, dpi);
+   CrEmitEvt(-1, "chart_viewport", p);
+}
+
+void CrEmitSymbolSpec(const string sym)
+{
+   if(StringLen(sym) == 0) return;
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double tickSz = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   double tickVal = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   double contract = SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE);
+   double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   double vstep = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   int stops = (int)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL);
+   string p = StringFormat(
+      "{\"symbol\":\"%s\",\"digits\":%d,\"point\":%.10f,\"tick_size\":%.10f,\"tick_value\":%.6f,\"contract_size\":%.4f,\"volume_min\":%.4f,\"volume_max\":%.4f,\"volume_step\":%.4f,\"stops_level\":%d}",
+      CrJsonEscape(sym), digits, pt, tickSz, tickVal, contract, vmin, vmax, vstep, stops);
+   CrEmitEvt(-1, "symbol_spec", p);
+}
+
+void CrEmitAccountInfo()
+{
+   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   string modeStr = (mode == ACCOUNT_TRADE_MODE_DEMO) ? "demo"
+                  : (mode == ACCOUNT_TRADE_MODE_CONTEST) ? "contest"
+                  : (mode == ACCOUNT_TRADE_MODE_REAL) ? "real" : "unknown";
+   string server = AccountInfoString(ACCOUNT_SERVER);
+   string company = AccountInfoString(ACCOUNT_COMPANY);
+   string currency = AccountInfoString(ACCOUNT_CURRENCY);
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   long leverage = AccountInfoInteger(ACCOUNT_LEVERAGE);
+   string p = StringFormat(
+      "{\"trade_mode\":\"%s\",\"server\":\"%s\",\"company\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"leverage\":%I64d}",
+      modeStr, CrJsonEscape(server), CrJsonEscape(company), CrJsonEscape(currency), balance, leverage);
+   CrEmitEvt(-1, "account_info", p);
+}
+
+void CrClearAllPluginScenes()
+{
+   ArrayResize(g_hitboxes, 0);
+   ArrayResize(g_scene_cache, 0);
+   CrPruneClosedCharts();
+   for(int i = 0; i < ArraySize(g_charts); i++)
+   {
+      long cid = g_charts[i].chart_id;
+      int total = ObjectsTotal(cid, -1, -1);
+      for(int j = total - 1; j >= 0; j--)
+      {
+         string nm = ObjectName(cid, j, -1, -1);
+         if(StringFind(nm, CR_PLG_PREFIX) == 0 || StringFind(nm, "CR_HUD_") == 0)
+            ObjectDelete(cid, nm);
+      }
+      ChartRedraw(cid);
+   }
+}
+
+void CrDrawFilledRectArgb(uint &buf[], const int bw, const int bh, const int rx, const int ry, const int rw, const int rh, const uint argb)
+{
+   int x0 = (rx < 0) ? 0 : rx;
+   int y0 = (ry < 0) ? 0 : ry;
+   int x1 = (rx + rw > bw) ? bw : (rx + rw);
+   int y1 = (ry + rh > bh) ? bh : (ry + rh);
+   for(int y = y0; y < y1; y++)
+   {
+      int row = y * bw;
+      for(int x = x0; x < x1; x++)
+         buf[row + x] = argb;
+   }
+}
+
+void CrApplyScene(const long cid, const string ns, const uint layerMask, const long sceneHash, const string primArrJson)
+{
+   long hashPending = sceneHash;
+   if(hashPending != 0)
+   {
+      for(int sc = 0; sc < ArraySize(g_scene_cache); sc++)
+      {
+         if(g_scene_cache[sc].chart_id == cid && g_scene_cache[sc].ns == ns)
+         {
+            if(g_scene_cache[sc].scene_hash == hashPending)
+               return;
+            g_scene_cache[sc].scene_hash = hashPending;
+            hashPending = 0;
+            break;
+         }
+      }
+      if(hashPending != 0)
+      {
+         int scn = ArraySize(g_scene_cache);
+         ArrayResize(g_scene_cache, scn + 1);
+         g_scene_cache[scn].chart_id = cid;
+         g_scene_cache[scn].ns = ns;
+         g_scene_cache[scn].scene_hash = hashPending;
+      }
+   }
+
+   string items[];
+   if(!CrJsonSplitArray(primArrJson, items))
+      return;
+
+   double dpi = (double)TerminalInfoInteger(TERMINAL_SCREEN_DPI) / 96.0;
+   if(dpi <= 0.0) dpi = 1.0;
+
+   // Rebuild HUD hitboxes cleanly for this chart
+   int keep = 0;
+   for(int i = 0; i < ArraySize(g_hitboxes); i++)
+   {
+      if(g_hitboxes[i].chart_id != cid)
+         g_hitboxes[keep++] = g_hitboxes[i];
+   }
+   ArrayResize(g_hitboxes, keep);
+
+   int hudW = (int)MathRound(320 * dpi);
+   int hudH = (int)MathRound(36 * dpi);
+   bool hasHud = false;
+   uint hudBuf[];
+   ArrayResize(hudBuf, hudW * hudH);
+   ArrayInitialize(hudBuf, 0x00000000);
+
+   for(int i = 0; i < ArraySize(items); i++)
+   {
+      string pType = "", pid = "", colorHex = "#171717", textStr = "", hitboxId = "";
+      CrJsonGetString(items[i], "type", pType, "");
+      CrJsonGetString(items[i], "id", pid, StringFormat("p%d", i));
+      CrJsonGetString(items[i], "color", colorHex, "#171717");
+      CrJsonGetString(items[i], "text", textStr, "");
+      CrJsonGetString(items[i], "action_id", hitboxId, "");
+
+      if(pType == "pill" || pType == "hud_rect")
+      {
+         if((layerMask & 2) == 0) continue;
+         long lx = 0, ly = 0, lw = 80, lh = 28;
+         CrJsonGetLong(items[i], "x", lx, 0);
+         CrJsonGetLong(items[i], "y", ly, 0);
+         CrJsonGetLong(items[i], "w", lw, 80);
+         CrJsonGetLong(items[i], "h", lh, 28);
+         color c = clrDimGray;
+         CrParseColorHex(colorHex, c);
+         uint argb = 0xE6000000 | (((uint)(c & 0xFF)) << 16) | ((uint)(c & 0xFF00)) | (((uint)(c & 0xFF0000)) >> 16);
+         int dx = (int)MathRound(lx * dpi);
+         int dy = (int)MathRound(ly * dpi);
+         int dw = (int)MathRound(lw * dpi);
+         int dh = (int)MathRound(lh * dpi);
+         CrDrawFilledRectArgb(hudBuf, hudW, hudH, dx, dy, dw, dh, argb);
+         hasHud = true;
+         if(StringLen(hitboxId) > 0)
+         {
+            int hn = ArraySize(g_hitboxes);
+            ArrayResize(g_hitboxes, hn + 1);
+            g_hitboxes[hn].chart_id = cid;
+            g_hitboxes[hn].element_id = hitboxId;
+            g_hitboxes[hn].x = dx + 12;
+            g_hitboxes[hn].y = dy + 28;
+            g_hitboxes[hn].w = dw;
+            g_hitboxes[hn].h = dh;
+         }
+         continue;
+      }
+
+      if((layerMask & 1) == 0) continue;
+      string objName = CrMakePluginObjName(ns, pid);
+      long t1 = 0, t2 = 0, width = 1;
+      double pr1 = 0.0, pr2 = 0.0;
+      bool sel = false;
+      CrJsonGetLong(items[i], "time_chart_sec", t1, 0);
+      CrJsonGetLong(items[i], "time2_chart_sec", t2, t1);
+      CrJsonGetDouble(items[i], "price", pr1, 0.0);
+      CrJsonGetDouble(items[i], "price2", pr2, pr1);
+      CrJsonGetLong(items[i], "width", width, 1);
+      CrJsonGetBool(items[i], "selectable", sel, false);
+      color clr = clrSteelBlue;
+      CrParseColorHex(colorHex, clr);
+
+      ENUM_OBJECT otype = OBJ_HLINE;
+      if(pType == "arrow_buy")       otype = OBJ_ARROW_BUY;
+      else if(pType == "arrow_sell") otype = OBJ_ARROW_SELL;
+      else if(pType == "trend")      otype = OBJ_TREND;
+      else if(pType == "vline")      otype = OBJ_VLINE;
+      else if(pType == "hline")      otype = OBJ_HLINE;
+      else continue;
+
+      if(ObjectFind(cid, objName) < 0)
+      {
+         if(otype == OBJ_TREND)
+            ObjectCreate(cid, objName, otype, 0, (datetime)t1, pr1, (datetime)t2, pr2);
+         else
+            ObjectCreate(cid, objName, otype, 0, (datetime)t1, pr1);
+      }
+      else
+      {
+         ObjectSetInteger(cid, objName, OBJPROP_TIME, 0, (datetime)t1);
+         ObjectSetDouble(cid, objName, OBJPROP_PRICE, 0, pr1);
+         if(otype == OBJ_TREND)
+         {
+            ObjectSetInteger(cid, objName, OBJPROP_TIME, 1, (datetime)t2);
+            ObjectSetDouble(cid, objName, OBJPROP_PRICE, 1, pr2);
+         }
+      }
+      ObjectSetInteger(cid, objName, OBJPROP_COLOR, clr);
+      ObjectSetInteger(cid, objName, OBJPROP_WIDTH, (int)MathMax(1, MathMin(5, width)));
+      ObjectSetInteger(cid, objName, OBJPROP_SELECTABLE, sel);
+      if(otype == OBJ_TREND)
+      {
+         ObjectSetInteger(cid, objName, OBJPROP_RAY_LEFT, false);
+         ObjectSetInteger(cid, objName, OBJPROP_RAY_RIGHT, false);
+      }
+      if(StringLen(textStr) > 0)
+         ObjectSetString(cid, objName, OBJPROP_TEXT, textStr);
+   }
+
+   string hudObj = StringFormat("CR_HUD_%I64d", cid);
+   if(hasHud)
+   {
+      string resName = StringFormat("::cr_hud_%I64d", cid);
+      ResourceCreate(resName, hudBuf, (uint)hudW, (uint)hudH, 0, 0, (uint)hudW, COLOR_FORMAT_ARGB_NORMALIZE);
+      if(ObjectFind(cid, hudObj) < 0)
+         ObjectCreate(cid, hudObj, OBJ_BITMAP_LABEL, 0, 0, 0);
+      ObjectSetInteger(cid, hudObj, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(cid, hudObj, OBJPROP_XDISTANCE, 12);
+      ObjectSetInteger(cid, hudObj, OBJPROP_YDISTANCE, 28);
+      ObjectSetInteger(cid, hudObj, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(cid, hudObj, OBJPROP_HIDDEN, true);
+      ObjectSetString(cid, hudObj, OBJPROP_BMPFILE, resName);
+   }
+   else if(ObjectFind(cid, hudObj) >= 0)
+   {
+      ObjectDelete(cid, hudObj);
+   }
+   ChartRedraw(cid);
+}
+
 int OnInit()
 {
    CrEnsureMailboxDirs();
@@ -1156,6 +1537,8 @@ int OnInit()
    CrRecoverOpenReplayCharts();
    CrLogBridge("INFO", StringFormat("OnInit ea_instance_id=%I64d active_sym=%s charts=%d build=%d", g_ea_instance_id, g_active_symbol, ArraySize(g_charts), (int)TerminalInfoInteger(TERMINAL_BUILD)));
    CrWriteHeartbeat();
+   CrEmitAccountInfo();
+   if(StringLen(g_active_symbol) > 0) CrEmitSymbolSpec(g_active_symbol);
    CrMaybeAutoLaunchDesktop();
    EventSetMillisecondTimer(g_timer_ms);
    return(INIT_SUCCEEDED);
@@ -1178,6 +1561,14 @@ void OnTimer()
       CrSetTimerCadence(200);
 
    CrProcessPendingTemplateAttaches();
+
+   // Safety watchdog: never let CHART_MOUSE_SCROLL stay disabled after interrupted drag
+   if(g_scroll_unlock_ms > 0 && GetTickCount64() >= g_scroll_unlock_ms)
+   {
+      g_scroll_unlock_ms = 0;
+      long defCid = CrGetDefaultReplayChartId();
+      if(defCid > 0) ChartSetInteger(defCid, CHART_MOUSE_SCROLL, true);
+   }
 
    int processed = 0;
    int bulkProcessed = 0;
@@ -1264,6 +1655,61 @@ void OnChartEvent(const int id,
                               srcChartId,
                               CrJsonEscape(cmdId));
       CrEmitEvt(-1, "hotkey", p);
+      return;
+   }
+
+   if(id == CHARTEVENT_CUSTOM + CR_EVT_CHART_VIEWPORT)
+   {
+      CrEmitChartViewport(lparam);
+      return;
+   }
+
+   if(id == CHARTEVENT_CUSTOM + CR_EVT_POINTER)
+   {
+      string parts[];
+      if(StringSplit(sparam, '|', parts) >= 5)
+      {
+         long srcCid = StringToInteger(parts[0]);
+         string pKind = parts[1];
+         int px = (int)StringToInteger(parts[2]);
+         int py = (int)StringToInteger(parts[3]);
+         long pt = StringToInteger(parts[4]);
+         if(pKind == "click")
+         {
+            for(int i = 0; i < ArraySize(g_hitboxes); i++)
+            {
+               if(g_hitboxes[i].chart_id == srcCid &&
+                  px >= g_hitboxes[i].x && px <= g_hitboxes[i].x + g_hitboxes[i].w &&
+                  py >= g_hitboxes[i].y && py <= g_hitboxes[i].y + g_hitboxes[i].h)
+               {
+                  string ap = StringFormat("{\"chart_id\":%I64d,\"element_id\":\"%s\",\"x\":%d,\"y\":%d}",
+                                           srcCid, CrJsonEscape(g_hitboxes[i].element_id), px, py);
+                  CrEmitEvt(-1, "scene_action", ap);
+                  return;
+               }
+            }
+         }
+         string pp = StringFormat("{\"chart_id\":%I64d,\"kind\":\"%s\",\"x\":%d,\"y\":%d,\"time_chart_sec\":%I64d,\"price\":%.8f}",
+                                  srcCid, CrJsonEscape(pKind), px, py, pt, dparam);
+         CrEmitEvt(-1, "pointer_event", pp);
+      }
+      return;
+   }
+
+   if(id == CHARTEVENT_CUSTOM + CR_EVT_OBJECT_CHANGED)
+   {
+      string parts[];
+      if(StringSplit(sparam, '|', parts) >= 4)
+      {
+         long srcCid = StringToInteger(parts[0]);
+         string change = parts[1];
+         string objName = parts[2];
+         long t1 = StringToInteger(parts[3]);
+         string op = StringFormat("{\"chart_id\":%I64d,\"object_name\":\"%s\",\"change\":\"%s\",\"time_chart_sec\":%I64d,\"price\":%.8f}",
+                                  srcCid, CrJsonEscape(objName), CrJsonEscape(change), t1, dparam);
+         CrEmitEvt(-1, "object_changed", op);
+      }
+      return;
    }
 }
 //+------------------------------------------------------------------+

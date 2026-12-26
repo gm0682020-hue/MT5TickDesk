@@ -17,6 +17,7 @@
 #define CR_DRAWINGS_DIR          "CleanReplay\\drawings"
 #define CR_TEMPLATES_DIR         "CleanReplay\\templates"
 #define CR_SCREENSHOTS_DIR       "CleanReplay\\screenshots"
+#define CR_SPRITES_DIR           "CleanReplay\\sprites"
 #define CR_STATE_FILE            "CleanReplay\\state.json"
 #define CR_HOTKEYS_FILE          "CleanReplay\\hotkeys.json"
 
@@ -27,6 +28,10 @@
 #define CR_EVT_RELOAD_HOTKEYS    101
 #define CR_EVT_KEY               102
 #define CR_EVT_SYNC_OBJECTS      103
+#define CR_EVT_CHART_VIEWPORT    104
+#define CR_EVT_POINTER           105
+#define CR_EVT_OBJECT_CHANGED    106
+#define CR_EVT_CHART_LIFECYCLE   107
 
 #define CR_JSON_MAX_DEPTH        16
 #define CR_MQLTICK_WIRE_SIZE     60
@@ -60,6 +65,7 @@ void CrEnsureMailboxDirs()
    FolderCreate(CR_DRAWINGS_DIR, FILE_COMMON);
    FolderCreate(CR_TEMPLATES_DIR, FILE_COMMON);
    FolderCreate(CR_SCREENSHOTS_DIR, FILE_COMMON);
+   FolderCreate(CR_SPRITES_DIR, FILE_COMMON);
 }
 
 //+------------------------------------------------------------------+
@@ -130,6 +136,7 @@ bool CrNormalizeRelPath(const string rawInput, const string defaultSubdir, strin
                           StringFind(p, "drawings\\") == 0 ||
                           StringFind(p, "templates\\") == 0 ||
                           StringFind(p, "screenshots\\") == 0 ||
+                          StringFind(p, "sprites\\") == 0 ||
                           StringFind(p, "cmds\\") == 0 ||
                           StringFind(p, "evts\\") == 0);
       if(!hasKnownSub)

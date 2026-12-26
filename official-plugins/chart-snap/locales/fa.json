@@ -1,8 +1,8 @@
 {
   "meta": {
     "name": "اسنپ‌شات چارت",
-    "description": "گرفتن اسکرین‌شات واقعی PNG از چارت متاتریدر با حفظ دقیق زوم و تایم‌فریم در پوشه‌ی snapshots، همراه با کلید CapsLock ایمن و گزینه عکس خودکار قبل از پرش.",
-    "summary": "ذخیره‌ی عکس‌های PNG واقعی داخل پوشه سیو فعال (بدون حجم اضافی base64 و بدون سقف ۲۰ عکس).",
+    "description": "گرفتن اسکرین‌شات واقعی PNG با فایل جانبی ReplayMoment (شامل viewport_calibration و صندوق کور) در پوشه snapshots سشن فعال، همراه با کلید CapsLock ایمن و گزینه عکس خودکار قبل از پرش.",
+    "summary": "عکس‌های PNG واقعی همراه با متادیتای ReplayMoment داخل پوشه سشن فعال.",
     "usageGuide": "وقتی MT5TickDesk یا متاتریدر در فوکوس است (و در حال تایپ نیستید)، CapsLock را بزنید یا روی اسنپ کلیک کنید. هر زمان کلید را عوض یا خالی کنید، CapsLock عادی می‌شود.",
     "widgets": {
       "snap-btn": "اسنپ",
@@ -18,6 +18,9 @@
     "Capture Chart Snapshot (PNG)": "گرفتن اسنپ‌شات چارت (PNG)",
     "Capture Snapshot Now": "گرفتن عکس همین الان",
     "Auto-snapshot right before Next jump (before.jump hook)": "گرفتن اسنپ‌شات خودکار قبل از زدن Next",
+    "Blind Vault (mask spoiler tags, real symbol & date in previews)": "صندوق کور (مخفی‌سازی تگ‌های اسپویلر، نام نماد و تاریخ واقعی در پیش‌نمایش)",
+    "Hide MT5 on-chart HUD bar during screenshot capture": "مخفی‌کردن نوار روی چارت MT5 هنگام عکس گرفتن",
+    "ReplayMoment (snap@1): saves lossless PNG + viewport_calibration sidecar JSON inside <active_session>/snapshots/. Blind Vault hides spoiler metadata during replay.": "ReplayMoment (snap@1): ذخیره PNG بدون افت کیفیت همراه با JSON جانبی viewport_calibration داخل پوشه snapshots سشن فعال. صندوق کور متادیتای اسپویلر را در حین ریپلی مخفی می‌کند.",
     "Saves real PNG files directly into <active_save>/snapshots/ preserving your exact MT5 chart zoom and timeframe. Zero base64 bloat and no 20-image cap.": "فایل‌های واقعی PNG را با همان زوم و تایم‌فریم چارت متاتریدر مستقیم در پوشه snapshots ذخیره می‌کند (بدون base64 و بدون محدودیت تعداد).",
     "Snapshot Hotkey (empty = disable CapsLock intercept)": "کلید میانبر عکس (خالی = غیرفعال شدن CapsLock)",
     "Target Timeframe (ACTIVE = current chart)": "تایم‌فریم عکس (ACTIVE = چارت فعلی)"

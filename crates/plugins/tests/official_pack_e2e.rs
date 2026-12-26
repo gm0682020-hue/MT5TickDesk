@@ -84,7 +84,7 @@ fn load_all_official_plus_template() -> Vec<PluginPackage> {
         .filter(|p| p.is_dir() && p.join("manifest.json").is_file())
         .collect();
     dirs.sort();
-    assert_eq!(dirs.len(), 13, "expected exactly 13 official plugins");
+    assert_eq!(dirs.len(), 15, "expected exactly 15 official plugins");
 
     let template_dir = root.join("template-plugin");
     assert!(
@@ -657,15 +657,19 @@ fn test_all_13_official_plugins_and_template_dag_load_and_activate() {
         .register_packages(pkgs)
         .expect("all 13 official plugins + template-plugin pass static DAG");
 
-    assert_eq!(order.len(), 14);
+    assert_eq!(order.len(), 16);
     let tz_pos = order.iter().position(|id| id == "timezone-presets").unwrap();
     let qj_pos = order.iter().position(|id| id == "quick-journal").unwrap();
+    let jat_pos = order.iter().position(|id| id == "journal-addon-trader").unwrap();
     let ec_pos = order.iter().position(|id| id == "export-center").unwrap();
     let sp_pos = order.iter().position(|id| id == "session-persistence").unwrap();
     let dt_pos = order.iter().position(|id| id == "drawings-templates").unwrap();
+    let pt_pos = order.iter().position(|id| id == "paper-trader").unwrap();
     assert!(tz_pos < qj_pos, "timezone-presets before quick-journal");
+    assert!(qj_pos < jat_pos, "quick-journal parent before journal-addon-trader (extends)");
     assert!(qj_pos < ec_pos, "quick-journal before export-center");
     assert!(sp_pos < dt_pos, "session-persistence before drawings-templates");
+    assert!(pt_pos < order.len(), "paper-trader loaded");
 
     kernel
         .trigger_activation(&ActivationTrigger::OnStartup)
@@ -681,7 +685,7 @@ fn test_all_13_official_plugins_and_template_dag_load_and_activate() {
     }
 
     let snaps = kernel.inspect_all();
-    assert_eq!(snaps.len(), 14);
+    assert_eq!(snaps.len(), 16);
     for snap in &snaps {
         assert_eq!(
             snap.state,
@@ -1526,7 +1530,7 @@ fn test_official_plugins_persian_locales_and_portuguese_language_pack() {
     let host = Arc::new(E2eHostApi::new(None));
     let kernel_off = PluginKernel::new(host.clone());
     let loaded = kernel_off.load_from_directory(&official_root).expect("load official plugins with locales");
-    assert_eq!(loaded.len(), 13, "expected all 13 official plugins");
+    assert_eq!(loaded.len(), 15, "expected all 15 official plugins");
     for pid in &loaded {
         let locales = kernel_off.plugin_locales(pid);
         let fa = locales.get("fa").unwrap_or_else(|| panic!("{pid} missing locales/fa.json"));

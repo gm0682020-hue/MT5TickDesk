@@ -31,17 +31,38 @@ function safeFileSegment(s) {
   return String(s || "SYMBOL").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 64) || "SYMBOL";
 }
 
+/**
+ * snap@1 v2 (ReplayMoment Architecture):
+ * - Separates fast capture (T0: lossless PNG + immutable sidecar JSON with viewport_calibration)
+ *   from lazy export/review rendering (T1).
+ * - Capability-gated Blind Vault masks `visibility: "spoiler"` fields until review.
+ */
 export default function apply(ctx) {
   let snapIndex = Array.isArray(ctx.storage.get("snapIndex")) ? ctx.storage.get("snapIndex") : [];
   let chartTf = ctx.storage.get("chartTf") || "ACTIVE";
   let autoSnapBeforeJump = Boolean(ctx.storage.get("autoSnapBeforeJump"));
   let hotkey = ctx.storage.get("hotkey") || "CapsLock";
+  let blindMode = ctx.storage.get("blindMode") !== false;
+  let hideHudOnSnap = ctx.storage.get("hideHudOnSnap") !== false;
+  let symbolAliases = ctx.storage.get("symbolAliases") || {};
+  const contributors = new Map();
 
   const persist = () => {
     ctx.storage.set("snapIndex", snapIndex);
     ctx.storage.set("chartTf", chartTf);
     ctx.storage.set("autoSnapBeforeJump", autoSnapBeforeJump);
     ctx.storage.set("hotkey", hotkey);
+    ctx.storage.set("blindMode", blindMode);
+    ctx.storage.set("hideHudOnSnap", hideHudOnSnap);
+    ctx.storage.set("symbolAliases", symbolAliases);
+  };
+
+  const getAlias = (sym) => {
+    if (!symbolAliases[sym]) {
+      const idx = Object.keys(symbolAliases).length;
+      symbolAliases[sym] = `PAIR-${String.fromCharCode(65 + (idx % 26))}`;
+    }
+    return symbolAliases[sym];
   };
 
   const registerHk = () => {
@@ -56,12 +77,124 @@ export default function apply(ctx) {
     }
   };
 
+  const collectContributions = (momentCtx) => {
+    const out = {};
+    for (const [id, fn] of contributors.entries()) {
+      try {
+        const res = fn(momentCtx);
+        if (res && typeof res === "object") out[id] = res;
+      } catch (_) {
+        // Isolate contributor errors so snap capture never breaks
+      }
+    }
+    return out;
+  };
+
+  const captureSnap = (reason, extraMeta) => {
+    const state = ctx.replay.state();
+    const sym = (state && state.symbol) || "SYMBOL";
+    const simUtc = (state && state.utc_sec) || 0;
+    const img = ctx.chart.screenshot(chartTf === "ACTIVE" ? "" : chartTf, {
+      hide_hud: hideHudOnSnap
+    });
+    const trimmed = typeof img === "string" ? img.trim() : "";
+    if (!trimmed) {
+      ctx.notice("Chart screenshot unavailable (connect MT5 chart first)");
+      return null;
+    }
+    const pngBytes = base64ToBytes(trimmed);
+    const fname = `${safeFileSegment(sym)}_${safeFileSegment(reason || "snap")}_${makeStamp()}`;
+    let savedPath = "";
+    try {
+      if (ctx.workspace && typeof ctx.workspace.saveSnapshotPng === "function") {
+        savedPath = ctx.workspace.saveSnapshotPng(fname, pngBytes);
+      }
+    } catch (e) {
+      ctx.notice(`Snapshot save failed: ${e && e.message ? e.message : "select a save first"}`);
+      return null;
+    }
+
+    let viewport = null;
+    try {
+      if (ctx.chart && typeof ctx.chart.viewport === "function") {
+        viewport = ctx.chart.viewport();
+      }
+    } catch (_) {
+      viewport = null;
+    }
+
+    const baseCtx = { snapId: fname, symbol: sym, tf: chartTf, simUtc, reason: reason || "manual" };
+    const contribMeta = collectContributions(baseCtx);
+    const sidecar = {
+      schemaVersion: 2,
+      snapId: fname,
+      symbol: sym,
+      tf: chartTf,
+      simUtc,
+      cursor: ctx.replay.getCursor ? ctx.replay.getCursor() : null,
+      path: savedPath,
+      reason: reason || "manual",
+      viewport_calibration: viewport,
+      blind_ctx: {
+        aliasSymbol: getAlias(sym),
+        aliasTime: `T+${snapIndex.length + 1}`
+      },
+      contributions: contribMeta,
+      attachments: extraMeta && typeof extraMeta === "object" ? [extraMeta] : [],
+      tsUtc: Math.floor(Date.now() / 1000)
+    };
+
+    try {
+      if (ctx.workspace && typeof ctx.workspace.saveSnapshotMeta === "function") {
+        ctx.workspace.saveSnapshotMeta(fname, sidecar);
+      }
+    } catch (_) {
+      // Sidecar persistence is best-effort for headless mock hosts
+    }
+
+    const entry = {
+      id: fname,
+      symbol: sym,
+      tf: chartTf,
+      path: savedPath,
+      tsUtc: sidecar.tsUtc,
+      simUtc,
+      reason: sidecar.reason,
+      hasCalibration: Boolean(viewport)
+    };
+    snapIndex.push(entry);
+    persist();
+    renderUi();
+    ctx.notice(`Saved PNG snapshot: ${fname}.png`);
+    return sidecar;
+  };
+
+  const gateBlind = (sidecar, forceBlind) => {
+    if (!sidecar) return null;
+    const useBlind = forceBlind === undefined ? blindMode : Boolean(forceBlind);
+    if (!useBlind) return sidecar;
+    const cleanContribs = {};
+    for (const [k, v] of Object.entries(sidecar.contributions || {})) {
+      if (v && v.visibility === "spoiler") continue;
+      cleanContribs[k] = v;
+    }
+    const cleanAtt = (sidecar.attachments || []).filter((a) => !a || a.visibility !== "spoiler");
+    return {
+      ...sidecar,
+      symbol: (sidecar.blind_ctx && sidecar.blind_ctx.aliasSymbol) || "PAIR-?",
+      simUtc: 0,
+      contributions: cleanContribs,
+      attachments: cleanAtt,
+      blindMasked: true
+    };
+  };
+
   const renderUi = () => {
     ctx.ui.render("snap-btn", {
       kind: "button",
       id: "cs-capture",
       label: `Snap (${snapIndex.length})`,
-      title: `Save real PNG snapshot (hotkey: ${hotkey || "unbound"}) — preserves exact MT5 zoom & timeframe`,
+      title: `Save real PNG + ReplayMoment sidecar (hotkey: ${hotkey || "unbound"})`,
       variant: "secondary",
       action: "capture"
     });
@@ -72,7 +205,7 @@ export default function apply(ctx) {
       children: [
         {
           kind: "text",
-          text: "Saves real PNG files directly into <active_save>/snapshots/ preserving your exact MT5 chart zoom and timeframe. Zero base64 bloat and no 20-image cap.",
+          text: "ReplayMoment (snap@1): saves lossless PNG + viewport_calibration sidecar JSON inside <active_session>/snapshots/. Blind Vault hides spoiler metadata during replay.",
           muted: true
         },
         {
@@ -81,6 +214,20 @@ export default function apply(ctx) {
           label: "Auto-snapshot right before Next jump (before.jump hook)",
           checked: autoSnapBeforeJump,
           action: "toggle-before-jump"
+        },
+        {
+          kind: "checkbox",
+          id: "cs-blind-mode",
+          label: "Blind Vault (mask spoiler tags, real symbol & date in previews)",
+          checked: blindMode,
+          action: "toggle-blind"
+        },
+        {
+          kind: "checkbox",
+          id: "cs-hide-hud",
+          label: "Hide MT5 on-chart HUD bar during screenshot capture",
+          checked: hideHudOnSnap,
+          action: "toggle-hide-hud"
         },
         {
           kind: "input",
@@ -107,44 +254,43 @@ export default function apply(ctx) {
     });
     ctx.ui.render("snap-export", {
       kind: "text",
-      text: `${snapIndex.length} real PNG snapshot(s) saved inside workspace`,
+      text: `${snapIndex.length} ReplayMoment PNG(s) saved in current session`,
       muted: true
     });
   };
 
-  const captureSnap = (reason) => {
-    const state = ctx.replay.state();
-    const sym = (state && state.symbol) || "SYMBOL";
-    // Pass empty/current timeframe without forcing resize or zoom change
-    const img = ctx.chart.screenshot(chartTf === "ACTIVE" ? "" : chartTf, {});
-    const trimmed = typeof img === "string" ? img.trim() : "";
-    if (!trimmed) {
-      ctx.notice("Chart screenshot unavailable (connect MT5 chart first)");
-      return;
-    }
-    const pngBytes = base64ToBytes(trimmed);
-    const fname = `${safeFileSegment(sym)}_${safeFileSegment(reason || "snap")}_${makeStamp()}`;
-    let savedPath = "";
-    try {
-      if (ctx.workspace && typeof ctx.workspace.saveSnapshotPng === "function") {
-        savedPath = ctx.workspace.saveSnapshotPng(fname, pngBytes);
+  ctx.provide("snap@1", {
+    capture: (reason, extraMeta) => captureSnap(reason || "service", extraMeta),
+    registerContributor: (id, fn) => {
+      if (id && typeof fn === "function") contributors.set(String(id), fn);
+      return true;
+    },
+    attachMeta: (snapId, meta) => {
+      const existing = ctx.workspace.readSnapshotMeta
+        ? ctx.workspace.readSnapshotMeta(snapId)
+        : null;
+      if (!existing) return false;
+      existing.attachments = Array.isArray(existing.attachments) ? existing.attachments : [];
+      existing.attachments.push(meta);
+      if (ctx.workspace.saveSnapshotMeta) {
+        ctx.workspace.saveSnapshotMeta(snapId, existing);
       }
-    } catch (e) {
-      ctx.notice(`Snapshot save failed: ${e && e.message ? e.message : "select a save first"}`);
-      return;
+      return true;
+    },
+    getSnap: (snapId, opts) => {
+      const meta = ctx.workspace.readSnapshotMeta
+        ? ctx.workspace.readSnapshotMeta(snapId)
+        : null;
+      return gateBlind(meta, opts && opts.blindMode);
+    },
+    queryMatrix: (opts) => {
+      const useBlind = opts && opts.blindMode !== undefined ? Boolean(opts.blindMode) : blindMode;
+      return snapIndex.map((e) => {
+        const meta = ctx.workspace.readSnapshotMeta ? ctx.workspace.readSnapshotMeta(e.id) : e;
+        return gateBlind(meta || e, useBlind);
+      });
     }
-    snapIndex.push({
-      id: fname,
-      symbol: sym,
-      tf: chartTf,
-      path: savedPath,
-      tsUtc: Math.floor(Date.now() / 1000),
-      reason: reason || "manual"
-    });
-    persist();
-    renderUi();
-    ctx.notice(`Saved PNG snapshot: ${fname}.png`);
-  };
+  });
 
   ctx.command("chart-snap.capture", () => captureSnap("manual"));
   ctx.on("before.jump", () => {
@@ -158,6 +304,8 @@ export default function apply(ctx) {
   ctx.ui.onMessage("snap-settings", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.action === "toggle-before-jump") autoSnapBeforeJump = Boolean(msg.checked);
+    else if (msg.action === "toggle-blind") blindMode = Boolean(msg.checked);
+    else if (msg.action === "toggle-hide-hud") hideHudOnSnap = Boolean(msg.checked);
     else if (msg.action === "set-tf") chartTf = String(msg.value || "ACTIVE").trim().toUpperCase() || "ACTIVE";
     else if (msg.action === "set-hotkey") {
       hotkey = String(msg.value || "").trim();
@@ -171,7 +319,7 @@ export default function apply(ctx) {
   });
 
   ctx.filter("session.collect", (snap) => {
-    snap.plugins[ctx.pluginId] = { snapIndex, chartTf, autoSnapBeforeJump, hotkey };
+    snap.plugins[ctx.pluginId] = { snapIndex, chartTf, autoSnapBeforeJump, hotkey, blindMode, hideHudOnSnap, symbolAliases };
     return snap;
   });
 
@@ -182,6 +330,9 @@ export default function apply(ctx) {
       if (saved.chartTf) chartTf = saved.chartTf;
       if (typeof saved.autoSnapBeforeJump === "boolean") autoSnapBeforeJump = saved.autoSnapBeforeJump;
       if (typeof saved.hotkey === "string") hotkey = saved.hotkey;
+      if (typeof saved.blindMode === "boolean") blindMode = saved.blindMode;
+      if (typeof saved.hideHudOnSnap === "boolean") hideHudOnSnap = saved.hideHudOnSnap;
+      if (saved.symbolAliases && typeof saved.symbolAliases === "object") symbolAliases = saved.symbolAliases;
       persist();
       registerHk();
       renderUi();

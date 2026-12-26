@@ -1,7 +1,8 @@
 //+------------------------------------------------------------------+
 //| CleanReplayHelper.mq5                                            |
 //| Zero-buffer Chart Helper Indicator                               |
-//| - Forwards matched CHARTEVENT_KEYDOWN hotkeys to Bridge EA       |
+//| - Forwards matched CHARTEVENT_KEYDOWN hotkeys & chart telemetry  |
+//|   (viewport, click, drag/edit/delete of CR_PLG_* lines) to EA    |
 //| - Reads hotkeys.json on init & CR_EVT_RELOAD_HOTKEYS             |
 //| - Ignores keystrokes while editing OBJ_EDIT / OBJ_TEXT           |
 //| - Zero #import / DLL calls. Zero OrderSend.                      |
@@ -16,6 +17,8 @@
 input long InpBridgeChartId = 0;
 
 CrHotkeyBinding g_bindings[];
+ulong           g_last_hover_ms    = 0;
+ulong           g_last_viewport_ms = 0;
 
 bool CrIsKeyPressed(const ENUM_TERMINAL_INFO_INTEGER keyProp)
 {
@@ -74,6 +77,10 @@ string CrNormalizeKeyName(const string k)
 int OnInit()
 {
    CrLoadHotkeys(g_bindings);
+   ChartSetInteger(ChartID(), CHART_EVENT_OBJECT_DELETE, true);
+   ChartSetInteger(ChartID(), CHART_EVENT_MOUSE_MOVE, true);
+   if(InpBridgeChartId > 0)
+      EventChartCustom(InpBridgeChartId, CR_EVT_CHART_VIEWPORT, ChartID(), 0.0, "init");
    return(INIT_SUCCEEDED);
 }
 
@@ -100,6 +107,60 @@ void OnChartEvent(const int id,
    {
       CrLoadHotkeys(g_bindings);
       return;
+   }
+
+   if(InpBridgeChartId > 0)
+   {
+      if(id == CHARTEVENT_CHART_CHANGE)
+      {
+         ulong nowMs = GetTickCount64();
+         if(nowMs - g_last_viewport_ms >= 120)
+         {
+            g_last_viewport_ms = nowMs;
+            EventChartCustom(InpBridgeChartId, CR_EVT_CHART_VIEWPORT, ChartID(), 0.0, "change");
+         }
+         return;
+      }
+      if(id == CHARTEVENT_CLICK)
+      {
+         int cx = (int)lparam;
+         int cy = (int)dparam;
+         int sub = 0;
+         datetime dt = 0;
+         double pr = 0.0;
+         ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr);
+         string meta = StringFormat("%I64d|click|%d|%d|%I64d", ChartID(), cx, cy, (long)dt);
+         EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, pr, meta);
+         return;
+      }
+      if(id == CHARTEVENT_MOUSE_MOVE)
+      {
+         ulong nowMs = GetTickCount64();
+         if(nowMs - g_last_hover_ms >= 80)
+         {
+            g_last_hover_ms = nowMs;
+            int cx = (int)lparam;
+            int cy = (int)dparam;
+            int sub = 0;
+            datetime dt = 0;
+            double pr = 0.0;
+            ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr);
+            string meta = StringFormat("%I64d|hover|%d|%d|%I64d", ChartID(), cx, cy, (long)dt);
+            EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, pr, meta);
+         }
+         return;
+      }
+      if((id == CHARTEVENT_OBJECT_DRAG || id == CHARTEVENT_OBJECT_ENDEDIT || id == CHARTEVENT_OBJECT_DELETE) &&
+         StringFind(sparam, CR_PLG_PREFIX) == 0)
+      {
+         string kind = (id == CHARTEVENT_OBJECT_DELETE) ? "deleted"
+                     : (id == CHARTEVENT_OBJECT_ENDEDIT) ? "edited" : "drag_end";
+         long t1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0 : (long)ObjectGetInteger(ChartID(), sparam, OBJPROP_TIME, 0);
+         double p1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0.0 : ObjectGetDouble(ChartID(), sparam, OBJPROP_PRICE, 0);
+         string meta = StringFormat("%I64d|%s|%s|%I64d", ChartID(), kind, sparam, t1);
+         EventChartCustom(InpBridgeChartId, CR_EVT_OBJECT_CHANGED, 0, p1, meta);
+         return;
+      }
    }
 
    if(id == CHARTEVENT_KEYDOWN)

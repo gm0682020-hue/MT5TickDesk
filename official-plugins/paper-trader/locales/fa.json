@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "name": "تریدر تمرینی (شبیه‌سازی‌شده)",
+    "description": "موتور معامله شبیه‌سازی‌شده بدون ارسال سفارش واقعی (OrderSend = 0) با پشتیبانی از Bid/Ask واقعی، اسپرد صفر و اسپرد ثابت دلخواه، کمیسیون، خطوط قابل درگ SL/TP، فلش‌های ورود/خروج و دو حالت نوار ترید.",
+    "summary": "فقط حساب دمو MetaQuotes — نوار ترید دوحالته (Canvas داخل چارت یا WebView).",
+    "usageGuide": "همیشه MT5TickDesk را روی حساب دمو MetaQuotes اجرا کنید. در تنظیمات یکی از دو حالت Canvas HUD یا WebView را انتخاب کنید.",
+    "widgets": {
+      "trade-bar": "ترید",
+      "trader-settings": "تریدر تمرینی"
+    }
+  },
+  "strings": {
+    "Trade Bar Mode": "حالت نوار ترید روی چارت",
+    "Canvas HUD inside MT5 chart (recommended)": "بوم ARGB داخل چارت MT5 (پیشنهادی)",
+    "Compact WebView bar in FocusBar": "نوار فشرده WebView در FocusBar",
+    "Override spread with custom fixed spread (points)": "استفاده از اسپرد ثابت دلخواه (پوینت)",
+    "Fixed Spread Override (points, e.g. 5 or 50)": "مقدار اسپرد ثابت (پوینت، مثلاً ۵ یا ۵۰)",
+    "Commission per lot (round-turn)": "کمیسیون هر لات (رفت و برگشت)",
+    "Default Lot Size": "حجم پیش‌فرض (لات)",
+    "DEMO-ONLY WARNING: Always use a MetaQuotes Demo account when using Paper Trader. MT5TickDesk executes zero real OrderSend calls.": "هشدار: همیشه برای تریدر تمرینی از حساب دمو MetaQuotes استفاده کنید. هیچ سفارش واقعی (OrderSend) ارسال نمی‌شود."
+  }
+}

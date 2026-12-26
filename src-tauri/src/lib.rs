@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod capslock_hook;
+pub mod chart_graphics;
 pub mod commands;
 pub mod db_store;
 pub mod host_api;

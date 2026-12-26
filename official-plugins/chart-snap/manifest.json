@@ -13,9 +13,14 @@
   "permissions": [
     "data:read",
     "chart:snap",
+    "chart:telemetry",
     "hotkey:register",
     "storage:own",
-    "ui:slots"
+    "ui:slots",
+    "service:provide"
+  ],
+  "provides": [
+    "snap@1"
   ],
   "activation": [
     "onStartup",
@@ -31,6 +36,15 @@
     "maxExecMs": 3000
   },
   "contributes": {
+    "locales": [
+      {
+        "code": "fa",
+        "name": "Persian",
+        "nativeName": "فارسی",
+        "dir": "rtl",
+        "file": "locales/fa.json"
+      }
+    ],
     "commands": [
       {
         "id": "chart-snap.capture",

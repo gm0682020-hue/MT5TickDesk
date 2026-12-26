@@ -6,6 +6,7 @@ Offline tick-by-tick chart replay and manual backtesting companion for MetaTrade
 
 - **Who it is for:** Discretionary traders who want to practice on historical tick data inside MT5 without broker trading calls or external cloud accounts.
 - **No trading execution:** `MT5TickDesk.ex5` contains zero `OrderSend`, `PositionOpen`, or account credential code.
+- **MetaQuotes Demo Only for Simulated Trading:** If you enable the `paper-trader` simulated trading plugin, always connect MetaTrader 5 to a **MetaQuotes Demo** account — never a real broker account. Simulated order placement automatically locks if MT5 reports a real account (`ACCOUNT_TRADE_MODE_REAL`).
 
 ![MT5TickDesk Workspace Home](./docs/screenshots/workspace-home.png)
 ![MT5TickDesk Focus Bar over MetaTrader 5](./docs/screenshots/focus-bar.png)

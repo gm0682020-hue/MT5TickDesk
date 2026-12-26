@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "name": "افزونه لینک ژورنال و تریدر",
+    "description": "گسترش‌دهنده quick-journal از طریق extends بدون تغییر کد والد؛ تفکیک منشأ manual / simulated / hybrid و خروجی سه‌مسیره.",
+    "summary": "لینک تریدهای شبیه‌سازی‌شده به ژورنال با اکسپورت سه‌مسیره.",
+    "usageGuide": "گزینه نمایش انتخاب ستاپ روی چارت و دامنه پیش‌فرض خروجی (اصلی / دستی / شبیه‌سازی‌شده) را در تنظیمات تعیین کنید.",
+    "widgets": {
+      "addon-settings": "لینک ژورنال و تریدر",
+      "addon-export": "اکسپورت سه‌مسیره ژورنال"
+    }
+  },
+  "strings": {
+    "Show Setup Tagging on Chart (disable to require tagging inside Journal popup)": "نمایش انتخاب ستاپ روی چارت (خاموش = ثبت اجباری داخل پنجره ژورنال)",
+    "Default Export Scope": "دامنه پیش‌فرض خروجی ژورنال",
+    "Master Journal (Manual + Simulated + Hybrid)": "ژورنال اصلی (همه: دستی + شبیه‌سازی‌شده + ترکیبی)",
+    "Manual Journal Only": "فقط ژورنال دستی",
+    "Simulated / Trade Journal Only": "فقط تریدهای شبیه‌سازی‌شده"
+  }
+}

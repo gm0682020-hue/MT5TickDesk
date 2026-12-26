@@ -230,6 +230,31 @@ html[lang="fa"] {
   transform-origin: center bottom;
 }
 
+@keyframes cr-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cr-animate-in {
+  animation: cr-fade-up 160ms ease-out both;
+}
+
+button,
+select,
+input {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

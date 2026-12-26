@@ -1,0 +1,59 @@
+{
+  "id": "journal-addon-trader",
+  "name": "Journal Add-On: Paper Trader Bridge",
+  "version": "1.0.0",
+  "apiVersion": "2.1",
+  "description": "Extends quick-journal with paper-trader synchronization, origin tagging (manual / simulated / hybrid), optional on-chart setup tagging toggle, and 3-way export buckets (Manual / Trade / Master).",
+  "summary": "Links simulated trades into quick-journal with Manual / Trade / Master export separation.",
+  "usageGuide": "Toggle 'Show Setup Tagging on Chart' in Settings. Export buckets separate Manual journal entries, Simulated trades, and the unified Master log.",
+  "author": "MT5TickDesk Official",
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/journal-addon-trader",
+  "extends": [
+    "quick-journal"
+  ],
+  "inject": [
+    "journal@1?",
+    "trader@1?"
+  ],
+  "permissions": [
+    "data:read",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onStartup",
+    "onSlot:settings.tabs",
+    "onSlot:export.sections"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 16,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "locales": [
+      {
+        "code": "fa",
+        "name": "Persian",
+        "nativeName": "فارسی",
+        "dir": "rtl",
+        "file": "locales/fa.json"
+      }
+    ],
+    "ui": [
+      {
+        "id": "addon-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Journal Trader Link"
+      },
+      {
+        "id": "addon-export",
+        "slot": "export.sections",
+        "mode": "declarative",
+        "title": "3-Way Journal Export"
+      }
+    ]
+  }
+}

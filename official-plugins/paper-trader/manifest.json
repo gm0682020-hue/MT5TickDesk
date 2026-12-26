@@ -1,0 +1,68 @@
+{
+  "id": "paper-trader",
+  "name": "Paper Trader (Simulated)",
+  "version": "1.0.0",
+  "apiVersion": "2.1",
+  "description": "Simulated trading engine running purely inside the plugin/Core layer (OrderSend = 0). Supports raw Bid/Ask or custom fixed spread override, zero-spread quotes, configurable commission, native draggable SL/TP lines, entry/exit arrows, and selectable Trade Bar mode (Canvas HUD vs WebView).",
+  "summary": "DEMO-ONLY simulated trade bar with Bid/Ask or fixed spread, commission, draggable SL/TP, and arrows.",
+  "usageGuide": "Always attach MT5TickDesk to a MetaQuotes Demo account — never a real account. Choose Canvas HUD (inside MT5 chart) or WebView bar in Settings. Drag Entry/SL/TP lines directly on the chart.",
+  "author": "MT5TickDesk Official",
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/paper-trader",
+  "permissions": [
+    "data:read",
+    "time:read",
+    "trade:sim",
+    "chart:draw",
+    "scene:render",
+    "chart:telemetry",
+    "symbol:spec",
+    "account:read",
+    "storage:own",
+    "ui:slots",
+    "hotkey:register",
+    "service:provide"
+  ],
+  "activation": [
+    "onStartup",
+    "onSessionOpen",
+    "onSlot:bar.right",
+    "onSlot:settings.tabs"
+  ],
+  "provides": [
+    "trader@1"
+  ],
+  "inject": [
+    "snap@1?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 500
+  },
+  "contributes": {
+    "locales": [
+      {
+        "code": "fa",
+        "name": "Persian",
+        "nativeName": "فارسی",
+        "dir": "rtl",
+        "file": "locales/fa.json"
+      }
+    ],
+    "ui": [
+      {
+        "id": "trade-bar",
+        "slot": "bar.right",
+        "mode": "declarative",
+        "title": "Trade"
+      },
+      {
+        "id": "trader-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Paper Trader"
+      }
+    ]
+  }
+}
