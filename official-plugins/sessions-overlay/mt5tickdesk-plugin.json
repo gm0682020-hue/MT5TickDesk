@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/sessions-overlay",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/sessions-overlay-2.1.0.mtdplug",
-    "sha256":  "7450138133a9a1233f5648aec343b33574d09a47de7a50906272841a8d5de338",
+    "sha256":  "af37871104a8ce7b789c20c11d782955396a230ed0cf99b0a6ba0d02bb3d34cf",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }

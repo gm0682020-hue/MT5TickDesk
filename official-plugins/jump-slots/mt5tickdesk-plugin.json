@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/jump-slots",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/jump-slots-2.1.0.mtdplug",
-    "sha256":  "bd61f620d7415419ea8f371d9b720b922f57499bfbb5f6877e94dc5a27d6b1a1",
+    "sha256":  "df68902dfc303ba3ea59f6e9488ead8cde6242e6898639a21d852c28b6afbd0e",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }
