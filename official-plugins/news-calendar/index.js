@@ -117,7 +117,15 @@ function parseNaiveToUtc(ctx, dateTimeStr, sourceTz) {
       const ms = Date.parse(s.includes("T") ? s : `${s}Z`);
       return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
     }
-    month = Number(m[1]); day = Number(m[2]); year = Number(m[3]);
+    // Reject invalid day-first rollover (e.g. 14-02-2024 -> swap to day=14, month=2)
+    let a = Number(m[1]), b = Number(m[2]);
+    year = Number(m[3]);
+    if (a > 12 && b <= 12) {
+      day = a; month = b;
+    } else {
+      month = a; day = b;
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
     hh = Number(m[4] || 0); mm = Number(m[5] || 0); ss = Number(m[6] || 0);
     if (m[7]) {
       const ap = m[7].toLowerCase();
@@ -555,8 +563,11 @@ class CrNewsIndex {
       if (ccyFilter && ccy !== ccyFilter) continue;
       const precision = (packed >>> 28) & 0x0f;
       const rawActual = this.readPoolStr(this.metaArr[base + 2]);
-      // Strict look-ahead bias guard: hide actual whenever replayUtc < event.ts_utc!
-      const visibleActual = revealEarly || replayUtc >= ts ? rawActual : null;
+      // Strict look-ahead bias guard:
+      // - exact events: hide actual while replayUtc < ts
+      // - all_day / tentative events stamped at 00:00:00: hide actual until end of that UTC day
+      const revealAtUtc = precision === 0 ? ts : ts + 86399;
+      const visibleActual = revealEarly || replayUtc >= revealAtUtc ? rawActual : null;
 
       out.push({
         ts_utc: ts,
@@ -686,7 +697,7 @@ export default function apply(ctx) {
         Math.max(0, replayUtc - 24 * 3600),
         replayUtc + 36 * 3600,
         replayUtc,
-        { currency: "ALL", minImpact: 0, revealActualEarly: false, limit: 400 }
+        { currency: "ALL", minImpact: 0, revealActualEarly: false, limit: 10000 }
       );
       for (const ev of dayEvents) {
         const proj = projectUtc(ev.ts_utc);
@@ -909,9 +920,15 @@ export default function apply(ctx) {
         return;
       }
       if (isJsonl) {
-        const obj = JSON.parse(line);
-        const ts = typeof obj.ts_utc === "number"
-          ? obj.ts_utc
+        let obj;
+        try {
+          obj = JSON.parse(line);
+        } catch (_e) {
+          return; // Skip single malformed JSONL line without aborting whole import
+        }
+        const rawTs = typeof obj.ts_utc === "number" ? obj.ts_utc : null;
+        const ts = rawTs !== null
+          ? Math.floor(rawTs > 1e11 ? rawTs / 1000 : rawTs)
           : parseNaiveToUtc(ctx, obj.date || obj.ts_utc, obj.source_tz || sourceTz);
         if (ts === null) return;
         builder.push(
@@ -1099,7 +1116,9 @@ export default function apply(ctx) {
         const row = arr[i];
         if (!row || typeof row !== "object") continue;
         const dtRaw = row.date_utc || row.date || row.Date || row.datetime || row.ts_utc;
-        const ts = typeof dtRaw === "number" ? dtRaw : parseNaiveToUtc(ctx, dtRaw, row.TEForecast !== undefined ? "UTC" : sourceTz);
+        const ts = typeof dtRaw === "number"
+          ? Math.floor(dtRaw > 1e11 ? dtRaw / 1000 : dtRaw)
+          : parseNaiveToUtc(ctx, dtRaw, row.TEForecast !== undefined ? "UTC" : sourceTz);
         if (ts === null) continue;
         const isNumericImp = typeof (row.importance ?? row.Importance) === "number";
         builder.push(
@@ -1121,8 +1140,15 @@ export default function apply(ctx) {
       for (const line of trimmed.split(/\r?\n/)) {
         const l = line.trim();
         if (!l) continue;
-        const obj = JSON.parse(l);
-        const ts = typeof obj.ts_utc === "number" ? obj.ts_utc : parseNaiveToUtc(ctx, obj.date || obj.ts_utc, obj.source_tz || sourceTz);
+        let obj;
+        try {
+          obj = JSON.parse(l);
+        } catch (_e) {
+          continue;
+        }
+        const ts = typeof obj.ts_utc === "number"
+          ? Math.floor(obj.ts_utc > 1e11 ? obj.ts_utc / 1000 : obj.ts_utc)
+          : parseNaiveToUtc(ctx, obj.date || obj.ts_utc, obj.source_tz || sourceTz);
         if (ts === null) continue;
         builder.push(
           ts,
@@ -1305,7 +1331,18 @@ export default function apply(ctx) {
   });
   ctx.ui.onMessage("news-drawer", handleUiMsg);
   ctx.ui.onMessage("news-import", handleUiMsg);
-  ctx.on("tick.batch", pushState);
+  let lastTickPushMs = 0;
+  let lastTickDayIso = null;
+  ctx.on("tick.batch", () => {
+    const now = Date.now();
+    const ru = getReplayUtc();
+    const dayIso = ru > 0 ? projectUtc(ru).date_iso : null;
+    if (dayIso !== lastTickDayIso || now - lastTickPushMs >= 1000) {
+      lastTickDayIso = dayIso;
+      lastTickPushMs = now;
+      pushState();
+    }
+  });
   ctx.on("replay.state", pushState);
   ctx.on("timezone.changed", pushState);
 
