@@ -114,37 +114,60 @@ fn level_rank(level: &str) -> u8 {
 
 pub fn redact_string(input: &str) -> String {
     let mut out = input.to_string();
-    // Redact GitHub PATs / Bearer tokens
-    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_"] {
-        while let Some(idx) = out.find(prefix) {
+    // Redact common API / GitHub / cloud tokens across all occurrences
+    for prefix in [
+        "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "AIza", "AKIA",
+    ] {
+        let mut cursor = 0usize;
+        while let Some(rel) = out[cursor..].find(prefix) {
+            let idx = cursor + rel;
             let end = out[idx..]
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
                 .map(|off| idx + off)
                 .unwrap_or(out.len());
-            out.replace_range(idx..end, "[REDACTED_TOKEN]");
+            let repl = "[REDACTED_TOKEN]";
+            out.replace_range(idx..end, repl);
+            cursor = idx + repl.len();
         }
     }
-    if let Some(pos) = out.to_ascii_lowercase().find("bearer ") {
+    // Redact ALL case-insensitive `bearer <token>` occurrences
+    let mut cursor = 0usize;
+    while cursor < out.len() {
+        let lower_tail = out[cursor..].to_ascii_lowercase();
+        let Some(rel) = lower_tail.find("bearer ") else {
+            break;
+        };
+        let pos = cursor + rel;
         let start = pos + 7;
         let end = out[start..]
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
             .map(|off| start + off)
             .unwrap_or(out.len());
-        if end > start {
+        if end > start && &out[start..end] != "[REDACTED]" {
             out.replace_range(start..end, "[REDACTED]");
+            cursor = start + "[REDACTED]".len();
+        } else {
+            cursor = start;
         }
     }
-    // Redact Windows user home path `C:\Users\<name>` or `C:/Users/<name>`
-    for needle in ["C:\\Users\\", "c:\\Users\\", "C:/Users/", "c:/Users/"] {
-        while let Some(idx) = out.find(needle) {
+    // Redact Windows (`C:\Users\<name>`) and POSIX (`/home/<name>`) home directories across all occurrences
+    for needle in ["C:\\Users\\", "c:\\Users\\", "C:/Users/", "c:/Users/", "/home/"] {
+        let mut pos_scan = 0usize;
+        while pos_scan < out.len() {
+            let Some(rel) = out[pos_scan..].find(needle) else {
+                break;
+            };
+            let idx = pos_scan + rel;
             let name_start = idx + needle.len();
             let sep_rel = out[name_start..]
-                .find(|c: char| c == '\\' || c == '/' || c.is_whitespace() || c == '"');
+                .find(|c: char| c == '\\' || c == '/' || c.is_whitespace() || c == '"' || c == '\'');
             let name_end = sep_rel.map(|o| name_start + o).unwrap_or(out.len());
-            if out[name_start..name_end] == *"<USER>" {
-                break;
+            if &out[name_start..name_end] == "<USER>" {
+                pos_scan = name_end;
+                continue;
             }
             out.replace_range(name_start..name_end, "<USER>");
+            pos_scan = name_start + "<USER>".len();
         }
     }
     out
@@ -161,6 +184,8 @@ pub fn redact_json(val: Value) -> Value {
                 if kl.contains("token")
                     || kl.contains("password")
                     || kl.contains("secret")
+                    || kl.contains("api_key")
+                    || kl.contains("apikey")
                     || kl == "authorization"
                     || kl == "pat"
                 {
@@ -578,7 +603,8 @@ impl EventTracer {
         zip.write_all(&summary_bytes).map_err(|e| e.to_string())?;
 
         if let Some(trades) = trades_json {
-            let tb = serde_json::to_vec_pretty(&trades).map_err(|e| e.to_string())?;
+            let redacted = redact_json(trades);
+            let tb = serde_json::to_vec_pretty(&redacted).map_err(|e| e.to_string())?;
             zip.start_file("trades_opt_in.json", opts)
                 .map_err(|e| e.to_string())?;
             zip.write_all(&tb).map_err(|e| e.to_string())?;
@@ -599,11 +625,24 @@ impl EventTracer {
 }
 
 fn read_mt5_log_tail(path: &Path, max_lines: usize) -> Vec<TraceSpan> {
-    let Ok(bytes) = fs::read(path) else {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX_TAIL_BYTES: u64 = 1024 * 1024;
+    let Ok(mut f) = fs::File::open(path) else {
         return Vec::new();
     };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let offset = len.saturating_sub(MAX_TAIL_BYTES);
+    let _ = f.seek(SeekFrom::Start(offset));
+    let mut bytes = Vec::with_capacity((len - offset) as usize);
+    if f.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if offset > 0 && !lines.is_empty() {
+        // Drop potentially truncated first line
+        lines.remove(0);
+    }
     let start = lines.len().saturating_sub(max_lines);
     let mut out = Vec::with_capacity(lines.len() - start);
     for (idx, line) in lines[start..].iter().enumerate() {
@@ -642,4 +681,24 @@ fn read_mt5_log_tail(path: &Path, max_lines: usize) -> Vec<TraceSpan> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_redact_string_handles_multiple_tokens_and_paths() {
+        let s = "Bearer tok1 and bearer tok2 C:\\Users\\alice\\a C:\\Users\\bob\\b /home/carol/x ghr_abc sk-123 AIza99 AKIA77";
+        let r = redact_string(s);
+        assert!(!r.contains("tok1"));
+        assert!(!r.contains("tok2"));
+        assert!(!r.contains("alice"));
+        assert!(!r.contains("bob"));
+        assert!(!r.contains("carol"));
+        assert!(!r.contains("ghr_abc"));
+        assert!(!r.contains("sk-123"));
+        assert!(!r.contains("AIza99"));
+        assert!(!r.contains("AKIA77"));
+    }
 }
