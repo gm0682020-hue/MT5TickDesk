@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -350,6 +350,32 @@ pub struct AppSettings {
     pub record_full_trace: bool,
     #[serde(default = "default_dock_style_id")]
     pub dock_style_id: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub show_bar_mode_toggle: bool,
+    #[serde(default)]
+    pub bar_step_at_end: bool,
+    #[serde(default = "default_true")]
+    pub daily_saves_enabled: bool,
+    #[serde(default)]
+    pub auto_pause_enabled: bool,
+    #[serde(default)]
+    pub auto_pause_price: Option<f64>,
+    #[serde(default)]
+    pub auto_pause_utc_sec: Option<i64>,
+    #[serde(default)]
+    pub auto_pause_on_high_news: bool,
+    #[serde(default)]
+    pub last_start_date: Option<String>,
+}
+
+fn default_language() -> String {
+    "en".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_auto_save_sec() -> u64 {
@@ -380,6 +406,15 @@ impl Default for AppSettings {
             keep_backups: default_keep_backups(),
             record_full_trace: false,
             dock_style_id: default_dock_style_id(),
+            language: default_language(),
+            show_bar_mode_toggle: false,
+            bar_step_at_end: false,
+            daily_saves_enabled: true,
+            auto_pause_enabled: false,
+            auto_pause_price: None,
+            auto_pause_utc_sec: None,
+            auto_pause_on_high_news: false,
+            last_start_date: None,
         }
     }
 }
@@ -423,9 +458,32 @@ pub struct DynamicHotkeyEntry {
     pub allow_in_collapsed: bool,
 }
 
+pub const OUTBOX_MAX_RETRIES: u32 = 3;
+pub const OUTBOX_ACK_TIMEOUT_MS: u64 = 5_000;
+
+#[derive(Debug, Clone)]
+pub struct OutboxEntry {
+    pub batch: TickBatch,
+    pub symbol: String,
+    pub sent_at_ms: u64,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxFailureInfo {
+    pub batch_seq: u64,
+    pub count: usize,
+    pub attempts: u32,
+    pub reason: String,
+}
+
 pub struct AppShared {
     pub replay: Mutex<ReplayEngine>,
     pub mailbox: Mutex<Option<Mailbox>>,
+    pub outbox: Mutex<VecDeque<OutboxEntry>>,
+    pub last_outbox_error: Mutex<Option<OutboxFailureInfo>>,
+    pub last_auto_pause_bid: Mutex<Option<f64>>,
     pub common_path: Mutex<Option<PathBuf>>,
     pub logger: Arc<EventTracer>,
     pub settings: Mutex<AppSettings>,
@@ -487,6 +545,7 @@ impl AppShared {
         load_fs_grants(&config_dir, &fs_tokens);
 
         let mut replay = ReplayEngine::new();
+        replay.set_daily_saves_enabled(settings.daily_saves_enabled);
         if let Ok(proj) = build_time_projector(&settings.tz_mode, settings.custom_tz_offset_minutes) {
             replay.set_time_projector(proj);
         }
@@ -516,6 +575,9 @@ impl AppShared {
         Self {
             replay: Mutex::new(replay),
             mailbox: Mutex::new(mailbox),
+            outbox: Mutex::new(VecDeque::new()),
+            last_outbox_error: Mutex::new(None),
+            last_auto_pause_bid: Mutex::new(None),
             common_path: Mutex::new(common_path),
             logger,
             settings: Mutex::new(settings),
@@ -809,6 +871,19 @@ impl AppShared {
                     .map_err(|e| e.to_string())?;
                     mb.write_command(cmd).map_err(|e| e.to_string())?;
                 }
+                drop(mb_guard);
+                let now_ms = self.elapsed_ms();
+                let mut ob = self.outbox.lock().unwrap();
+                for batch in batches {
+                    if !ob.iter().any(|e| e.batch.batch_seq == batch.batch_seq) {
+                        ob.push_back(OutboxEntry {
+                            batch: batch.clone(),
+                            symbol: mt5_sym.clone(),
+                            sent_at_ms: now_ms,
+                            attempts: 1,
+                        });
+                    }
+                }
             }
             None => {
                 // Headless / no MT5 mailbox attached: ack immediately so backpressure never stalls
@@ -820,6 +895,94 @@ impl AppShared {
             }
         }
         Ok(())
+    }
+
+    pub fn resend_outbox_entry(&self, entry: &OutboxEntry) -> Result<(), String> {
+        let mut mb_guard = self.mailbox.lock().unwrap();
+        let Some(mb) = mb_guard.as_mut() else {
+            return Err("MT5 mailbox not connected".to_string());
+        };
+        let wire: Vec<RawMqlTickWire> = entry
+            .batch
+            .ticks
+            .iter()
+            .map(|t| {
+                RawMqlTickWire::new(
+                    t.chart_ms.div_euclid(1000),
+                    t.bid,
+                    t.ask,
+                    0.0,
+                    0,
+                    t.chart_ms,
+                    u32::from(t.flags),
+                    0.0,
+                )
+            })
+            .collect();
+        let rel_file = mb
+            .write_batch(entry.batch.batch_seq, &wire)
+            .map_err(|e| e.to_string())?;
+        let cmd = IpcCommand::with_typed_payload(
+            0,
+            now_utc_ms(),
+            IpcAction::LoadBatch,
+            &LoadBatchPayload {
+                symbol: entry.symbol.clone(),
+                batch_file: rel_file,
+                seq: entry.batch.batch_seq,
+                bulk: entry.batch.bulk,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        mb.write_command(cmd).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn retry_failed_outbox(&self) -> Result<usize, String> {
+        let pending: Vec<OutboxEntry> = {
+            let ob = self.outbox.lock().unwrap();
+            ob.iter().cloned().collect()
+        };
+        if pending.is_empty() {
+            *self.last_outbox_error.lock().unwrap() = None;
+            return Ok(0);
+        }
+        let now_ms = self.elapsed_ms();
+        let mut retried = 0usize;
+        for entry in &pending {
+            self.resend_outbox_entry(entry)?;
+            retried += 1;
+        }
+        {
+            let mut ob = self.outbox.lock().unwrap();
+            for e in ob.iter_mut() {
+                e.attempts = 1;
+                e.sent_at_ms = now_ms;
+            }
+        }
+        *self.last_outbox_error.lock().unwrap() = None;
+        self.emit_json("replay:outbox_error", Value::Null);
+        Ok(retried)
+    }
+
+    pub fn record_outbox_failure_and_pause(&self, batch_seq: u64, count: usize, attempts: u32, reason: String) {
+        {
+            let mut r = self.replay.lock().unwrap();
+            r.pause();
+        }
+        let info = OutboxFailureInfo {
+            batch_seq,
+            count,
+            attempts,
+            reason: reason.clone(),
+        };
+        *self.last_outbox_error.lock().unwrap() = Some(info.clone());
+        self.logger.log("ERROR", "bridge", format!("Outbox paused on batch {batch_seq}: {reason}"), Some(json!(info)));
+        self.emit_json("replay:outbox_error", json!(info));
+        self.emit_json("toast:notice", json!({
+            "pluginId": null,
+            "text": format!("Playback paused: MT5 failed batch #{batch_seq} ({reason}). Click Retry to resume."),
+        }));
     }
 
     pub fn open_ctf_file(&self, path: &Path) -> Result<ReplaySnapshot, String> {
@@ -1127,10 +1290,8 @@ impl AppState {
             .join(".impact_v2_fixed");
         let existing_len = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
         let is_missing = !dst.is_file() || existing_len < 16;
-        let needs_impact_fix = !marker.is_file() && existing_len == 2_403_222;
-        if !is_missing && !needs_impact_fix {
-            return;
-        }
+        // Pre-v2.1.1 default_news.crnews had inverted High/Low impact (2 <-> 4) with identical byte size 2,403,222.
+        // Only migrate when marker is missing AND file matches the exact legacy inverted SHA-256 or is missing.
         let mut candidates = vec![self
             .shared
             .plugins_dir
@@ -1148,6 +1309,7 @@ impl AppState {
                 candidates.push(dir.join("data").join("news").join("default_news.crnews"));
             }
         }
+        #[cfg(debug_assertions)]
         if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
             candidates.push(
                 repo_root
@@ -1157,14 +1319,36 @@ impl AppState {
                     .join("default_news.crnews"),
             );
         }
-        if let Some(src) = candidates.into_iter().find(|p| p.is_file()) {
-            if let Ok(bytes) = fs::read(&src) {
-                if bytes.len() >= 16 {
-                    let _ = cleanreplay_core::seams::atomic_write_path(&dst, &bytes);
-                    let _ = cleanreplay_core::seams::atomic_write_path(&marker, b"v2");
-                }
-            }
+        let Some(src) = candidates.into_iter().find(|p| p.is_file()) else {
+            return;
+        };
+        let Ok(src_bytes) = fs::read(&src) else {
+            return;
+        };
+        if src_bytes.len() < 16 {
+            return;
         }
+        let src_sha = {
+            let mut h = Sha256::new();
+            h.update(&src_bytes);
+            format!("{:x}", h.finalize())
+        };
+        let needs_impact_fix = if !marker.is_file() && !is_missing && existing_len == 2_403_222 {
+            fs::read(&dst)
+                .map(|b| {
+                    let mut h = Sha256::new();
+                    h.update(&b);
+                    format!("{:x}", h.finalize()) != src_sha
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !is_missing && !needs_impact_fix {
+            return;
+        }
+        let _ = cleanreplay_core::seams::atomic_write_path(&dst, &src_bytes);
+        let _ = cleanreplay_core::seams::atomic_write_path(&marker, src_sha.as_bytes());
     }
 
     /// Scans `self.shared.plugins_dir` strictly (0 fallback to `official-plugins/`)
@@ -1371,7 +1555,8 @@ impl AppState {
     /// Single step of the background replay + mailbox + plugin timer loop.
     pub fn tick_pump_step(&self, dt_real_sec: f64) {
         // 1. Poll MT5 mailbox heartbeat & incoming events
-        let mut acked_seqs = Vec::new();
+        let mut acked_seqs: Vec<(u64, Option<usize>)> = Vec::new();
+        let mut quarantined_msgs: Vec<String> = Vec::new();
         let mut hotkeys = Vec::new();
         let mut errors = Vec::new();
         let mut status_changed = None;
@@ -1403,7 +1588,12 @@ impl AppState {
                                     .get("batch_seq")
                                     .and_then(|v| v.as_u64())
                                 {
-                                    acked_seqs.push(bseq);
+                                    let added = evt
+                                        .payload
+                                        .get("added")
+                                        .and_then(|v| v.as_u64())
+                                        .map(|n| n as usize);
+                                    acked_seqs.push((bseq, added));
                                 }
                             }
                             IpcEventKind::Hotkey => {
@@ -1420,7 +1610,13 @@ impl AppState {
                         }
                     }
                 }
+                quarantined_msgs = mb.take_quarantined_errors();
             }
+        }
+
+        for qmsg in quarantined_msgs {
+            self.shared.logger.log("ERROR", "bridge", qmsg.clone(), None);
+            self.shared.emit_json("toast:notice", json!({ "pluginId": null, "text": qmsg }));
         }
 
         if let Some(st) = status_changed {
@@ -1433,14 +1629,51 @@ impl AppState {
         if ea_restarted {
             self.shared.logger.warn("bridge", "MT5 EA restart detected; cleared in-flight queue");
             self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
+            self.shared.outbox.lock().unwrap().clear();
+            *self.shared.last_outbox_error.lock().unwrap() = None;
             let mut r = self.shared.replay.lock().unwrap();
             r.clear_in_flight();
         }
 
+        // Reconcile acks against outbox expected counts (retries partial adds!)
+        let mut to_retry: Vec<OutboxEntry> = Vec::new();
+        let mut failed_pause: Option<(u64, usize, u32, String)> = None;
         if !acked_seqs.is_empty() {
-            let mut r = self.shared.replay.lock().unwrap();
-            for seq in acked_seqs {
-                r.ack_batch(seq);
+            let mut fully_acked = Vec::new();
+            {
+                let mut ob = self.shared.outbox.lock().unwrap();
+                for (seq, added_opt) in acked_seqs {
+                    if let Some(pos) = ob.iter().position(|e| e.batch.batch_seq == seq) {
+                        let expected = ob[pos].batch.ticks.len();
+                        let partial = added_opt.is_some_and(|a| a < expected);
+                        if partial {
+                            let entry = &mut ob[pos];
+                            if entry.attempts < OUTBOX_MAX_RETRIES {
+                                entry.attempts += 1;
+                                entry.sent_at_ms = self.shared.elapsed_ms();
+                                to_retry.push(entry.clone());
+                            } else {
+                                failed_pause = Some((
+                                    seq,
+                                    expected,
+                                    entry.attempts,
+                                    format!("partial tick add ({}/{} accepted)", added_opt.unwrap_or(0), expected),
+                                ));
+                            }
+                        } else {
+                            ob.remove(pos);
+                            fully_acked.push(seq);
+                        }
+                    } else {
+                        fully_acked.push(seq);
+                    }
+                }
+            }
+            if !fully_acked.is_empty() {
+                let mut r = self.shared.replay.lock().unwrap();
+                for seq in fully_acked {
+                    r.ack_batch(seq);
+                }
             }
         }
 
@@ -1462,13 +1695,63 @@ impl AppState {
                 format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
                 Some(json!({ "err_code": err.err_code, "action": err.action })),
             );
-            self.shared.emit_json(
-                "toast:notice",
-                json!({
-                    "pluginId": null,
-                    "text": format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
-                }),
-            );
+            // Release or retry failed batch so MAX_IN_FLIGHT_BATCHES never deadlocks Playing!
+            if err.action == "load_batch" {
+                let mut ob = self.shared.outbox.lock().unwrap();
+                if let Some(entry) = ob.front_mut() {
+                    if entry.attempts < OUTBOX_MAX_RETRIES {
+                        entry.attempts += 1;
+                        entry.sent_at_ms = self.shared.elapsed_ms();
+                        to_retry.push(entry.clone());
+                    } else {
+                        failed_pause = Some((
+                            entry.batch.batch_seq,
+                            entry.batch.ticks.len(),
+                            entry.attempts,
+                            format!("MT5 error {}: {}", err.err_code, err.message),
+                        ));
+                    }
+                }
+            } else {
+                self.shared.emit_json(
+                    "toast:notice",
+                    json!({
+                        "pluginId": null,
+                        "text": format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
+                    }),
+                );
+            }
+        }
+
+        // Check ack timeouts when bridge is connected
+        if *self.shared.last_bridge_status.lock().unwrap() == BridgeStatus::Connected {
+            let now_ms = self.shared.elapsed_ms();
+            let mut ob = self.shared.outbox.lock().unwrap();
+            for entry in ob.iter_mut() {
+                if now_ms.saturating_sub(entry.sent_at_ms) >= OUTBOX_ACK_TIMEOUT_MS {
+                    if entry.attempts < OUTBOX_MAX_RETRIES {
+                        entry.attempts += 1;
+                        entry.sent_at_ms = now_ms;
+                        to_retry.push(entry.clone());
+                    } else if failed_pause.is_none() {
+                        failed_pause = Some((
+                            entry.batch.batch_seq,
+                            entry.batch.ticks.len(),
+                            entry.attempts,
+                            "ack timeout from MT5".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        for entry in to_retry {
+            if let Err(e) = self.shared.resend_outbox_entry(&entry) {
+                failed_pause = Some((entry.batch.batch_seq, entry.batch.ticks.len(), entry.attempts, e));
+            }
+        }
+        if let Some((seq, count, attempts, reason)) = failed_pause {
+            self.shared.record_outbox_failure_and_pause(seq, count, attempts, reason);
         }
 
         // 2. Advance replay engine if playing
@@ -1486,7 +1769,81 @@ impl AppState {
         };
 
         if !batches.is_empty() {
-            let _ = self.shared.dispatch_batches(&batches);
+            if let Err(err) = self.shared.dispatch_batches(&batches) {
+                if let Some(first_b) = batches.first() {
+                    let sym = snapshot_after
+                        .symbol
+                        .as_deref()
+                        .map(mt5_symbol_name)
+                        .unwrap_or_default();
+                    let mut ob = self.shared.outbox.lock().unwrap();
+                    for b in &batches {
+                        if !ob.iter().any(|e| e.batch.batch_seq == b.batch_seq) {
+                            ob.push_back(OutboxEntry {
+                                batch: b.clone(),
+                                symbol: sym.clone(),
+                                sent_at_ms: self.shared.elapsed_ms(),
+                                attempts: OUTBOX_MAX_RETRIES,
+                            });
+                        }
+                    }
+                    drop(ob);
+                    self.shared.record_outbox_failure_and_pause(
+                        first_b.batch_seq,
+                        first_b.ticks.len(),
+                        OUTBOX_MAX_RETRIES,
+                        err,
+                    );
+                }
+            }
+        }
+
+        // 2b. Optional Auto-Pause rules (price cross or target UTC time)
+        if cur_state == ReplayState::Playing {
+            let (ap_on, ap_price, ap_utc) = {
+                let s = self.shared.settings.lock().unwrap();
+                (s.auto_pause_enabled, s.auto_pause_price, s.auto_pause_utc_sec)
+            };
+            if ap_on {
+                let mut hit_reason: Option<String> = None;
+                let mut clear_price = false;
+                let mut clear_utc = false;
+                if let (Some(target_p), Some(cur_bid)) = (ap_price, snapshot_after.bid) {
+                    let mut prev_bid_guard = self.shared.last_auto_pause_bid.lock().unwrap();
+                    if let Some(prev_bid) = *prev_bid_guard {
+                        let crossed = (prev_bid < target_p && cur_bid >= target_p)
+                            || (prev_bid > target_p && cur_bid <= target_p);
+                        if crossed {
+                            hit_reason = Some(format!("Auto-Pause: price reached {target_p}"));
+                            clear_price = true;
+                        }
+                    }
+                    *prev_bid_guard = Some(cur_bid);
+                }
+                if hit_reason.is_none() {
+                    if let Some(target_utc) = ap_utc {
+                        if i64::from(snapshot_after.utc_sec) >= target_utc {
+                            hit_reason = Some("Auto-Pause: reached target time".to_string());
+                            clear_utc = true;
+                        }
+                    }
+                }
+                if let Some(reason) = hit_reason {
+                    self.shared.replay.lock().unwrap().pause();
+                    {
+                        let mut s = self.shared.settings.lock().unwrap();
+                        if clear_price {
+                            s.auto_pause_price = None;
+                        }
+                        if clear_utc {
+                            s.auto_pause_utc_sec = None;
+                        }
+                    }
+                    self.shared.save_app_settings();
+                    self.shared.emit_json("toast:notice", json!({ "pluginId": null, "text": reason }));
+                    self.shared.emit_snapshot_if_due(true);
+                }
+            }
         }
 
         // 3. Emit throttled replay:tick_snapshot & plugin hooks
