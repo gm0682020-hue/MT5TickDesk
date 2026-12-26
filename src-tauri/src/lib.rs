@@ -197,8 +197,8 @@ pub fn run() {
                 let _ = state.sync_hotkeys();
             }
 
-            // Publish exe path + desktop heartbeat for MT5 CleanReplayBridge.ex5 auto-launch
-            state.write_desktop_install_path();
+            // Publish desktop heartbeat for MT5TickDesk.ex5 (install_path.txt no longer used)
+            state.write_desktop_heartbeat();
 
             // Spawn smart Win32 Z-order watcher:
             //   MT5 or MT5TickDesk focused -> on top of MT5
@@ -236,10 +236,21 @@ pub fn run() {
                     WindowEvent::CloseRequested { api, .. } => {
                         if !closing.swap(true, Ordering::SeqCst) {
                             api.prevent_close();
-                            let st = app_clone.state::<AppState>();
-                            st.handle_before_close();
-                            st.pump_stop.store(true, Ordering::SeqCst);
-                            app_clone.exit(0);
+                            let app_exit = app_clone.clone();
+                            std::thread::spawn(move || {
+                                let (tx, rx) = std::sync::mpsc::channel::<()>();
+                                let app_inner = app_exit.clone();
+                                std::thread::spawn(move || {
+                                    let st = app_inner.state::<AppState>();
+                                    st.handle_before_close();
+                                    let _ = tx.send(());
+                                });
+                                let _ = rx.recv_timeout(std::time::Duration::from_millis(1500));
+                                let st = app_exit.state::<AppState>();
+                                st.pump_stop.store(true, Ordering::SeqCst);
+                                std::thread::sleep(std::time::Duration::from_millis(60));
+                                app_exit.exit(0);
+                            });
                         }
                     }
                     WindowEvent::Focused(focused) => {
@@ -278,6 +289,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::replay_scan_local_ctfs,
+            commands::replay_inspect_ctf_profile,
+            commands::replay_retry_failed_outbox,
             commands::replay_start_simulation,
             commands::replay_open_chart,
             commands::replay_open_ctf,
@@ -290,6 +303,7 @@ pub fn run() {
             commands::replay_restore_cursor,
             commands::replay_snapshot,
             commands::app_settings_get,
+            commands::app_settings_update,
             commands::replay_set_timezone,
             commands::logs_list,
             commands::logs_clear,

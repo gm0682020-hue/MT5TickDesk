@@ -1225,8 +1225,22 @@ impl AppShared {
             }
         }
 
-        if !cmd_id.is_empty() && kernel.dispatch_command(&cmd_id, Value::Null).is_ok() {
-            return true;
+        if !cmd_id.is_empty() {
+            match kernel.dispatch_command(&cmd_id, Value::Null) {
+                Ok(()) => return true,
+                Err(cleanreplay_plugins::PluginError::NotFound(_)) => {
+                    // Fall through to broadcast hotkey.pressed for non-command listeners
+                }
+                Err(err) => {
+                    self.logger.log(
+                        "warn",
+                        "hotkeys",
+                        &format!("bound command '{cmd_id}' failed: {err}"),
+                        None,
+                    );
+                    return true;
+                }
+            }
         }
 
         kernel.emit_action(
@@ -1932,8 +1946,13 @@ impl AppState {
                 .last_desktop_hb_ms
                 .store(elapsed.max(1), Ordering::Relaxed);
             self.write_desktop_heartbeat();
-            let (mt5_hwnd, mt5_pid) =
-                crate::win32_anchor::find_mt5_main_window().unwrap_or((0, 0));
+            let cur_hwnd = self.shared.smart_z_order.mt5_hwnd.load(Ordering::Relaxed);
+            let cur_pid = self.shared.smart_z_order.mt5_pid.load(Ordering::Relaxed);
+            let (mt5_hwnd, mt5_pid) = if crate::win32_anchor::is_window_alive(cur_hwnd) && cur_pid != 0 {
+                (cur_hwnd, cur_pid)
+            } else {
+                crate::win32_anchor::find_mt5_main_window().unwrap_or((0, 0))
+            };
             self.shared
                 .capslock_guard
                 .mt5_hwnd

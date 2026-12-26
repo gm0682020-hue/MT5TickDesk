@@ -221,6 +221,9 @@ pub async fn replay_start_simulation(
         if let Some(wu) = warmup_days {
             s.last_warmup_days = wu.min(60);
         }
+        if let Some(ref sd) = start_date.clone().filter(|d| !d.trim().is_empty()) {
+            s.last_start_date = Some(sd.clone());
+        }
     }
     shared.save_app_settings();
     shared.logger.log(
@@ -315,6 +318,68 @@ pub fn replay_open_chart(state: State<'_, AppState>, timeframe: String) -> Resul
 }
 
 #[tauri::command]
+pub async fn replay_inspect_ctf_profile(
+    path: String,
+) -> Result<cleanreplay_core::ctf::CtfProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut reader = cleanreplay_core::ctf::CtfReader::open(&path).map_err(|e| e.to_string())?;
+        reader.inspect_profile().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn replay_retry_failed_outbox(state: State<'_, AppState>) -> Result<usize, String> {
+    state.shared.retry_failed_outbox()
+}
+
+#[tauri::command]
+pub fn app_settings_update(
+    state: State<'_, AppState>,
+    patch: Value,
+) -> Result<crate::state::AppSettings, String> {
+    let updated = {
+        let mut s = state.shared.settings.lock().unwrap();
+        if let Some(lang) = patch.get("language").and_then(|v| v.as_str()) {
+            s.language = if lang == "fa" { "fa".to_string() } else { "en".to_string() };
+        }
+        if let Some(v) = patch.get("showBarModeToggle").and_then(|v| v.as_bool()) {
+            s.show_bar_mode_toggle = v;
+        }
+        if let Some(v) = patch.get("barStepAtEnd").and_then(|v| v.as_bool()) {
+            s.bar_step_at_end = v;
+        }
+        if let Some(v) = patch.get("dailySavesEnabled").and_then(|v| v.as_bool()) {
+            s.daily_saves_enabled = v;
+            state.shared.replay.lock().unwrap().set_daily_saves_enabled(v);
+        }
+        if let Some(v) = patch.get("autoPauseEnabled").and_then(|v| v.as_bool()) {
+            s.auto_pause_enabled = v;
+        }
+        if patch.get("autoPausePrice").is_some() {
+            s.auto_pause_price = patch
+                .get("autoPausePrice")
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.is_finite() && *n > 0.0);
+        }
+        if patch.get("autoPauseUtcSec").is_some() {
+            s.auto_pause_utc_sec = patch
+                .get("autoPauseUtcSec")
+                .and_then(|v| v.as_i64())
+                .filter(|n| *n > 0);
+        }
+        if let Some(v) = patch.get("autoPauseOnHighNews").and_then(|v| v.as_bool()) {
+            s.auto_pause_on_high_news = v;
+        }
+        s.clone()
+    };
+    state.shared.save_app_settings();
+    state.shared.emit_json("settings:changed", json!(updated));
+    Ok(updated)
+}
+
+#[tauri::command]
 pub fn replay_open_ctf(state: State<'_, AppState>, path: String) -> Result<ReplaySnapshot, String> {
     state.shared.open_ctf_file(Path::new(&path))
 }
@@ -339,11 +404,13 @@ pub fn replay_step(
     ticks: Option<u32>,
     bars: Option<u32>,
     tf_seconds: Option<u32>,
+    bar_end: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
+    let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap().bar_step_at_end);
     let (batches, snap) = {
         let mut r = state.shared.replay.lock().unwrap();
         let batches = if let Some(b) = bars.filter(|&v| v > 0) {
-            r.step_bars(b, tf_seconds.unwrap_or(60))
+            r.step_bars_mode(b, tf_seconds.unwrap_or(60), at_bar_end)
                 .map_err(|e| e.to_string())?
         } else {
             r.step_ticks(ticks.unwrap_or(1))
@@ -547,20 +614,20 @@ pub fn window_set_mode(
         WindowMode::StudioModal => (1080, 720),
         WindowMode::FocusBar => {
             if prefs.collapsed {
-                (448, 60)
+                (452, 68)
             } else if help_tray {
-                (560, if extra_bar { 236 } else { 200 })
+                (564, if extra_bar { 244 } else { 208 })
             } else if speed_tray {
-                (560, if extra_bar { 240 } else { 202 })
+                (564, if extra_bar { 248 } else { 210 })
             } else if extra_bar {
-                (560, 96)
+                (564, 104)
             } else {
-                (520, 60)
+                (524, 68)
             }
         }
         WindowMode::FocusBarWithDrawer => match prefs.drawer_layout {
-            DrawerLayout::Stacked => (560, if extra_bar { 438 } else { 400 }),
-            DrawerLayout::Dock => (256, 420),
+            DrawerLayout::Stacked => (564, if extra_bar { 446 } else { 408 }),
+            DrawerLayout::Dock => (260, 428),
         },
     };
 
@@ -774,10 +841,44 @@ pub fn plugin_install(
     let manifest = PluginManifest::from_json_str(&raw).map_err(|e| e.to_string())?;
 
     let dst = state.shared.plugins_dir.join(&manifest.id);
-    if dst.exists() {
-        fs::remove_dir_all(&dst).map_err(|e| format!("failed to replace existing plugin: {e}"))?;
+    let staging = state
+        .shared
+        .plugins_dir
+        .join(".staging")
+        .join(format!("install-{}-{}", manifest.id, std::process::id()));
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
     }
-    copy_dir_recursive(&src, &dst).map_err(|e| format!("failed to copy plugin files: {e}"))?;
+    copy_dir_recursive(&src, &staging).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging);
+        format!("failed to stage plugin files: {e}")
+    })?;
+    if dst.exists() {
+        let backup = state
+            .shared
+            .plugins_dir
+            .join(".rollback")
+            .join(format!("{}-prev-{}", manifest.id, std::process::id()));
+        if let Some(p) = backup.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        if backup.exists() {
+            let _ = fs::remove_dir_all(&backup);
+        }
+        fs::rename(&dst, &backup).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging);
+            format!("failed to back up existing plugin: {e}")
+        })?;
+        if let Err(e) = fs::rename(&staging, &dst) {
+            let _ = fs::rename(&backup, &dst);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("failed to swap plugin files: {e}"));
+        }
+        let _ = fs::remove_dir_all(&backup);
+    } else if let Err(e) = fs::rename(&staging, &dst) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("failed to install plugin files: {e}"));
+    }
 
     {
         state
@@ -1606,49 +1707,61 @@ pub async fn plugin_install_remote(
 }
 
 #[tauri::command]
-pub fn plugin_icon_data_url(
+pub async fn plugin_icon_data_url(
     state: State<'_, AppState>,
     plugin_id: String,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     let icon_ref = state
         .shared
         .manifests
         .lock()
         .unwrap()
         .get(&plugin_id)
-        .and_then(|m| m.icon.clone())?;
+        .and_then(|m| m.icon.clone());
+    let Some(icon_ref) = icon_ref else {
+        return Ok(None);
+    };
     let pdir = state
         .shared
         .plugin_dirs
         .lock()
         .unwrap()
         .get(&plugin_id)
-        .cloned()?;
-    let path = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &plugin_id, &icon_ref)?;
-    let bytes = fs::read(&path).ok()?;
-    let ext = path
-        .extension()
-        .and_then(|x| x.to_str())
-        .unwrap_or("svg")
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        _ => "image/svg+xml",
+        .cloned();
+    let Some(pdir) = pdir else {
+        return Ok(None);
     };
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut b64 = String::with_capacity(((bytes.len() + 2) / 3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let trip = (b0 << 16) | (b1 << 8) | b2;
-        b64.push(TABLE[((trip >> 18) & 0x3F) as usize] as char);
-        b64.push(TABLE[((trip >> 12) & 0x3F) as usize] as char);
-        b64.push(if chunk.len() > 1 { TABLE[((trip >> 6) & 0x3F) as usize] as char } else { '=' });
-        b64.push(if chunk.len() > 2 { TABLE[(trip & 0x3F) as usize] as char } else { '=' });
-    }
-    Some(format!("data:{mime};base64,{b64}"))
+    let cache_dir = state.shared.icon_cache_dir.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let path = cache_plugin_icon(&cache_dir, &pdir, &plugin_id, &icon_ref)?;
+        let bytes = fs::read(&path).ok()?;
+        let ext = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("svg")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            _ => "image/svg+xml",
+        };
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let trip = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(TABLE[((trip >> 18) & 0x3F) as usize] as char);
+            b64.push(TABLE[((trip >> 12) & 0x3F) as usize] as char);
+            b64.push(if chunk.len() > 1 { TABLE[((trip >> 6) & 0x3F) as usize] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { TABLE[(trip & 0x3F) as usize] as char } else { '=' });
+        }
+        Some(format!("data:{mime};base64,{b64}"))
+    })
+    .await
+    .map_err(|e| format!("icon worker error: {e}"))?;
+    Ok(res)
 }
 
 #[tauri::command]
