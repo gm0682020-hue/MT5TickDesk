@@ -1,0 +1,52 @@
+{
+  "meta": {
+    "name": "ژورنال سریع کور",
+    "description": "ژورنال ثبت سریع معاملات با ماشین حالت کیبوردی (1=فروش، 2=خرید، Q/W/E/R ستاپ‌های ترکیبی/انحصاری، A=TP، S=SL، D=BE، Enter=ثبت) و نوار سه‌قسمتی داک.",
+    "summary": "ژورنال کیبوردی کور با ثبت صرفاً تاریخ ری‌پلی (بدون نمایش آمار و وین‌ریت حین بکتست).",
+    "usageGuide": "کلید 1 (فروش) یا 2 (خرید) ← کلید ستاپ Q/W/E/R (تغییر در همان مرحله آزاد است) ← A (TP)، S (SL) یا D (BE) ← Enter برای ثبت. جا انداختن یا برگشت به مرحله قبل پیش‌نویس را پاک می‌کند.",
+    "widgets": {
+      "journal-drawer": "ژورنال",
+      "journal-toggle": "ژورنال",
+      "journal-rail": "نوار وضعیت ژورنال",
+      "journal-schema": "ساختار ژورنال"
+    }
+  },
+  "strings": {
+    "Add": "افزودن",
+    "BE": "BE",
+    "Buy": "خرید",
+    "Sell": "فروش",
+    "TP": "TP",
+    "SL": "SL",
+    "Color": "رنگ",
+    "Journal": "ژورنال",
+    "Journal Trades": "معاملات ژورنال",
+    "Journal: Cancel / Reset Draft": "ژورنال: انصراف / پاک کردن پیش‌نویس",
+    "Journal: Commit / Save Trade": "ژورنال: ثبت معامله",
+    "Journal: Undo Last Trade": "ژورنال: واگرد معامله آخر",
+    "Key": "کلید",
+    "Mode": "حالت",
+    "Recent Trades Shown (1..25)": "تعداد معاملات اخیر نمایش‌داده‌شده (۱ تا ۲۵)",
+    "Remove": "حذف",
+    "Setup A": "ستاپ A",
+    "Setup B": "ستاپ B",
+    "Setup C": "ستاپ C",
+    "Setup D": "ستاپ D",
+    "Setup Name": "نام ستاپ",
+    "Setups": "ستاپ‌ها",
+    "Strict Blind Mode (hide all statistics during replay)": "حالت کاملاً کور (پنهان کردن آمار در طول ری‌پلی)",
+    "exclusive": "انحصاری",
+    "multi": "ترکیبی",
+    "Save": "ثبت",
+    "Undo": "واگرد",
+    "Cancel": "انصراف",
+    "Delete": "حذف",
+    "Direction": "جهت",
+    "Result": "نتیجه",
+    "Note": "یادداشت",
+    "R-Multiple": "نسبت R",
+    "Edit Trade": "ویرایش معامله",
+    "Recent Trades": "معاملات اخیر",
+    "No trades logged yet.": "هنوز معامله‌ای ثبت نشده است."
+  }
+}

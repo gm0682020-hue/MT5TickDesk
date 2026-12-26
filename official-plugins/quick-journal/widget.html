@@ -317,6 +317,31 @@
       }
     });
 
+    const __crOrigText = new WeakMap();
+    function __crApplyI18n(lang, dir, strings) {
+      document.documentElement.lang = lang || "en";
+      document.documentElement.dir = dir || "ltr";
+      const map = strings && typeof strings === "object" ? strings : {};
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        if (!__crOrigText.has(n)) __crOrigText.set(n, n.nodeValue);
+        const orig = (__crOrigText.get(n) || "").trim();
+        if (!orig) continue;
+        if (Object.prototype.hasOwnProperty.call(map, orig)) {
+          n.nodeValue = n.nodeValue.replace(orig, map[orig]);
+        } else {
+          n.nodeValue = __crOrigText.get(n);
+        }
+      }
+      document.querySelectorAll("[placeholder]").forEach((el) => {
+        if (!el.dataset.crOrigPh) el.dataset.crOrigPh = el.getAttribute("placeholder") || "";
+        const ph = el.dataset.crOrigPh.trim();
+        el.setAttribute("placeholder", map[ph] || el.dataset.crOrigPh);
+      });
+    }
+    let __crI18n = { lang: "en", dir: "ltr", strings: {} };
+
     let lastDraftLevel = 0;
     window.addEventListener("message", (ev) => {
       const msg = ev.data;
@@ -325,6 +350,9 @@
         for (const [k, v] of Object.entries(msg.tokens)) {
           if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
         }
+      } else if (msg.type === "cr:i18n") {
+        __crI18n = { lang: msg.lang || "en", dir: msg.dir || "ltr", strings: msg.strings || {} };
+        __crApplyI18n(__crI18n.lang, __crI18n.dir, __crI18n.strings);
       } else if (msg.type === "state") {
         view = msg.view;
         // Mirror live keyboard FSM draft into corner journal controls and clear on reset!
@@ -343,6 +371,7 @@
           lastDraftLevel = view.draft.level || 0;
         }
         render();
+        __crApplyI18n(__crI18n.lang, __crI18n.dir, __crI18n.strings);
       } else if (msg.type === "requestSave") {
         submitDraft();
       }

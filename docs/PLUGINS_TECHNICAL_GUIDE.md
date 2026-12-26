@@ -222,3 +222,63 @@ flowchart TB
 4. Respect Blind Mode (never show win-rate/stats on live HUD; contribute stats only inside `export.collect`).
 5. Click **Reload** in **Studio → Plugins** (`< 50 ms` hot reload) and inspect heap/logs in the built-in **Plugin Inspector**.
 6. Validate against `schema/plugin-manifest.schema.json` before publishing to GitHub (topic `cleanreplay-plugin`).
+
+
+---
+
+## Multi-Language Plugins & Language Packs (`contributes.locales`)
+
+Any plugin can ship translations for its own UI inside `locales/<code>.json`, and **any standalone zero-JS plugin** can add a **brand-new language to MT5TickDesk** (for example Portuguese `pt`, Spanish `es`, or German `de`) using `contributes.locales`:
+
+```json
+{
+  "id": "lang-pt",
+  "name": "Portuguese Language Pack",
+  "version": "1.0.0",
+  "apiVersion": "2.1",
+  "permissions": [],
+  "contributes": {
+    "locales": [
+      {
+        "code": "pt",
+        "name": "Portuguese",
+        "nativeName": "Português",
+        "dir": "ltr",
+        "file": "locales/pt.json"
+      }
+    ]
+  }
+}
+```
+
+`locales/pt.json` format (capped at `256 KiB`, symlink-checked):
+
+```json
+{
+  "app": {
+    "startNewSession": "Iniciar nova sessão",
+    "loadPrevSession": "Carregar sessão anterior",
+    "settings": "Configurações"
+  },
+  "meta": {
+    "name": "Nome traduzido do plugin",
+    "description": "Descrição traduzida",
+    "widgets": { "widget-id": "Título" }
+  },
+  "strings": {
+    "Save": "Salvar",
+    "Cancel": "Cancelar"
+  },
+  "plugins": {
+    "quick-journal": {
+      "meta": { "name": "Diário Rápido" },
+      "strings": { "Save": "Salvar", "Buy": "Compra", "Sell": "Venda" }
+    }
+  }
+}
+```
+
+- **Priority:** A plugin's own `locales/<code>.json` overrides third-party `plugins[id]` pack entries; English/original text is the fallback.
+- **Zero QuickJS overhead:** Language-pack plugins omit `main` and consume `0` JS heap.
+- **Runtime API:** JS plugins can call `ctx.i18n.lang()`, `ctx.i18n.dir()`, `ctx.i18n.t(key, fallback?)`, and listen to `ctx.on("language.changed", ({ lang, dir }) => ...)`.
+- **Iframe widgets:** Receive `{ type: "cr:i18n", lang, dir, strings }` automatically on load and language switch.

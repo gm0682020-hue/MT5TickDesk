@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "name": "اسلات‌های پرش زمان",
+    "description": "تنظیم ۰ تا N ساعت پرش روزانه (+ Next) هماهنگ با منطقه‌ی زمانی چارت و رد شدن از روزهای تعطیل یا خالی.",
+    "summary": "۰، ۱، ۲، ۳ یا بیشتر ساعت پرش بسازید و با یک کلیک یا کلید میانبر به آن بپرید.",
+    "usageGuide": "در تنظیمات ← اسلات‌های پرش، ساعت‌های HH:MM را تنظیم کنید. با پاک کردن همه اسلات‌ها، دکمه‌ی Next مخفی می‌شود (یا پرش به فردا همان ساعت فعال می‌شود).",
+    "widgets": {
+      "jump-bar": "اسلات‌های پرش",
+      "jump-settings": "اسلات‌های پرش"
+    },
+    "commands": {
+      "jump.next": "پرش به ساعت بعدی"
+    }
+  },
+  "strings": {
+    "Next": "بعدی",
+    "Add HH:MM": "ساعت HH:MM",
+    "Add Slot": "افزودن ساعت",
+    "Advance to next configured session time (+1 means next day)": "رفتن به ساعت بعدی تنظیم‌شده (+1 یعنی روز بعد)",
+    "Auto-pause after jump": "توقف خودکار پخش بعد از پرش",
+    "Clear All (0)": "حذف همه (۰)",
+    "Configure 0, 1, 2, 3, or 4+ daily session times. Removing all slots hides Next unless '+1 day fallback' is checked.": "می‌توانید ۰ تا چند ساعت روزانه تنظیم کنید. اگر همه را حذف کنید دکمه بعدی مخفی می‌شود، مگر تیک «پرش به روز بعد» فعال باشد.",
+    "Jump to Next Slot": "پرش به اسلات بعدی",
+    "Remove": "حذف",
+    "When 0 slots configured, make Next jump +1 day (same time)": "وقتی هیچ ساعتی تنظیم نیست، دکمه بعدی به فردا همین ساعت بپرد"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "meta": {
+    "name": "اسنپ‌شات چارت",
+    "description": "گرفتن اسکرین‌شات واقعی PNG از چارت متاتریدر با حفظ دقیق زوم و تایم‌فریم در پوشه‌ی snapshots، همراه با کلید CapsLock ایمن و گزینه عکس خودکار قبل از پرش.",
+    "summary": "ذخیره‌ی عکس‌های PNG واقعی داخل پوشه سیو فعال (بدون حجم اضافی base64 و بدون سقف ۲۰ عکس).",
+    "usageGuide": "وقتی MT5TickDesk یا متاتریدر در فوکوس است (و در حال تایپ نیستید)، CapsLock را بزنید یا روی اسنپ کلیک کنید. هر زمان کلید را عوض یا خالی کنید، CapsLock عادی می‌شود.",
+    "widgets": {
+      "snap-btn": "اسنپ",
+      "snap-settings": "اسنپ‌شات چارت",
+      "snap-export": "اسنپ‌شات چارت"
+    },
+    "commands": {
+      "chart-snap.capture": "گرفتن اسنپ‌شات چارت (PNG)"
+    }
+  },
+  "strings": {
+    "Snap": "اسنپ",
+    "Capture Chart Snapshot (PNG)": "گرفتن اسنپ‌شات چارت (PNG)",
+    "Capture Snapshot Now": "گرفتن عکس همین الان",
+    "Auto-snapshot right before Next jump (before.jump hook)": "گرفتن اسنپ‌شات خودکار قبل از زدن Next",
+    "Saves real PNG files directly into <active_save>/snapshots/ preserving your exact MT5 chart zoom and timeframe. Zero base64 bloat and no 20-image cap.": "فایل‌های واقعی PNG را با همان زوم و تایم‌فریم چارت متاتریدر مستقیم در پوشه snapshots ذخیره می‌کند (بدون base64 و بدون محدودیت تعداد).",
+    "Snapshot Hotkey (empty = disable CapsLock intercept)": "کلید میانبر عکس (خالی = غیرفعال شدن CapsLock)",
+    "Target Timeframe (ACTIVE = current chart)": "تایم‌فریم عکس (ACTIVE = چارت فعلی)"
+  }
+}

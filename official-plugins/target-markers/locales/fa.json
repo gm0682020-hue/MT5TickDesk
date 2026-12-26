@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "name": "نشانگر کندل هدف",
+    "description": "علامت‌گذاری یک ساعت خاص (مثلاً ۱۴:۳۰) و پنهان کردن خودکار آن چند دقیقه قبل از رسیدن بدون متوقف کردن پخش.",
+    "usageGuide": "ساعت هدف را به فرمت HH:MM تعیین کنید تا خط عمودی آن چند دقیقه قبل از رسیدن (پیش‌فرض ۵ دقیقه) بدون توقف پخش مخفی شود.",
+    "widgets": {
+      "marker-pill": "نشانگر هدف",
+      "marker-settings": "نشانگرهای کندل هدف"
+    }
+  },
+  "strings": {
+    "Badge": "نشان",
+    "Badge + Line": "نشان + خط",
+    "Hide Minutes Before": "دقایق مخفی شدن قبل از رسیدن",
+    "Line": "خط عمودی",
+    "Target Time (HH:MM)": "ساعت هدف (HH:MM)",
+    "Target markers vanish silently before target time without pausing replay (pauseOnHide = false).": "نشانگر هدف قبل از رسیدن ساعت به‌آرامی مخفی می‌شود و هرگز پخش چارت را متوقف نمی‌کند."
+  }
+}

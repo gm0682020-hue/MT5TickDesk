@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/chart-snap",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/chart-snap-2.1.0.mtdplug",
-    "sha256":  "5bcfb4377ae34aeb42340e53d473f5b0e00fdf7e23ce978bbb399d9d3eea118b",
+    "sha256":  "d4eec094a8eacf07c543af366a2c4df07aea0b083f185c636676645adc8e03b2",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }

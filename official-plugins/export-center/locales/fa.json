@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "name": "مرکز خروجی",
+    "description": "محاسبه‌ی آمار و منحنی سرمایه فقط هنگام گرفتن خروجی و تولید فایل‌های آفلاین HTML، CSV، Markdown و JSON.",
+    "usageGuide": "از بخش تنظیمات ← خروجی، گزارش کامل HTML (آمار فقط در خروجی نمایش داده می‌شود تا بکتست کور بماند)، CSV، JSON یا Markdown بسازید.",
+    "widgets": {
+      "export-panel": "خروجی",
+      "export-summary": "خروجی"
+    }
+  },
+  "strings": {
+    "Export": "خروجی",
+    "Export Center": "مرکز خروجی",
+    "Download HTML": "دانلود HTML",
+    "Download CSV": "دانلود CSV",
+    "Download JSON": "دانلود JSON",
+    "Download Markdown": "دانلود Markdown",
+    "Include summary statistics": "شامل کردن آمار خلاصه در خروجی",
+    "Generate Report": "ساخت گزارش",
+    "Trades": "معاملات",
+    "No trades recorded yet.": "هنوز معامله‌ای ثبت نشده است."
+  }
+}

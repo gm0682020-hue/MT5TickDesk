@@ -27,3 +27,38 @@
 تمام ۱۳ پلاگین دارای مستندات دوزبانه در `docs/plugins/<id>.fa.md` و `docs/plugins/<id>.md` و همچنین فایل‌های `README.md`، `README.fa.md`، `LICENSE` (MIT)، `assets/icon.svg` و `mt5tickdesk-plugin.json` هستند.
 
 </div>
+
+
+---
+
+## چندزبانه‌سازی پلاگین‌ها و بسته‌های زبان (`contributes.locales`)
+
+هر پلاگین می‌تواند فایل ترجمه خودش را در مسیر `locales/<code>.json` قرار دهد (تمام ۱۳ پلاگین رسمی فایل `locales/fa.json` دارند). علاوه بر این، **هر پلاگین مستقل و بدون نیاز به جاوااسکریپت (`0` رم)** می‌تواند یک **زبان جدید (مثل پرتغالی `pt`) به کل برنامه اضافه کند**:
+
+```json
+{
+  "id": "lang-pt",
+  "name": "Portuguese Language Pack",
+  "version": "1.0.0",
+  "apiVersion": "2.1",
+  "permissions": [],
+  "contributes": {
+    "locales": [
+      {
+        "code": "pt",
+        "name": "Portuguese",
+        "nativeName": "Português",
+        "dir": "ltr",
+        "file": "locales/pt.json"
+      }
+    ]
+  }
+}
+```
+
+در فایل `locales/pt.json`:
+- بخش `"app"` متن‌های هسته و صفحه اصلی برنامه را ترجمه می‌کند.
+- بخش `"meta"` و `"strings"` نام، توضیحات و متن‌های خود پلاگین را ترجمه می‌کند.
+- بخش `"plugins"` به یک بسته زبان اجازه می‌دهد ترجمه پلاگین‌های دیگر (مثل `quick-journal`) را بدون تغییر کد آن‌ها ارائه دهد.
+- در پلاگین‌های JS نیز `ctx.i18n.lang()`، `ctx.i18n.dir()`، `ctx.i18n.t(key, fallback?)` و رویداد `language.changed` در دسترس است.
+- ویجت‌های `iframe` پیام `{ type: "cr:i18n", lang, dir, strings }` را هنگام لود و تغییر زبان به‌صورت خودکار دریافت می‌کنند.

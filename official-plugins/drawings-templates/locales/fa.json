@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "name": "ترسیم‌ها و تمپلیت‌ها",
+    "description": "ذخیره و بازیابی خطوط و اشکال کاربر روی چارت متاتریدر و تمپلیت‌های .tpl به ترتیب دقیق (اول .tpl و بعد drawings.json).",
+    "summary": "کلیدهای جداگانه و شمارش زنده برای خطوط کاربر در برابر تمپلیت‌های چارت متاتریدر (.tpl).",
+    "usageGuide": "ترسیم‌ها = خطوط روند، مستطیل، خطوط افقی، فیبوناچی و متن‌ها. تمپلیت‌ها (.tpl) = رنگ چارت، گرید و اندیکاتورها. موقع بازیابی اول .tpl لود می‌شود تا خطوط پاک نشوند.",
+    "widgets": {
+      "drawings-settings": "ترسیم‌ها و تمپلیت‌ها"
+    }
+  },
+  "strings": {
+    "Clear Backup": "پاک کردن بکاپ",
+    "Replace existing user drawings on restore (never touches plugin objects)": "جایگزینی ترسیم‌های فعلی موقع بازیابی (به اشیاء پلاگین‌ها دست نمی‌زند)",
+    "Restore Backup": "بازیابی بکاپ",
+    "Save MT5 chart style & indicators (.tpl files)": "ذخیره‌ی استایل چارت و اندیکاتورها (فایل‌های .tpl)",
+    "Save user-drawn chart objects (drawings.json)": "ذخیره‌ی خطوط و اشکال کاربر (drawings.json)",
+    "Snapshot Now": "ذخیره‌ی وضعیت فعلی",
+    "Tracked Template Timeframes (comma-separated)": "تایم‌فریم‌های تمپلیت (با کاما جدا کنید)"
+  }
+}

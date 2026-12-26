@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "name": "تنظیمات منطقه‌ی زمانی",
+    "description": "تبدیل زمان تیک‌های UTC به ساعت NY Close، نیویورک، لندن، توکیو، UTC یا اختلاف دلخواه.",
+    "usageGuide": "پیش‌تنظیم منطقه‌ی زمانی چارت را با پشتیبانی کامل ساعت تابستانی (DST) تغییر دهید.",
+    "widgets": {
+      "tz-pill": "منطقه زمانی",
+      "tz-settings": "مناطق زمانی"
+    }
+  },
+  "strings": {
+    "Chart Timezone Projection (Core 5310 Monotonic Guard active)": "تبدیل ساعت چارت (محافظ یکنواخت 5310 هسته فعال است)",
+    "Custom Offset": "اختلاف دلخواه",
+    "Custom Offset (minutes, -720..840)": "اختلاف دلخواه از UTC (دقیقه، -720 تا 840)",
+    "London (GMT/BST)": "لندن (GMT/BST)",
+    "NY Close (UTC+2/+3)": "بسته شدن نیویورک (UTC+2/+3)",
+    "New York (EST/EDT)": "نیویورک (EST/EDT)",
+    "Preset": "پیش‌تنظیم",
+    "Tokyo (JST)": "توکیو (JST)",
+    "UTC+0": "UTC+0"
+  }
+}

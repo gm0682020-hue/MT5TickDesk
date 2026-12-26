@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/drawings-templates",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/drawings-templates-2.1.0.mtdplug",
-    "sha256":  "cbc8ae1ec5a0b314a50ecfe778e66e40d4168b81dd07dc430c7e5409d7ffe043",
+    "sha256":  "4f94431dc73f5ad9c691c009e253ae0336880027e9511bfb1751a860b22da42a",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }
