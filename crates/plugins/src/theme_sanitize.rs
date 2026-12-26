@@ -9,9 +9,19 @@ pub struct SanitizedTheme {
     pub stripped_reasons: Vec<String>,
 }
 
+pub const MAX_THEME_CSS_BYTES: usize = 64 * 1024;
+
 /// Sanitizes plugin `style.css`, keeping ONLY `--cr-*` custom property declarations inside
-/// `:root` or `.cr-theme` blocks, and stripping `@import`, `@font-face`, `url(...)`, and raw selectors.
+/// `:root` or `.cr-theme` blocks, and stripping `@import`, `@font-face`, `url(...)`, escapes, and raw selectors.
 pub fn sanitize_theme_css(raw_css: &str) -> SanitizedTheme {
+    if raw_css.len() > MAX_THEME_CSS_BYTES {
+        return SanitizedTheme {
+            css: String::new(),
+            properties: BTreeMap::new(),
+            stripped_count: 1,
+            stripped_reasons: vec![format!("theme CSS exceeds max size ({MAX_THEME_CSS_BYTES} bytes)")],
+        };
+    }
     let no_comments = strip_css_comments(raw_css);
     let bytes = no_comments.as_bytes();
     let len = bytes.len();
@@ -62,11 +72,11 @@ pub fn sanitize_theme_css(raw_css: &str) -> SanitizedTheme {
         let raw_selector = no_comments[sel_start..i].trim();
         let body_start = i + 1;
         let body_end = find_matching_brace(&no_comments, i);
-        let raw_body = if body_start <= body_end && body_end <= len {
-            &no_comments[body_start..body_end]
-        } else {
-            ""
-        };
+        if body_end >= len {
+            stripped_reasons.push("stripped unclosed block".to_string());
+            break;
+        }
+        let raw_body = &no_comments[body_start..body_end];
         i = (body_end + 1).min(len);
 
         let allowed_selectors: Vec<&str> = raw_selector
@@ -144,10 +154,27 @@ fn is_allowed_cr_var(prop: &str) -> bool {
 }
 
 fn contains_forbidden_value(val: &str) -> bool {
+    // Reject CSS backslash escapes (e.g. `\75 rl(...)`), unclosed quotes, and unsafe functions
+    if val.contains('\\') {
+        return true;
+    }
+    let mut in_quote: Option<u8> = None;
+    for b in val.bytes() {
+        match in_quote {
+            Some(q) if b == q => in_quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => in_quote = Some(b),
+            None => {}
+        }
+    }
+    if in_quote.is_some() {
+        return true;
+    }
     let lower = val.to_ascii_lowercase();
-    // Normalize whitespace inside function checks like `url (`
     let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     compact.contains("url(")
+        || compact.contains("image-set(")
+        || compact.contains("-webkit-image-set(")
         || compact.contains("@import")
         || compact.contains("expression(")
         || compact.contains("javascript:")
@@ -155,6 +182,7 @@ fn contains_forbidden_value(val: &str) -> bool {
         || compact.contains("-moz-binding:")
         || compact.contains("</style")
         || compact.contains("<script")
+        || compact.contains("data:")
 }
 
 fn strip_css_comments(input: &str) -> String {
@@ -280,5 +308,30 @@ fn preview(s: &str) -> String {
     } else {
         let head: String = trimmed.chars().take(45).collect();
         format!("{head}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_css_sanitizer_blocks_escapes_image_set_and_unclosed_blocks() {
+        let css = r#"
+          :root {
+            --cr-ok: #112233;
+            --cr-esc: \75 rl("https://evil.example/x");
+            --cr-img: image-set("a.png" 1x);
+            --cr-wimg: -webkit-image-set("a.png" 1x);
+            --cr-data: data:image/svg+xml;base64,PHN2Zz4=;
+          }
+          :root { --cr-unq: "unclosed; }
+          :root { --cr-unclosed: #fff;
+        "#;
+        let out = sanitize_theme_css(css);
+        assert_eq!(out.properties.get("--cr-ok").map(String::as_str), Some("#112233"));
+        assert_eq!(out.properties.len(), 1);
+        assert!(out.stripped_count >= 5);
+        assert!(sanitize_theme_css(&" ".repeat(MAX_THEME_CSS_BYTES + 1)).stripped_count > 0);
     }
 }

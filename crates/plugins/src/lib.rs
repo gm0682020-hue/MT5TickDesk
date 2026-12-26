@@ -930,8 +930,10 @@ impl PluginKernel {
         for pkg in packages {
             let id = pkg.manifest.id.clone();
             if let Some(raw_css) = &pkg.theme_css {
-                let sanitized = sanitize_theme_css(raw_css);
-                inner.themes.insert(id.clone(), sanitized);
+                if pkg.manifest.permissions.contains(&Permission::ThemeOverride) {
+                    let sanitized = sanitize_theme_css(raw_css);
+                    inner.themes.insert(id.clone(), sanitized);
+                }
             }
             inner.lifecycles.insert(id.clone(), PluginLifecycleRecord::default());
             inner.sources.insert(id, pkg);
@@ -1125,7 +1127,11 @@ impl PluginKernel {
             let mut inner = self.shared.inner.lock().unwrap();
             inner.registry.upsert_manifest(manifest.clone())?;
             if let Some(css) = &theme_css {
-                inner.themes.insert(plugin_id.to_string(), sanitize_theme_css(css));
+                if manifest.permissions.contains(&Permission::ThemeOverride) {
+                    inner.themes.insert(plugin_id.to_string(), sanitize_theme_css(css));
+                } else {
+                    inner.themes.remove(plugin_id);
+                }
             } else {
                 inner.themes.remove(plugin_id);
             }
@@ -1539,6 +1545,9 @@ impl PluginKernel {
 
     pub fn sanitized_theme_css(&self, plugin_id: &str) -> Option<SanitizedTheme> {
         let inner = self.shared.inner.lock().unwrap();
+        if !inner.registry.is_active(plugin_id) {
+            return None;
+        }
         inner.themes.get(plugin_id).cloned()
     }
 
