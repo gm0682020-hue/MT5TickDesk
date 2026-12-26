@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/export-center",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/export-center-2.1.0.mtdplug",
-    "sha256":  "13361c8707486103044558d86ccddf2acffb4468dcb4d6002b29dda0de9b32db",
+    "sha256":  "c9b82574bb18d0c8d175b1ad5b4118370e84774cb412fa61f44c6ede932bfc24",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }

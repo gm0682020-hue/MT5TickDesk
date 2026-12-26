@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/hotkey-profiles",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/hotkey-profiles-2.1.0.mtdplug",
-    "sha256":  "98100e48a17dc79f681e737497d47dd1183ed6eb7e9bbcb65b2ec14df3a95923",
+    "sha256":  "676e4b55f5d7695ebbe2f0d205a3e8060cbca0cfd57a2a0c0719f7b57ac37546",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }
