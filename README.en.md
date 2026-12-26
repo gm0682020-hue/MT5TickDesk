@@ -7,83 +7,87 @@
 [![Core License](https://img.shields.io/badge/Core-PolyForm%20NC%201.0-111827.svg)](./LICENSE)
 [![Plugins License](https://img.shields.io/badge/Plugins%20%26%20SDK-MIT-059669.svg)](./crates/plugins/LICENSE)
 
-Offline tick-by-tick chart replay and manual backtesting companion for **MetaTrader 5**. It reads historical `.ctf` tick files and streams them onto native MT5 **Custom Symbol** charts (`RPL_<SYMBOL>`), so your own indicators, templates, and chart drawings stay inside MetaTrader 5.
+Offline tick-by-tick chart replay and manual backtesting tool for **MetaTrader 5** (lightweight Soft4FX / MT5 Simulator alternative). Streams historical `.ctf` tick archives onto native MT5 **Custom Symbol** charts (`RPL_<SYMBOL>`) with 15 standalone MIT plugins.
 
-- **Who it is for:** Discretionary traders who want to practice on historical tick data inside MT5 without broker trading calls, cloud services, or online accounts.
-- **Zero trading execution (`OrderSend = 0`):** `MT5TickDesk.ex5` and `CleanReplayHelper.ex5` contain zero `OrderSend`, `PositionOpen`, `CTrade`, or account-credential code.
-- **MetaQuotes Demo Only for Simulated Trading:** If you enable the optional `paper-trader` plugin, always connect MetaTrader 5 to a **MetaQuotes Demo** account — never a real broker account. Simulated order placement automatically locks if MT5 reports a real account (`ACCOUNT_TRADE_MODE_REAL`).
+- Zero real order execution (**`OrderSend = 0`** in `MT5TickDesk.ex5`).
+- If you enable the optional `paper-trader` plugin, always use a **MetaQuotes Demo** account (auto-locks on real accounts).
 
 ![MT5TickDesk Workspace Home](./docs/screenshots/workspace-home.png)
-![MT5TickDesk Focus Bar over MetaTrader 5](./docs/screenshots/focus-bar.png)
 
-<sub>Screenshots above are from the `v2.1` desktop UI.</sub>
+---
 
-## Key Features
+## 1. Installation
 
-- **Lossless tick replay microkernel:** Binary `.ctf` streaming over exact 60-byte `MqlTick` + `CRTB` (CRC-32) frames, fast forward seek across multi-year files without blocking, M1 bar healing guard, and mandatory `error 5310` monotonic clock clamping.
-- **Bidirectional Socket Architecture (`Kernel v4`):** Neutral capability-gated sockets connecting **Plugin ⇄ Plugin**, **Plugin ⇄ Core**, and **Plugin ⇄ MT5** (single-surface ARGB `OBJ_BITMAP_LABEL` HUD, viewport/pointer/drag events, symbol specs, and account mode) — see [docs/SOCKETS.md](./docs/SOCKETS.md).
-- **15 standalone official MIT plugins:** Everything outside pure replay runs inside sandboxed `rquickjs` plugins with automatic `generation_id` cleanup on disable, reload, uninstall, or disconnect.
-- **Keyboard-first Blind Quick-Journal:** Zero live win-rate stats during replay (`1=Sell`, `2=Buy`, `Q/W/E/R+` setups, `A=TP`, `S=SL`, `D=BE`, `Enter=Save`) stamped strictly with replay date, plus `journal-addon-trader` for `Manual` / `Trade` / `Master` export separation.
-- **Per-session workspace (`MT5TickDesk_Workspace`):** Creates a dedicated folder immediately for every new session, stores PNG snapshots inside it, keeps **10 verified rolling backups** (`SHA-256`), and prompts on session delete to remove or archive snapshots.
-- **30-day compressed Event Trace:** Correlated span logging with `.jsonl.gz` retention (30 days), panic crash hook, secret/path redaction, and Diagnostic Zip export.
-- **Offline bilingual UI:** Full **Persian (RTL)** and **English (LTR)** support with bundled **Vazirmatn** font and plugin-extensible language packs (`contributes.locales`).
+### Windows 10 / 11 (Recommended)
 
-## 15 Official Plugins (`MIT`)
-
-Every plugin below runs strictly on the public SDK and can be toggled or configured from **Plugins**:
-
-| Plugin | Version | Service / Extension | Summary |
-|---|---|---|---|
-| [`multi-file-catalog`](./docs/plugins/multi-file-catalog.md) | `2.1.0` | `data.provider@1` | Stitches split `.ctf` archives without overlap and surfaces data gaps |
-| [`timezone-presets`](./docs/plugins/timezone-presets.md) | `2.1.0` | `time.projector@1` | Chart timezone presets (`NY Close`, `UTC`, `New York`, `London`, `Tokyo`, custom) |
-| [`hotkey-profiles`](./docs/plugins/hotkey-profiles.md) | `2.1.0` | — | Rebindable shortcuts synced with MT5 charts (incl. focus-scoped `CapsLock`) |
-| [`jump-slots`](./docs/plugins/jump-slots.md) | `2.1.0` | — | One-click time-of-day jumps respecting active timezone and gaps |
-| [`target-markers`](./docs/plugins/target-markers.md) | `2.1.0` | — | Vertical target line that hides `N` min before target without pausing replay |
-| [`quick-journal`](./docs/plugins/quick-journal.md) | `2.1.0` | `journal@1` | Blind keyboard-first trade journal stamped with replay date only |
-| [`paper-trader`](./docs/plugins/paper-trader.md) | `1.0.0` | `trader@1` | Simulated trading (**MetaQuotes Demo only**, `OrderSend = 0`) with `canvas`/`webview` bar, spread/commission & SL/TP drag |
-| [`journal-addon-trader`](./docs/plugins/journal-addon-trader.md) | `1.0.0` | `extends: quick-journal` | Origin tagging (`manual`/`simulated`/`hybrid`) & 3-way export buckets |
-| [`export-center`](./docs/plugins/export-center.md) | `2.1.0` | — | On-export analytics & offline `HTML`, `CSV`, `Markdown`, `JSON` reports |
-| [`session-persistence`](./docs/plugins/session-persistence.md) | `2.1.0` | `session.manager@1` | Atomic save/load, auto-save, and 10 SHA-256-verified rolling backups |
-| [`drawings-templates`](./docs/plugins/drawings-templates.md) | `2.1.0` | — | Saves/restores user drawings and sanitized `.tpl` chart templates |
-| [`news-calendar`](./docs/plugins/news-calendar.md) | `2.1.0` | — | 12-format offline economic calendar with blind `actual` masking |
-| [`sessions-overlay`](./docs/plugins/sessions-overlay.md) | `2.1.0` | — | Asia / London / New York status pill and optional boundary lines |
-| [`chart-snap`](./docs/plugins/chart-snap.md) | `2.1.0` | `snap@1` | Real PNG snapshots with `ReplayMoment` sidecar, viewport calibration & Blind Vault |
-| [`theme-calm-dark`](./docs/plugins/theme-calm-dark.md) | `2.1.0` | — | Pure `--cr-*` CSS dark theme (`0 B` JS heap) |
-
-## Step-by-Step Installation (Beginners)
-
-### Windows 10 / 11
-
-1. **Download the installer** from the [official Releases page](https://github.com/gm0682020-hue/MT5TickDesk/releases). Download both `MT5TickDesk_<version>_x64-setup.exe` and `SHA256SUMS.txt`.
-2. *(Recommended)* **Verify the file hash** in PowerShell:
+1. Download `MT5TickDesk_<version>_x64-setup.exe` and `SHA256SUMS.txt` from [Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases).
+2. *(Optional)* Verify file integrity in PowerShell against `SHA256SUMS.txt`:
    ```powershell
    Get-FileHash .\MT5TickDesk_*_x64-setup.exe -Algorithm SHA256
    ```
-   Compare the output with `SHA256SUMS.txt`.
-3. **Run the installer:**
-   - On **MetaTrader 5 Bridge Setup**, leave auto-install checked (or click **Browse...** to pick a portable MT5 folder).
-   - On **Official Plugins Pack**, keep the plugins you want (you can toggle any of the 15 plugins later inside the app).
-   - Click **Next** and **Finish**. Existing broker accounts, indicators, and EAs are never modified.
-4. **Attach the bridge inside MetaTrader 5:**
-   - Open MetaTrader 5, open **Navigator** (`Ctrl+N`), right-click **Expert Advisors**, and click **Refresh**.
-   - Drag **MT5TickDesk** onto any idle chart (e.g., `EURUSD` H1).
-   - To launch **MT5TickDesk** automatically when attaching the EA, check **Allow DLL imports** in **Common** and click **OK**. *(Auto-launch uses only the fixed `%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` path — never `install_path.txt` — or leave DLL imports off and start it from the Start Menu.)*
-5. **Start your backtest:**
-   - Confirm the top-right status turns green (**MT5 Connected**).
-   - Click **Start a new session**, select a `.ctf` tick file, pick start date, timeframe, and timezone, then click **Start Backtest**.
+3. Run the installer:
+   - Keep **MetaTrader 5 Bridge Setup** checked (click **Browse...** for portable MT5 installs).
+   - Pick the plugins you want on **Official Plugins Pack** (you can toggle them later inside the app).
+   - Click **Next** and **Finish**. Existing accounts, indicators, and EAs are untouched.
 
 ### Linux (Wine / Bottles)
 
-1. Install the `.deb` package from Releases (or run the AppImage).
-2. Run the helper script to copy `MT5TickDesk.ex5` and `CleanReplayHelper.ex5` into your Wine/Bottles MT5 terminal:
+1. Install the `.deb` or run the `AppImage` from [Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases).
+2. Copy the MT5 bridge files into your Wine/Bottles terminal:
    ```sh
    /usr/share/cleanreplay/install-mt5.sh --dry-run
    /usr/share/cleanreplay/install-mt5.sh
    ```
-   Pass `--terminal-dir <path-to-MetaQuotes/Terminal/<32-hex-id>>` for custom prefixes, then follow steps 4–5 above.
+   Pass `--terminal-dir <path>` for custom prefixes.
 
-## Build & Test from Source
+---
 
+## 2. Complete Usage Guide (First Launch to Backtest)
+
+### 2.1 First Launch & Connecting MetaTrader 5
+
+1. Open **MetaTrader 5**, open **Navigator** (`Ctrl+N`), right-click **Expert Advisors**, and click **Refresh**.
+2. Drag **`MT5TickDesk`** onto any idle chart (e.g., `EURUSD` H1).
+3. In the **Common** tab, check **Allow DLL imports** if you want the desktop app to auto-launch (`%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` only), then click **OK**. *(If you leave it unchecked, launch MT5TickDesk manually from the Start Menu.)*
+4. Wait until the top-right status turns green (**MT5 Connected**).
+5. Switch between **English (LTR)** and **Persian (RTL)** anytime via the **`فارسی` / `EN`** toggle or **Settings** (`Vazirmatn` font is bundled offline).
+
+### 2.2 Loading `.ctf` Tick Data (Single or Multi-File)
+
+- **Single file:** Inside **Start a new session** (Step 1), click **Choose Folder** or **Browse .ctf File**, then **Rescan**.
+- **Split archives (`DJI30.ctf` + `DJI30_2.ctf`):** Enable **`multi-file-catalog`**, add your data folder under **Catalog**, and split files stitch cleanly without copying or overlap while surfacing data gaps.
+- MT5TickDesk displays available dates, active days, digits, and clock format (`UTC` vs broker-shifted) and defaults 24/7 symbols (crypto) to fixed `UTC`.
+
+### 2.3 Creating, Loading & Deleting Sessions
+
+1. Click **Start a new session**:
+   - **Step 1:** Pick your `.ctf` symbol.
+   - **Step 2:** Set **Start Date**, **History before start (days)** (warm-up), **Chart Timezone** (`NY Close (EET)` for FX/indices/gold, `UTC` for 24/7), and **Initial Timeframe** (switchable M1–MN1 anytime inside MT5).
+   - **Step 3:** Review and click **Start Backtest**.
+2. A dedicated workspace folder is created immediately under `MT5TickDesk_Workspace/saves/<save-name>/` containing state, journal, drawings, real `.tpl` files, `.png` snapshots, and up to **10 verified rolling backups**.
+3. Use **Load previous session** → **Open Session** to resume anytime. Deleting a session prompts whether to delete snapshots or archive them to `archived_snapshots/`.
+
+### 2.4 Daily Controls on the Focus Bar
+
+![MT5TickDesk Focus Bar over MetaTrader 5](./docs/screenshots/focus-bar.png)
+
+- **Play / Pause:** Button or `Space`.
+- **Manual Step:** `.` (`+1` tick) and `Shift+.` (`+1` bar; toggle **Bar Start / End** display in Settings).
+- **Dual-Mode Speed Slider:** Switch between **Time** (chart seconds per real second) and **Ticks** (fixed ticks per real second).
+- **Mini vs Full Dock & MT5 Anchor:** Expand/collapse cleanly, drag by the grip, and toggle **Anchor Focus Bar to MT5 Window** in **Session & Bridge** so it stays attached over MT5 only.
+- **4 Studio Tabs:** **Session & Bridge** · **Plugins** (enable/disable, hot reload, Inspector, folder/`.mtdplug`/GitHub URL install) · **Export** (analytics computed only on export) · **Logs & Trace** (30-day `.jsonl.gz` Event Trace + **Diagnostic Zip**).
+
+### 2.5 How to Self-Test the App & Plugins
+
+**End-user checklist (no code required):**
+1. **Replay & Bridge:** Start a session, press `Space`, verify `RPL_<SYMBOL>` ticks advance in lockstep with the Focus Bar clock, then test `.` and `Shift+.`.
+2. **Plugin Isolation & Hot Reload:** Open **Settings → Plugins**, toggle `sessions-overlay` or `target-markers` ON/OFF and verify chart lines appear and disappear cleanly; click **Reload** and check heap usage & console output in the Inspector.
+3. **Blind Quick-Journal FSM:** Press `2` (Buy) → `Q` (setup) → `A` (TP) → `Enter`; confirm the 3-segment dock rail lights up step by step and resets on save with zero live win-rate shown.
+4. **Persistence:** Click **Save**, restart the app, click **Load previous session**, and verify cursor position, drawings, and journal entries restore identically.
+5. **Paper Trader (MetaQuotes Demo only):** Confirm real accounts fail closed and Demo mode lets you switch `canvas` vs `webview` bars and drag SL/TP lines.
+6. **Event Trace:** Open **Logs & Trace** and confirm correlated Rust, MT5 bridge, hotkey, and plugin events stream live.
+
+**Developer tests:**
 ```powershell
 npm --prefix ui ci
 npm --prefix ui run lint
@@ -91,22 +95,38 @@ npm --prefix ui run build
 cargo test --workspace
 ```
 
-## Current Status & Known Limitations
+---
 
-- **Supported input format:** Historical replay reads `.ctf` tick archives only (CSV→`.ctf` conversion is not yet included).
-- **24/7 symbols & DST fall-back:** The wizard detects 24/7 `.ctf` files and defaults to fixed `UTC` so candles are never compressed.
-- **Simulated trading (`paper-trader`):** The core EA contains zero `OrderSend` calls. Paper trading runs purely inside the local `paper-trader` plugin and is intended strictly for **MetaQuotes Demo** accounts (auto-locks on real accounts).
-- **No Ed25519 plugin signatures yet:** Remote `.mtdplug` installs require a 64-hex `SHA-256` digest and explicit approval for new permissions, verifying file integrity against the source URL rather than publisher identity.
-- **Test coverage:** Verified live on Windows 11 and in Ubuntu 22.04 CI; `install-mt5.sh` is syntax-checked (`sh -n`) and dry-run verified (end-to-end interactive Wine testing is pending).
-- **Release tag note:** The existing `v2.1.0` Release reflects the earlier 13-plugin snapshot; `main` currently carries `v2.1.1` (15 plugins, Kernel v4 sockets, and EGM audit fixes) with green CI.
+## 3. All 15 Official Plugins (`MIT`) & How to Use Them
 
-## License
+1. **`multi-file-catalog`** ([Guide](./docs/plugins/multi-file-catalog.md)) · `data.provider@1` — Stitches split `.ctf` archives without overlap and surfaces gaps. Add folders in **Catalog**.
+2. **`timezone-presets`** ([Guide](./docs/plugins/timezone-presets.md)) · `time.projector@1` — Projects chart candles into `NY Close`, `UTC`, `New York`, `London`, `Tokyo`, or custom offsets from **Timezones** or the dock pill.
+3. **`hotkey-profiles`** ([Guide](./docs/plugins/hotkey-profiles.md)) — Rebindable shortcut profiles synced with MT5 (`Space`, `.`, `Shift+.`, focus-scoped `CapsLock` on Windows) under **Settings → Hotkeys**.
+4. **`jump-slots`** ([Guide](./docs/plugins/jump-slots.md)) — Configurable one-click time-of-day jumps (`Next` / `N`) skipping weekends and data gaps. Configure slots in **Jump Slots**.
+5. **`target-markers`** ([Guide](./docs/plugins/target-markers.md)) — Draws a vertical target candle line and hides it `N` minutes prior (default `5`) without pausing replay. Configure in **Target Markers**.
+6. **`quick-journal`** ([Guide](./docs/plugins/quick-journal.md)) · `journal@1` — Blind keyboard-first journal stamped with replay date only (`1=Sell`, `2=Buy`, `Q/W/E/R+` setup, `A=TP`, `S=SL`, `D=BE`, `Enter=Save`, `Esc=Reset`, `Ctrl+Z=Undo`). Set up custom labels/colors in **Journal Schema**.
+7. **`paper-trader`** ([Guide](./docs/plugins/paper-trader.md)) · `trader@1` — Local simulated trading (**MetaQuotes Demo only**, `OrderSend = 0`). Select **`canvas`** (ARGB MT5 HUD) or **`webview`** bar in **Paper Trader**, configure spread/commission, and drag SL/TP lines directly on the chart.
+8. **`journal-addon-trader`** ([Guide](./docs/plugins/journal-addon-trader.md)) · `extends: quick-journal` — Tags entries with `origin` (`manual` / `simulated` / `hybrid`), toggles chart setup tagging in **Journal Trader Link**, and separates `Manual` / `Trade` / `Master` exports.
+9. **`export-center`** ([Guide](./docs/plugins/export-center.md)) — Computes KPIs and equity curves strictly on export (`HTML`, `CSV`, `Markdown`, `JSON`) under **Settings → Export**.
+10. **`session-persistence`** ([Guide](./docs/plugins/session-persistence.md)) · `session.manager@1` — Atomic saves, auto-save intervals, `SHA-256` verification, and **10 rolling backups** via **Save** or **Settings → Sessions**.
+11. **`drawings-templates`** ([Guide](./docs/plugins/drawings-templates.md)) — Restores sanitized `.tpl` templates first and user drawings second so neither wipes the other. Manage in **Drawings & Templates**.
+12. **`news-calendar`** ([Guide](./docs/plugins/news-calendar.md)) — 12-format offline economic calendar (incl. `simulator_ff_events.bin` & Forex Factory) masking `actual` until release time. Import & star watched events in **News Calendar** to show them on the dock stripe.
+13. **`sessions-overlay`** ([Guide](./docs/plugins/sessions-overlay.md)) — Asia / London / New York session status pill and optional boundary lines under **Sessions Overlay**.
+14. **`chart-snap`** ([Guide](./docs/plugins/chart-snap.md)) · `snap@1` — Saves lossless PNG screenshots into `<save>/snapshots/` with `ReplayMoment` sidecar, viewport calibration, and Blind Vault redaction. Trigger via **Snap** or `CapsLock`.
+15. **`theme-calm-dark`** ([Guide](./docs/plugins/theme-calm-dark.md)) — Pure `--cr-*` CSS dark theme (`0 B` JS heap). Toggle in **Settings → Plugins**.
 
-- **Core app, MT5 bridge, UI & packaging:** [PolyForm Noncommercial 1.0.0](./LICENSE) with the Brand / Anti-Promotion / Official-Link-Only Addendum ([NOTICE](./NOTICE) · verbatim license: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). Personal and noncommercial use with attribution is allowed; brokers, firms, and influencers may not promote, bundle, or mirror it — link only to `https://github.com/gm0682020-hue/MT5TickDesk`.
+---
+
+## Known Limitations
+
+- Reads `.ctf` tick files only (CSV→`.ctf` converter is planned).
+- 24/7 symbols default to fixed `UTC` to prevent DST fall-back candle compression.
+- Remote `.mtdplug` installs enforce 64-hex `SHA-256` and explicit permission approval, not Ed25519 publisher signatures yet.
+- Verified live on Windows 11 and Ubuntu 22.04 CI; live interactive Wine testing is pending.
+- The existing `v2.1.0` Release predates `v2.1.1` (15 plugins, Kernel v4 sockets, EGM fixes) currently on `main`.
+
+## License & Docs
+
+- **Core, MT5 bridge, UI & packaging:** [PolyForm Noncommercial 1.0.0](./LICENSE) + Brand / Anti-Promotion / Official-Link-Only Addendum ([NOTICE](./NOTICE) · verbatim: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). Only link directly to `https://github.com/gm0682020-hue/MT5TickDesk`.
 - **Plugin kernel, SDK, schemas & all 15 official plugins:** [MIT License](./crates/plugins/LICENSE).
-
-## More Docs
-
-- [Architecture](./docs/ARCHITECTURE.md) · [Bidirectional Sockets (`SOCKETS`)](./docs/SOCKETS.md) · [Plugins Technical Guide](./docs/PLUGINS_TECHNICAL_GUIDE.md)
-- [Packaging & Updates](./docs/PLUGIN_PACKAGING_AND_UPDATES.md) · [Journal FSM & Dock](./docs/JOURNAL_FSM_AND_DOCK.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md)
-- [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md) · [License Notice](./NOTICE)
+- **Technical docs:** [Architecture](./docs/ARCHITECTURE.md) · [Bidirectional Sockets](./docs/SOCKETS.md) · [Plugins Technical Guide](./docs/PLUGINS_TECHNICAL_GUIDE.md) · [Packaging & Updates](./docs/PLUGIN_PACKAGING_AND_UPDATES.md) · [Journal FSM & Dock](./docs/JOURNAL_FSM_AND_DOCK.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
