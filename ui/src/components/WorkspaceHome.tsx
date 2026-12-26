@@ -13,7 +13,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { ipc, isTauriRuntime } from '../ipc';
-import { t, type AppLang } from '../i18n';
+import { getAvailableLanguages, t, type AppLang } from '../i18n';
 import type {
   AppSettings,
   BridgeStatusDto,
@@ -63,7 +63,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onEnterFocusBar,
   onOpenStudio,
 }) => {
-  const lang: AppLang = appSettings.language === 'fa' ? 'fa' : 'en';
+  const lang: AppLang = appSettings.language || 'en';
+  const availableLangs = getAvailableLanguages(plugins);
   const [view, setView] = useState<HomeView>('home');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
 
@@ -265,15 +266,20 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <span>{mt5Connected ? t(lang, 'mt5Connected') : t(lang, 'mt5Waiting')}</span>
           </button>
 
-          {/* Instant Bilingual Toggle (EN / FA) */}
-          <button
-            type="button"
-            onClick={() => void onUpdateSettings({ language: lang === 'fa' ? 'en' : 'fa' })}
-            className="h-7 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-[11px] font-semibold text-[var(--cr-ink)] cursor-pointer"
+          {/* Dynamic Language Switcher (built-in EN/FA + plugin language packs) */}
+          <select
+            aria-label={t(lang, 'language')}
+            value={lang}
+            onChange={(e) => void onUpdateSettings({ language: e.target.value })}
+            className="h-7 px-2 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-[11px] font-semibold text-[var(--cr-ink)] cursor-pointer"
             title="Switch Language / تغییر زبان"
           >
-            {lang === 'fa' ? 'EN' : 'فارسی'}
-          </button>
+            {availableLangs.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.nativeName}
+              </option>
+            ))}
+          </select>
 
           {hasSession && (
             <button

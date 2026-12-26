@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { GripVertical, Pin, X } from 'lucide-react';
+import { applyDocumentLanguage, registerPluginLocales, resolveLocaleDir, t } from '../i18n';
 import { ipc } from '../ipc';
 import { applySanitizedThemes } from '../theme';
 import type { PluginSummaryDto } from '../types';
@@ -9,6 +10,7 @@ export const JournalCornerWindow: React.FC = () => {
   const [plugins, setPlugins] = useState<PluginSummaryDto[]>([]);
   const [themeVersion, setThemeVersion] = useState(0);
   const [topmost, setTopmost] = useState(true);
+  const [lang, setLang] = useState('en');
 
   useEffect(() => {
     const sync = async () => {
@@ -17,8 +19,11 @@ export const JournalCornerWindow: React.FC = () => {
           ipc.pluginsList(),
           ipc.appSettingsGet(),
         ]);
+        registerPluginLocales(list);
         setPlugins(list);
         setTopmost(settings.journalTopmost);
+        setLang(settings.language || 'en');
+        applyDocumentLanguage(settings.language || 'en', resolveLocaleDir(settings.language || 'en', list));
         const themes = list
           .filter((p) => p.enabled && p.themeCss)
           .map((p) => ({ pluginId: p.id, css: p.themeCss as string }));
@@ -31,20 +36,34 @@ export const JournalCornerWindow: React.FC = () => {
     void sync();
 
     let unlisten: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
     let disposed = false;
     void ipc
       .listenPluginsChanged((evt) => {
         applySanitizedThemes(evt.themes);
         setThemeVersion((v) => v + 1);
-        void ipc.pluginsList().then(setPlugins);
+        void ipc.pluginsList().then((list) => {
+          registerPluginLocales(list);
+          setPlugins(list);
+        });
       })
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;
       });
+    void ipc
+      .listenSettingsChanged((s) => {
+        setLang(s.language || 'en');
+        applyDocumentLanguage(s.language || 'en');
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSettings = fn;
+      });
     return () => {
       disposed = true;
       unlisten?.();
+      unlistenSettings?.();
     };
   }, []);
 
@@ -71,7 +90,7 @@ export const JournalCornerWindow: React.FC = () => {
         >
           <GripVertical size={12} className="text-[var(--cr-muted)] shrink-0 pointer-events-none" />
           <span className="text-[11px] font-semibold text-[var(--cr-ink)] truncate pointer-events-none">
-            Quick Journal
+            {t(lang, 'quickJournal')}
           </span>
         </div>
 
@@ -109,6 +128,7 @@ export const JournalCornerWindow: React.FC = () => {
             slot="drawer.tabs"
             plugins={plugins}
             themeVersion={themeVersion}
+            lang={lang}
             filterWidget={(pid, wid) => pid === 'quick-journal' && wid === 'journal-drawer'}
             className="flex-1 h-full w-full items-stretch gap-0"
           />

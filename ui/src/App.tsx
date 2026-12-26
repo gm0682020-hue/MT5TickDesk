@@ -4,7 +4,7 @@ import { FocusBar } from './components/FocusBar';
 import { StudioModal } from './components/StudioModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import { ipc, isTauriRuntime } from './ipc';
-import { applyDocumentLanguage } from './i18n';
+import { applyDocumentLanguage, registerPluginLocales, resolveLocaleDir } from './i18n';
 import { applySanitizedThemes } from './theme';
 import type {
   AppSettings,
@@ -86,8 +86,10 @@ export const App: React.FC = () => {
   const [outboxError, setOutboxError] = useState<OutboxFailureInfo | null>(null);
 
   useEffect(() => {
-    applyDocumentLanguage(appSettings.language === 'fa' ? 'fa' : 'en');
-  }, [appSettings.language]);
+    registerPluginLocales(plugins);
+    const activeLang = appSettings.language || 'en';
+    applyDocumentLanguage(activeLang, resolveLocaleDir(activeLang, plugins));
+  }, [appSettings.language, plugins]);
 
   const handleUpdateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -764,6 +766,7 @@ export const App: React.FC = () => {
             <DrawerPanel
               plugins={plugins}
               themeVersion={themeVersion}
+              lang={appSettings.language}
               layout={drawerLayout}
               savePluginsCfg={savePluginsCfg}
               forcedTabKey={forcedDrawerTab}
@@ -805,6 +808,7 @@ export const App: React.FC = () => {
           onUpdateSettings={handleUpdateSettings}
           onTimezoneChange={handleTimezoneChange}
           themeVersion={themeVersion}
+          lang={appSettings.language}
           anchored={anchored}
           topmost={topmost}
           drawerLayout={drawerLayout}

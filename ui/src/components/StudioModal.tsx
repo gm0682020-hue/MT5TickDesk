@@ -11,7 +11,7 @@ import type {
   StudioTabId,
 } from '../types';
 import { formatIsoDateTime, TZ_PRESETS } from '../utils/time';
-import { t, type AppLang } from '../i18n';
+import { getAvailableLanguages, t, trPluginMeta, trWidgetTitle, type AppLang } from '../i18n';
 import { InfoTip } from './InfoTip';
 import { LogsPanel } from './LogsPanel';
 import { PluginManager } from './PluginManager';
@@ -29,6 +29,7 @@ interface StudioModalProps {
   onUpdateSettings?: (patch: Partial<AppSettings>) => Promise<void>;
   onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
   themeVersion: number;
+  lang?: string;
   anchored: boolean;
   topmost: boolean;
   drawerLayout: DrawerLayout;
@@ -59,6 +60,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   onUpdateSettings,
   onTimezoneChange,
   themeVersion,
+  lang: langProp,
   anchored,
   topmost,
   drawerLayout,
@@ -98,23 +100,25 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       }));
   });
 
+  const uiLang: AppLang = langProp || appSettings.language || 'en';
+  const availableLangs = getAvailableLanguages(plugins);
   const pluginSettingsTabs: TabDef[] = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
     return plugin.contributes.ui
       .filter((u) => u.slot === 'settings.tabs' && !isExportSettingsWidget(plugin, u))
       .map((u) => ({
         id: `plugin:${plugin.id}:${u.id}` as StudioTabId,
-        label: u.title,
+        label: trWidgetTitle(uiLang, plugin.id, u.id, u.title),
         pluginId: plugin.id,
         widgetId: u.id,
       }));
   });
 
   const coreTabs: TabDef[] = [
-    { id: 'session', label: 'Session & Bridge' },
-    { id: 'plugins', label: 'Plugins' },
-    { id: 'export', label: 'Export' },
-    { id: 'logs', label: 'Logs & Trace' },
+    { id: 'session', label: t(uiLang, 'tabSession') },
+    { id: 'plugins', label: t(uiLang, 'tabPlugins') },
+    { id: 'export', label: t(uiLang, 'tabExport') },
+    { id: 'logs', label: t(uiLang, 'tabLogs') },
   ];
   const allTabs: TabDef[] = [...coreTabs, ...pluginSettingsTabs];
   const hasSession = Boolean(snapshot.symbol);
@@ -466,26 +470,23 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             {/* Language & Optional Dock Controls */}
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3 text-xs">
               {(() => {
-                const lang: AppLang = appSettings.language === 'fa' ? 'fa' : 'en';
+                const lang: AppLang = uiLang;
                 return (
                   <>
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-sm font-semibold text-[var(--cr-ink)]">{t(lang, 'optionalControls')}</h2>
-                      <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
-                        <button
-                          type="button"
-                          onClick={() => void onUpdateSettings?.({ language: 'en' })}
-                          className={`h-7 px-2.5 rounded-md font-medium cursor-pointer ${lang === 'en' ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]' : 'text-[var(--cr-muted)]'}`}
-                        >
-                          English
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onUpdateSettings?.({ language: 'fa' })}
-                          className={`h-7 px-2.5 rounded-md font-medium cursor-pointer ${lang === 'fa' ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]' : 'text-[var(--cr-muted)]'}`}
-                        >
-                          فارسی
-                        </button>
+                      <div className="inline-flex flex-wrap items-center gap-1 bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
+                        {availableLangs.map((opt) => (
+                          <button
+                            key={opt.code}
+                            type="button"
+                            onClick={() => void onUpdateSettings?.({ language: opt.code })}
+                            className={`h-7 px-2.5 rounded-md font-medium cursor-pointer ${lang === opt.code ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]' : 'text-[var(--cr-muted)]'}`}
+                            title={opt.sourcePluginId ? `${opt.name} (${opt.sourcePluginId})` : opt.name}
+                          >
+                            {opt.nativeName}
+                          </button>
+                        ))}
                       </div>
                     </div>
 
@@ -659,6 +660,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           <div role="tabpanel" aria-labelledby="studio-tab-plugins" className="h-full min-h-0">
             <PluginManager
               plugins={plugins}
+              lang={uiLang}
               onRefreshPlugins={onRefreshAll}
               onOpenPluginSettings={(pluginId, widgetId) => {
                 if (exportSettingsTabs.some((t) => t.pluginId === pluginId && t.widgetId === widgetId)) {
@@ -689,6 +691,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   slot="settings.tabs"
                   plugins={plugins}
                   themeVersion={themeVersion}
+                  lang={uiLang}
                   surface="settings"
                   savePluginsCfg={savePluginsCfg}
                   filterWidget={(pid, wid) =>
@@ -703,6 +706,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   slot="export.sections"
                   plugins={plugins}
                   themeVersion={themeVersion}
+                  lang={uiLang}
                   surface="settings"
                   savePluginsCfg={savePluginsCfg}
                   filterWidget={(pid, wid) =>
@@ -784,7 +788,10 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </div>
                 {(activePlugin?.usageGuide || activePlugin?.description) && (
                   <p className="text-[11px] text-[var(--cr-muted)]">
-                    {activePlugin.usageGuide || activePlugin.description}
+                    {activePlugin
+                      ? trPluginMeta(uiLang, activePlugin, 'usageGuide') ||
+                        trPluginMeta(uiLang, activePlugin, 'description')
+                      : ''}
                   </p>
                 )}
               </div>
@@ -793,6 +800,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   slot="settings.tabs"
                   plugins={plugins}
                   themeVersion={themeVersion}
+                  lang={uiLang}
                   surface="settings"
                   savePluginsCfg={savePluginsCfg}
                   filterWidget={(pid, wid) =>

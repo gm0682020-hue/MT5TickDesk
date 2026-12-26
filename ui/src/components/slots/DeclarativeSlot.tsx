@@ -1,14 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import type { DeclarativeNode } from '../../types';
+import { t, trPlugin } from '../../i18n';
 import { ipc } from '../../ipc';
 
 interface DeclarativeInputProps {
+  pluginId: string;
+  lang: string;
   node: Extract<DeclarativeNode, { kind: 'input' }>;
   compact: boolean;
   onInteract: (payload: Record<string, unknown>) => void;
 }
 
-const DeclarativeInput: React.FC<DeclarativeInputProps> = ({ node, compact, onInteract }) => {
+const DeclarativeInput: React.FC<DeclarativeInputProps> = ({
+  pluginId,
+  lang,
+  node,
+  compact,
+  onInteract,
+}) => {
   const [draft, setDraft] = useState(node.value);
 
   useEffect(() => {
@@ -17,11 +26,15 @@ const DeclarativeInput: React.FC<DeclarativeInputProps> = ({ node, compact, onIn
 
   return (
     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cr-ink-secondary)]">
-      {node.label && <span className="font-medium whitespace-nowrap">{node.label}</span>}
+      {node.label && (
+        <span className="font-medium whitespace-nowrap">
+          {trPlugin(lang, pluginId, node.label)}
+        </span>
+      )}
       <input
         type={node.inputType === 'number' ? 'number' : 'text'}
         value={draft}
-        placeholder={node.placeholder}
+        placeholder={node.placeholder ? trPlugin(lang, pluginId, node.placeholder) : undefined}
         onChange={(e) => {
           const val = e.target.value;
           setDraft(val);
@@ -44,6 +57,7 @@ interface DeclarativeSlotProps {
   pluginId: string;
   widgetId: string;
   node: DeclarativeNode;
+  lang?: string;
   compact?: boolean;
 }
 
@@ -51,6 +65,7 @@ export const DeclarativeSlot: React.FC<DeclarativeSlotProps> = ({
   pluginId,
   widgetId,
   node,
+  lang = 'en',
   compact = false,
 }) => {
   const sendInteraction = (payload: Record<string, unknown>) => {
@@ -63,18 +78,27 @@ export const DeclarativeSlot: React.FC<DeclarativeSlotProps> = ({
 
   return (
     <div className="cr-declarative-widget flex items-center gap-1.5 min-w-0">
-      <RenderNode node={node} compact={compact} onInteract={sendInteraction} />
+      <RenderNode
+        pluginId={pluginId}
+        lang={lang}
+        node={node}
+        compact={compact}
+        onInteract={sendInteraction}
+      />
     </div>
   );
 };
 
 interface RenderNodeProps {
+  pluginId: string;
+  lang: string;
   node: DeclarativeNode;
   compact: boolean;
   onInteract: (payload: Record<string, unknown>) => void;
 }
 
-const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) => {
+const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, onInteract }) => {
+  const tr = (s: string | undefined) => trPlugin(lang, pluginId, s);
   switch (node.kind) {
     case 'badge': {
       const toneClass =
@@ -87,10 +111,10 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
               : 'text-[var(--cr-ink-secondary)] bg-[var(--cr-surface-subtle)] border-[var(--cr-border)]';
       return (
         <span
-          title={node.title}
+          title={node.title ? tr(node.title) : undefined}
           className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums whitespace-nowrap ${toneClass}`}
         >
-          {node.text}
+          {tr(node.text)}
         </span>
       );
     }
@@ -98,14 +122,14 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
     case 'text': {
       return (
         <span
-          title={node.title}
+          title={node.title ? tr(node.title) : undefined}
           className={`text-[11px] ${
             compact ? 'whitespace-nowrap' : 'break-words min-w-0 leading-relaxed'
           } ${
             node.muted ? 'text-[var(--cr-muted)]' : 'text-[var(--cr-ink)]'
           } ${node.mono ? 'font-mono tabular-nums' : ''}`}
         >
-          {node.text}
+          {tr(node.text)}
         </span>
       );
     }
@@ -120,7 +144,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
       return (
         <button
           type="button"
-          title={node.title}
+          title={node.title ? tr(node.title) : undefined}
           disabled={node.disabled}
           onClick={() =>
             onInteract({
@@ -133,7 +157,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
             compact ? 'h-7 px-2.5 text-xs' : 'h-8 px-2.5 text-xs'
           } rounded-lg border font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${variantClass}`}
         >
-          {node.label}
+          {tr(node.label)}
         </button>
       );
     }
@@ -167,7 +191,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
                     : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)] border border-transparent'
                 }`}
               >
-                {opt.label}
+                {tr(opt.label)}
               </button>
             );
           })}
@@ -191,19 +215,27 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
             }
             className="h-3.5 w-3.5 rounded border-[var(--cr-border)] accent-[var(--cr-primary)] cursor-pointer"
           />
-          <span>{node.label}</span>
+          <span>{tr(node.label)}</span>
         </label>
       );
     }
 
     case 'input': {
-      return <DeclarativeInput node={node} compact={compact} onInteract={onInteract} />;
+      return (
+        <DeclarativeInput
+          pluginId={pluginId}
+          lang={lang}
+          node={node}
+          compact={compact}
+          onInteract={onInteract}
+        />
+      );
     }
 
     case 'select': {
       return (
         <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cr-ink-secondary)]">
-          {node.label && <span className="font-medium whitespace-nowrap">{node.label}</span>}
+          {node.label && <span className="font-medium whitespace-nowrap">{tr(node.label)}</span>}
           <select
             value={node.value}
             onChange={(e) =>
@@ -220,7 +252,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
           >
             {node.options.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {tr(opt.label)}
               </option>
             ))}
           </select>
@@ -246,16 +278,18 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
                         : 'text-[var(--cr-ink-secondary)] truncate'
                     }
                   >
-                    {cell}
+                    {tr(cell)}
                   </span>
                 ))}
               </div>
               {row.action && (() => {
                 const act = row.action.toLowerCase();
-                const btnLabel =
-                  row.actionLabel ??
-                  (act.includes('remove') || act.includes('delete') ? 'Remove' : 'Open');
-                const isDestructive = btnLabel.toLowerCase() === 'remove' || btnLabel.toLowerCase() === 'delete';
+                const isDestructive = act.includes('remove') || act.includes('delete');
+                const btnLabel = row.actionLabel
+                  ? tr(row.actionLabel)
+                  : isDestructive
+                    ? t(lang, 'remove')
+                    : t(lang, 'open');
                 return (
                   <button
                     type="button"
@@ -292,6 +326,8 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
           {node.children.map((child, idx) => (
             <RenderNode
               key={child.id ?? `${child.kind}-${idx}`}
+              pluginId={pluginId}
+              lang={lang}
               node={child}
               compact={compact}
               onInteract={onInteract}

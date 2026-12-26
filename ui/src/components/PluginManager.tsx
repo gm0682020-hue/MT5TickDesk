@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { trPluginMeta } from '../i18n';
 import { ipc } from '../ipc';
 import {
   HIGH_RISK_PERMISSIONS,
@@ -27,12 +28,14 @@ const coverDataCache = new Map<string, string>();
 
 interface PluginManagerProps {
   plugins: PluginSummaryDto[];
+  lang?: string;
   onRefreshPlugins: () => Promise<void>;
   onOpenPluginSettings?: (pluginId: string, widgetId: string) => void;
 }
 
 export const PluginManager: React.FC<PluginManagerProps> = ({
   plugins,
+  lang = 'en',
   onRefreshPlugins,
   onOpenPluginSettings,
 }) => {
@@ -444,7 +447,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-semibold text-[var(--cr-ink)] truncate">
-                          {plugin.name}
+                          {trPluginMeta(lang, plugin, 'name')}
                         </span>
                         <span className="text-[11px] font-mono text-[var(--cr-muted)] tabular-nums">
                           {plugin.version}
@@ -530,7 +533,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                              {selectedPlugin.name}
+                              {trPluginMeta(lang, selectedPlugin, 'name')}
                             </h2>
                             <span className="text-xs font-mono text-[var(--cr-muted)]">
                               v{selectedPlugin.version}
@@ -548,7 +551,8 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                           </div>
                           {(selectedPlugin.summary || selectedPlugin.description) && (
                             <p className="text-xs text-[var(--cr-muted)] mt-1">
-                              {selectedPlugin.summary || selectedPlugin.description}
+                              {trPluginMeta(lang, selectedPlugin, 'summary') ||
+                                trPluginMeta(lang, selectedPlugin, 'description')}
                             </p>
                           )}
                           {selectedPlugin.usageGuide && (

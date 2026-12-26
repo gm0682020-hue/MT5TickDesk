@@ -135,7 +135,7 @@ export interface AppSettings {
   keepBackups?: number;
   recordFullTrace?: boolean;
   dockStyleId?: string;
-  language?: 'en' | 'fa';
+  language?: string;
   showBarModeToggle?: boolean;
   barStepAtEnd?: boolean;
   dailySavesEnabled?: boolean;
@@ -400,6 +400,30 @@ export interface ManifestUiContribution {
   title: string;
 }
 
+export interface LocaleContribution {
+  code: string;
+  name: string;
+  nativeName: string;
+  dir: 'ltr' | 'rtl';
+  file: string;
+}
+
+export interface PluginLocaleMeta {
+  name?: string;
+  description?: string;
+  summary?: string;
+  usageGuide?: string;
+  widgets?: Record<string, string>;
+  commands?: Record<string, string>;
+}
+
+export interface PluginLocaleBundle {
+  meta?: PluginLocaleMeta;
+  strings?: Record<string, string>;
+  app?: Record<string, string>;
+  plugins?: Record<string, { meta?: PluginLocaleMeta; strings?: Record<string, string> }>;
+}
+
 export interface PluginSummaryDto {
   id: string;
   name: string;
@@ -424,10 +448,12 @@ export interface PluginSummaryDto {
   contributes: {
     commands: ManifestCommand[];
     ui: ManifestUiContribution[];
+    locales?: LocaleContribution[];
     settingsSchema?: Record<string, unknown> | null;
   };
   themeCss: string | null;
   widgets: Record<string, DeclarativeNode>;
+  locales?: Record<string, PluginLocaleBundle>;
 }
 
 export type PluginState =

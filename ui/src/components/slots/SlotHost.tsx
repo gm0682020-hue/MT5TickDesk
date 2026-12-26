@@ -9,6 +9,7 @@ interface SlotHostProps {
   slot: UiSlot;
   plugins: PluginSummaryDto[];
   themeVersion: number;
+  lang?: string;
   compact?: boolean;
   surface?: 'mini' | 'expanded' | 'drawer' | 'settings';
   savePluginsCfg?: SavePluginsConfig | null;
@@ -20,6 +21,7 @@ export const SlotHost: React.FC<SlotHostProps> = ({
   slot,
   plugins,
   themeVersion,
+  lang = 'en',
   compact = false,
   surface,
   savePluginsCfg,
@@ -74,6 +76,8 @@ export const SlotHost: React.FC<SlotHostProps> = ({
                 entry={contribution.entry}
                 title={contribution.title}
                 themeVersion={themeVersion}
+                lang={lang}
+                plugins={plugins}
                 className="min-h-[160px]"
               />
             </PluginErrorBoundary>
@@ -90,6 +94,7 @@ export const SlotHost: React.FC<SlotHostProps> = ({
               pluginId={plugin.id}
               widgetId={contribution.id}
               node={spec}
+              lang={lang}
               compact={compact}
             />
           </PluginErrorBoundary>

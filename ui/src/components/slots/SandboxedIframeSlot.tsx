@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getPluginStrings, resolveLocaleDir } from '../../i18n';
 import { ipc, isTauriRuntime } from '../../ipc';
 import { readCurrentCrThemeVars } from '../../theme';
+import type { PluginSummaryDto } from '../../types';
 
 const STRICT_IFRAME_CSP =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';";
@@ -19,6 +21,8 @@ interface SandboxedIframeSlotProps {
   entry: string;
   title: string;
   themeVersion: number;
+  lang?: string;
+  plugins?: PluginSummaryDto[];
   className?: string;
 }
 
@@ -45,6 +49,8 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
   entry,
   title,
   themeVersion,
+  lang = 'en',
+  plugins,
   className = '',
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -81,7 +87,7 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     return injectCspAndTheme(rawHtml, readCurrentCrThemeVars());
   }, [useCustomScheme, rawHtml]);
 
-  // Push live --cr-* tokens on mount & theme change
+  // Push live --cr-* tokens + active i18n bundle on mount, theme change, or language switch
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -92,7 +98,16 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
       },
       '*'
     );
-  }, [themeVersion, srcDoc]);
+    win.postMessage(
+      {
+        type: 'cr:i18n',
+        lang,
+        dir: resolveLocaleDir(lang, plugins),
+        strings: getPluginStrings(lang, pluginId),
+      },
+      '*'
+    );
+  }, [themeVersion, srcDoc, lang, plugins, pluginId]);
 
   // Forward plugin:iframe_msg -> iframe.contentWindow.postMessage,
   // and request fresh state AFTER listener attaches to avoid mount race!
@@ -180,6 +195,15 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
         const win = iframeRef.current?.contentWindow;
         if (win) {
           win.postMessage({ type: 'cr:theme', tokens: readCurrentCrThemeVars() }, '*');
+          win.postMessage(
+            {
+              type: 'cr:i18n',
+              lang,
+              dir: resolveLocaleDir(lang, plugins),
+              strings: getPluginStrings(lang, pluginId),
+            },
+            '*'
+          );
         }
         void ipc.pluginRpc({
           pluginId,

@@ -1,4 +1,14 @@
-export type AppLang = 'en' | 'fa';
+import type { PluginLocaleMeta, PluginSummaryDto } from './types';
+
+export type AppLang = string;
+
+export interface LanguageOption {
+  code: string;
+  name: string;
+  nativeName: string;
+  dir: 'ltr' | 'rtl';
+  sourcePluginId?: string;
+}
 
 const EN = {
   appName: 'MT5TickDesk',
@@ -58,6 +68,16 @@ const EN = {
   play: 'Play',
   pause: 'Pause',
   close: 'Close',
+  home: 'Home',
+  tabSession: 'Session & Bridge',
+  tabPlugins: 'Plugins',
+  tabExport: 'Export',
+  tabLogs: 'Logs & Trace',
+  managePlugin: 'Manage Plugin',
+  remove: 'Remove',
+  open: 'Open',
+  offline: 'Offline',
+  quickJournal: 'Quick Journal',
 };
 
 const FA: Record<keyof typeof EN, string> = {
@@ -118,15 +138,199 @@ const FA: Record<keyof typeof EN, string> = {
   play: 'پخش',
   pause: 'توقف',
   close: 'بستن',
+  home: 'خانه',
+  tabSession: 'جلسه و اتصال',
+  tabPlugins: 'پلاگین‌ها',
+  tabExport: 'خروجی',
+  tabLogs: 'لاگ و ردیابی',
+  managePlugin: 'مدیریت پلاگین',
+  remove: 'حذف',
+  open: 'باز کردن',
+  offline: 'آفلاین',
+  quickJournal: 'ژورنال سریع',
 };
 
 export type I18nKey = keyof typeof EN;
 
-export function t(lang: AppLang, key: I18nKey): string {
-  return (lang === 'fa' ? FA[key] : EN[key]) ?? EN[key];
+const BUILTIN_LANGS: LanguageOption[] = [
+  { code: 'en', name: 'English', nativeName: 'English', dir: 'ltr' },
+  { code: 'fa', name: 'Persian', nativeName: 'فارسی', dir: 'rtl' },
+];
+
+// Merged dynamic dictionaries supplied by enabled plugins & standalone language packs
+let appDictByLang: Record<string, Record<string, string>> = {};
+let pluginMetaByLang: Record<string, Record<string, PluginLocaleMeta>> = {};
+let pluginStringsByLang: Record<string, Record<string, Record<string, string>>> = {};
+let localeDirs: Record<string, 'ltr' | 'rtl'> = { en: 'ltr', fa: 'rtl' };
+
+function normLang(lang: string | undefined): string {
+  return (lang || 'en').trim().toLowerCase() || 'en';
 }
 
-export function applyDocumentLanguage(lang: AppLang): void {
-  document.documentElement.lang = lang;
-  document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+function mergeMeta(base: PluginLocaleMeta | undefined, over: PluginLocaleMeta): PluginLocaleMeta {
+  return {
+    name: over.name ?? base?.name,
+    description: over.description ?? base?.description,
+    summary: over.summary ?? base?.summary,
+    usageGuide: over.usageGuide ?? base?.usageGuide,
+    widgets: { ...(base?.widgets ?? {}), ...(over.widgets ?? {}) },
+    commands: { ...(base?.commands ?? {}), ...(over.commands ?? {}) },
+  };
+}
+
+export function registerPluginLocales(plugins: PluginSummaryDto[]): void {
+  const nextApp: Record<string, Record<string, string>> = {};
+  const nextMeta: Record<string, Record<string, PluginLocaleMeta>> = {};
+  const nextStrings: Record<string, Record<string, Record<string, string>>> = {};
+  const nextDirs: Record<string, 'ltr' | 'rtl'> = { en: 'ltr', fa: 'rtl' };
+
+  // Pass 1: Language-pack plugins (`contributes.locales`, `bundle.app`, `bundle.plugins`)
+  for (const p of plugins) {
+    if (!p.enabled) continue;
+    for (const loc of p.contributes.locales ?? []) {
+      const code = normLang(loc.code);
+      nextDirs[code] = loc.dir === 'rtl' ? 'rtl' : 'ltr';
+    }
+    for (const [rawCode, bundle] of Object.entries(p.locales ?? {})) {
+      const code = normLang(rawCode);
+      if (bundle.app && typeof bundle.app === 'object') {
+        nextApp[code] = { ...(nextApp[code] ?? {}), ...bundle.app };
+      }
+      if (bundle.plugins && typeof bundle.plugins === 'object') {
+        nextMeta[code] = nextMeta[code] ?? {};
+        nextStrings[code] = nextStrings[code] ?? {};
+        for (const [targetId, entry] of Object.entries(bundle.plugins)) {
+          if (entry.meta) {
+            nextMeta[code][targetId] = mergeMeta(nextMeta[code][targetId], entry.meta);
+          }
+          if (entry.strings) {
+            nextStrings[code][targetId] = {
+              ...(nextStrings[code][targetId] ?? {}),
+              ...entry.strings,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 2: Each plugin's own `locales/<lang>.json` (wins over third-party overrides!)
+  for (const p of plugins) {
+    if (!p.enabled) continue;
+    for (const [rawCode, bundle] of Object.entries(p.locales ?? {})) {
+      const code = normLang(rawCode);
+      if (bundle.meta) {
+        nextMeta[code] = nextMeta[code] ?? {};
+        nextMeta[code][p.id] = mergeMeta(nextMeta[code][p.id], bundle.meta);
+      }
+      if (bundle.strings) {
+        nextStrings[code] = nextStrings[code] ?? {};
+        nextStrings[code][p.id] = {
+          ...(nextStrings[code][p.id] ?? {}),
+          ...bundle.strings,
+        };
+      }
+    }
+  }
+
+  appDictByLang = nextApp;
+  pluginMetaByLang = nextMeta;
+  pluginStringsByLang = nextStrings;
+  localeDirs = nextDirs;
+}
+
+export function getAvailableLanguages(plugins: PluginSummaryDto[]): LanguageOption[] {
+  const map = new Map<string, LanguageOption>();
+  for (const b of BUILTIN_LANGS) map.set(b.code, b);
+  for (const p of plugins) {
+    if (!p.enabled) continue;
+    for (const loc of p.contributes.locales ?? []) {
+      const code = normLang(loc.code);
+      if (!map.has(code)) {
+        map.set(code, {
+          code,
+          name: loc.name,
+          nativeName: loc.nativeName,
+          dir: loc.dir === 'rtl' ? 'rtl' : 'ltr',
+          sourcePluginId: p.id,
+        });
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function resolveLocaleDir(lang: AppLang, plugins?: PluginSummaryDto[]): 'ltr' | 'rtl' {
+  const code = normLang(lang);
+  if (plugins) {
+    for (const p of plugins) {
+      if (!p.enabled) continue;
+      const found = (p.contributes.locales ?? []).find((l) => normLang(l.code) === code);
+      if (found) return found.dir === 'rtl' ? 'rtl' : 'ltr';
+    }
+  }
+  if (localeDirs[code]) return localeDirs[code];
+  const base = code.split('-')[0];
+  return base === 'fa' || base === 'ar' || base === 'he' || base === 'ur' ? 'rtl' : 'ltr';
+}
+
+export function t(lang: AppLang, key: I18nKey): string {
+  const code = normLang(lang);
+  const pack = appDictByLang[code];
+  if (pack && typeof pack[key] === 'string' && pack[key].length > 0) {
+    return pack[key];
+  }
+  if (code === 'fa') return FA[key] ?? EN[key];
+  return EN[key];
+}
+
+export function getPluginStrings(lang: AppLang, pluginId: string): Record<string, string> {
+  const code = normLang(lang);
+  return pluginStringsByLang[code]?.[pluginId] ?? {};
+}
+
+export function trPlugin(lang: AppLang, pluginId: string, text: string | undefined): string {
+  if (!text) return text ?? '';
+  const code = normLang(lang);
+  if (code === 'en' && !pluginStringsByLang['en']?.[pluginId]) return text;
+  const dict = pluginStringsByLang[code]?.[pluginId];
+  if (!dict) return text;
+  if (Object.prototype.hasOwnProperty.call(dict, text)) return dict[text];
+  // Match compact counter labels like "Snap (3)" -> "<Snap> (3)"
+  const countMatch = /^([^(]+?)\s*\((\d+)\)$/.exec(text);
+  if (countMatch) {
+    const stem = countMatch[1].trim();
+    if (Object.prototype.hasOwnProperty.call(dict, stem)) {
+      return `${dict[stem]} (${countMatch[2]})`;
+    }
+  }
+  return text;
+}
+
+export function trPluginMeta(
+  lang: AppLang,
+  plugin: Pick<PluginSummaryDto, 'id' | 'name' | 'description' | 'summary' | 'usageGuide'>,
+  field: 'name' | 'description' | 'summary' | 'usageGuide'
+): string {
+  const code = normLang(lang);
+  const meta = pluginMetaByLang[code]?.[plugin.id];
+  const val = meta?.[field];
+  if (val && val.length > 0) return val;
+  return (plugin[field] ?? '') as string;
+}
+
+export function trWidgetTitle(
+  lang: AppLang,
+  pluginId: string,
+  widgetId: string,
+  fallback: string
+): string {
+  const code = normLang(lang);
+  return pluginMetaByLang[code]?.[pluginId]?.widgets?.[widgetId] || fallback;
+}
+
+export function applyDocumentLanguage(lang: AppLang, dir?: 'ltr' | 'rtl'): void {
+  const code = normLang(lang);
+  document.documentElement.lang = code;
+  document.documentElement.dir = dir ?? resolveLocaleDir(code);
 }

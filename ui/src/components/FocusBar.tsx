@@ -726,8 +726,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
           {(hasBarPluginWidgets || toastText || outboxError || appSettings?.showBarModeToggle || appSettings?.autoPauseEnabled) && (
             <div className="h-9 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-2 overflow-hidden">
               <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
-                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
                 {appSettings?.showBarModeToggle && (
                   <button
                     type="button"
@@ -768,8 +768,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                     {toastText}
                   </button>
                 )}
-                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
-                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
               </div>
             </div>
           )}

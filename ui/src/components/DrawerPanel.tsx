@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, ExternalLink, Rows2, SlidersHorizontal, X } from 'lucide-react';
+import { trWidgetTitle } from '../i18n';
 import type { DrawerLayout, PluginSummaryDto, SavePluginsConfig, StudioTabId } from '../types';
 import { SlotHost } from './slots/SlotHost';
 
 interface DrawerPanelProps {
   plugins: PluginSummaryDto[];
   themeVersion: number;
+  lang?: string;
   layout: DrawerLayout;
   savePluginsCfg?: SavePluginsConfig | null;
   forcedTabKey?: string | null;
@@ -19,6 +21,7 @@ interface DrawerPanelProps {
 export const DrawerPanel: React.FC<DrawerPanelProps> = ({
   plugins,
   themeVersion,
+  lang = 'en',
   layout,
   savePluginsCfg = null,
   forcedTabKey = null,
@@ -36,7 +39,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
         key: `${plugin.id}:${u.id}`,
         pluginId: plugin.id,
         widgetId: u.id,
-        title: u.title,
+        title: trWidgetTitle(lang, plugin.id, u.id, u.title),
       }));
   });
 
@@ -162,6 +165,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
               slot="drawer.tabs"
               plugins={plugins}
               themeVersion={themeVersion}
+              lang={lang}
               surface="drawer"
               savePluginsCfg={savePluginsCfg}
               filterWidget={(pid, wid) => `${pid}:${wid}` === activeTab.key}
@@ -189,6 +193,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
           slot="journal.fields"
           plugins={plugins}
           themeVersion={themeVersion}
+          lang={lang}
           surface="drawer"
           savePluginsCfg={savePluginsCfg}
           className="flex-col items-stretch"
@@ -197,6 +202,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
           slot="journal.actions"
           plugins={plugins}
           themeVersion={themeVersion}
+          lang={lang}
           surface="drawer"
           savePluginsCfg={savePluginsCfg}
           className="flex-wrap"
