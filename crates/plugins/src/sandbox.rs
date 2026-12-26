@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::hooks::{canonical, HookEntry};
 use crate::lifecycle::DisposerAction;
-use crate::manifest::{Permission, PluginManifest};
+use crate::manifest::{InjectSpec, Permission, PluginManifest};
 use crate::{sha256_hex, tz_convert, KernelShared, PluginError};
 
 const MAX_DISPATCH_DEPTH: u32 = 16;
@@ -945,14 +945,36 @@ fn build_ctx_object<'js>(
         })?,
     )?;
 
-    // ctx.inject(serviceName)
+    // ctx.inject(serviceName) — strictly gated to caller's declared `manifest.inject`
+    let caller_id_inject = plugin_id.to_string();
     root.set(
         "inject",
-        Function::new(ctx.clone(), |c: Ctx<'js>, query: String| {
+        Function::new(ctx.clone(), move |c: Ctx<'js>, query: String| {
             clear_last_host_error(&c);
             let shared = upgrade_shared(&c)?;
             let svc_opt = {
                 let inner = shared.inner.lock().unwrap();
+                let req_spec = InjectSpec::parse(&query)
+                    .map_err(|e| set_host_err_and_throw(&c, e))?;
+                let declared = inner
+                    .registry
+                    .manifest(&caller_id_inject)
+                    .is_some_and(|m| {
+                        m.inject.iter().any(|raw| {
+                            InjectSpec::parse(raw)
+                                .map(|s| s.name == req_spec.name)
+                                .unwrap_or(false)
+                        })
+                    });
+                if !declared {
+                    return Err(set_host_err_and_throw(
+                        &c,
+                        PluginError::PermissionDenied {
+                            plugin_id: caller_id_inject.clone(),
+                            permission: format!("undeclared inject '{query}' (add to manifest.inject)"),
+                        },
+                    ));
+                }
                 inner
                     .registry
                     .inject(&query)
@@ -1529,25 +1551,35 @@ fn build_replay_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Ob
                     "opts": opts,
                 });
                 for h in interceptors {
-                    if let Ok(res) = shared.invoke_callback_shared(
-                        &h.plugin_id,
-                        h.callback_ref,
-                        ctx_payload.clone(),
-                    ) {
-                        if res.get("action").and_then(|v| v.as_str()) == Some("cancel") {
-                            let reason = res
-                                .get("reason")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("seek vetoed by plugin");
-                            return Err(Exception::throw_message(&c, reason));
-                        }
+                    let res = shared
+                        .invoke_callback_shared(&h.plugin_id, h.callback_ref, ctx_payload.clone())
+                        .map_err(|e| set_host_err_and_throw(&c, e))?;
+                    if res.get("action").and_then(|v| v.as_str()) == Some("cancel") {
+                        let reason = res
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("seek vetoed by plugin");
+                        return Err(Exception::throw_message(&c, reason));
                     }
                 }
 
                 shared
                     .host
                     .replay_seek_utc(utc_sec, opts)
-                    .map_err(|e| set_host_err_and_throw(&c, e))
+                    .map_err(|e| set_host_err_and_throw(&c, e))?;
+                // Notify post-seek listeners only after seek succeeds
+                let after_actions: Vec<HookEntry> = {
+                    let inner = shared.inner.lock().unwrap();
+                    inner.hooks.actions_for(canonical::AFTER_SEEK)
+                };
+                for h in after_actions {
+                    let _ = shared.invoke_callback_shared(
+                        &h.plugin_id,
+                        h.callback_ref,
+                        ctx_payload.clone(),
+                    );
+                }
+                Ok::<(), rquickjs::Error>(())
             })?,
         )?;
     }
@@ -1649,18 +1681,7 @@ fn build_chart_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Obj
             "setScene",
             Function::new(ctx.clone(), move |c: Ctx<'js>, scene_val: Value<'js>| {
                 clear_last_host_error(&c);
-                let shared = upgrade_shared(&c)?;
-                let has_scene = shared.check_permission(&pid, Permission::SceneRender).is_ok()
-                    || shared.check_permission(&pid, Permission::ChartDraw).is_ok();
-                if !has_scene {
-                    return Err(set_host_err_and_throw(
-                        &c,
-                        PluginError::PermissionDenied {
-                            plugin_id: pid.clone(),
-                            permission: "scene:render or chart:draw".into(),
-                        },
-                    ));
-                }
+                let shared = check_perm(&c, &pid, Permission::SceneRender)?;
                 let scene_json = js_to_json(&c, scene_val)?;
                 shared
                     .host

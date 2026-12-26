@@ -835,6 +835,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                         .then(() => {
                           setDeleteMsg(lang === 'fa' ? `سشن و عکس‌های ${target.name} حذف شدند.` : `Deleted '${target.name}' and its screenshots.`);
                           return loadSaves();
+                        })
+                        .catch((err) => {
+                          setDeleteMsg(err instanceof Error ? err.message : String(err));
                         });
                     }}
                     className="h-8 px-3 rounded-lg bg-[var(--cr-sl)] text-white font-medium cursor-pointer"
@@ -855,6 +858,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                               : (lang === 'fa' ? `سشن ${target.name} حذف شد.` : `Session '${target.name}' deleted.`)
                           );
                           return loadSaves();
+                        })
+                        .catch((err) => {
+                          setDeleteMsg(err instanceof Error ? err.message : String(err));
                         });
                     }}
                     className="h-8 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] font-medium cursor-pointer"

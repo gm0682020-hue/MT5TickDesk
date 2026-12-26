@@ -6,10 +6,8 @@
 //!   `symbol`, `payload_redacted`, `error`).
 //! - Non-blocking in-memory ring buffer (`6,000` spans) + dedicated background JSONL writer
 //!   (`try_send` so the tick replay pump never blocks on disk I/O).
-//! - Rotating JSONL (`5 MiB x 5` files) under `<AppData>/traces/`.
-//! - Normal mode persists `INFO/WARN/ERROR` to disk while holding `TRACE/DEBUG` in RAM;
-//!   automatically flushes the full correlated `trace_id` tree on any `WARN`/`ERROR`,
-//!   plus a toggleable `Record Full Trace` switch.
+//! - Rotating gzipped JSONL (`8 MiB` rotation, 30-day retention, `250 MiB` safety cap) under `<AppData>/traces/`.
+//! - Full trace recording enabled by default with panic crash-report hook and secret redaction.
 //! - Redacts tokens/PATs and user home paths; exports clean diagnostic `.zip` archives
 //!   with trade history strictly opt-in.
 
@@ -245,13 +243,23 @@ fn rotate_if_needed(dir: &Path, path: &Path) {
     if meta.len() < MAX_TRACE_FILE_BYTES {
         return;
     }
-    let stamp = Utc::now().format("%H%M%S").to_string();
-    let rotated = path.with_file_name(format!(
+    let stamp = Utc::now().format("%H%M%S_%3f").to_string();
+    let mut rotated = path.with_file_name(format!(
         "{}-{stamp}.jsonl",
         path.file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("trace")
     ));
+    let mut bump = 2u32;
+    while rotated.exists() || PathBuf::from(format!("{}.gz", rotated.display())).exists() {
+        rotated = path.with_file_name(format!(
+            "{}-{stamp}-{bump}.jsonl",
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("trace")
+        ));
+        bump += 1;
+    }
     if fs::rename(path, &rotated).is_ok() {
         let _ = compress_to_gz(&rotated);
     }
@@ -283,6 +291,7 @@ fn is_trace_file(p: &Path) -> bool {
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name.ends_with(".jsonl")
         || name.ends_with(".jsonl.gz")
+        || name.ends_with(".gz.tmp")
         || name.ends_with(".log")
         || name.starts_with("crash-")
 }
@@ -688,43 +697,48 @@ impl EventTracer {
             zip.write_all(&tb).map_err(|e| e.to_string())?;
         }
 
-        // Attach recent crash reports and compressed 30-day archive files (bounded to latest 10 archives)
+        // Attach recent crash reports (up to 10) and compressed archives (up to 10, capped at 16 MiB each)
         if let Ok(rd) = fs::read_dir(&self.traces_dir) {
-            let mut extras: Vec<(SystemTime, PathBuf)> = rd
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if !p.is_file() {
-                        return None;
-                    }
-                    let name = p.file_name().and_then(|n| n.to_str())?;
-                    if !(name.starts_with("crash-") || name.ends_with(".jsonl.gz")) {
-                        return None;
-                    }
-                    Some((e.metadata().ok()?.modified().ok()?, p))
-                })
-                .collect();
-            extras.sort_by(|a, b| b.0.cmp(&a.0));
-            for (_, p) in extras.into_iter().take(10) {
+            let mut crashes: Vec<(SystemTime, PathBuf)> = Vec::new();
+            let mut gz_archives: Vec<(SystemTime, PathBuf)> = Vec::new();
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.is_file() {
+                    continue;
+                }
                 let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if name.ends_with(".gz") {
-                    if let Ok(f) = fs::File::open(&p) {
-                        let mut dec = GzDecoder::new(f);
-                        let mut text = String::new();
-                        if dec.read_to_string(&mut text).is_ok() {
-                            let clean = redact_string(&text);
-                            let entry = format!("archive/{}", name.trim_end_matches(".gz"));
-                            if zip.start_file(entry, opts).is_ok() {
-                                let _ = zip.write_all(clean.as_bytes());
-                            }
-                        }
-                    }
-                } else if let Ok(text) = fs::read_to_string(&p) {
+                let Ok(mt) = e.metadata().and_then(|m| m.modified()) else {
+                    continue;
+                };
+                if name.starts_with("crash-") {
+                    crashes.push((mt, p));
+                } else if name.ends_with(".jsonl.gz") {
+                    gz_archives.push((mt, p));
+                }
+            }
+            crashes.sort_by(|a, b| b.0.cmp(&a.0));
+            gz_archives.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, p) in crashes.into_iter().take(10) {
+                if let (Some(name), Ok(text)) = (p.file_name().and_then(|n| n.to_str()), fs::read_to_string(&p)) {
                     let clean = redact_string(&text);
                     if zip.start_file(format!("crash/{name}"), opts).is_ok() {
                         let _ = zip.write_all(clean.as_bytes());
+                    }
+                }
+            }
+            for (_, p) in gz_archives.into_iter().take(10) {
+                if let (Some(name), Ok(f)) = (p.file_name().and_then(|n| n.to_str()), fs::File::open(&p)) {
+                    let dec = GzDecoder::new(f);
+                    let mut limited = dec.take(16 * 1024 * 1024);
+                    let mut text = String::new();
+                    if limited.read_to_string(&mut text).is_ok() {
+                        let clean = redact_string(&text);
+                        let entry = format!("archive/{}", name.trim_end_matches(".gz"));
+                        if zip.start_file(entry, opts).is_ok() {
+                            let _ = zip.write_all(clean.as_bytes());
+                        }
                     }
                 }
             }
@@ -734,10 +748,14 @@ impl EventTracer {
         Ok(out_path.to_path_buf())
     }
 
-    /// Writes a panic/crash report safely without allocating through poisoned mutexes.
+    /// Writes a panic/crash report safely: writes minimal crash header BEFORE capturing backtrace.
     pub fn write_crash_report(&self, info: &std::panic::PanicHookInfo<'_>) {
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-        let path = self.traces_dir.join(format!("crash-{stamp}.log"));
+        let _ = fs::create_dir_all(&self.traces_dir);
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S_%3f").to_string();
+        let path = self
+            .traces_dir
+            .join(format!("crash-{stamp}-{}-{seq}.log", std::process::id()));
         let loc = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -749,13 +767,16 @@ impl EventTracer {
         } else {
             "non-string panic payload".to_string()
         };
-        let bt = std::backtrace::Backtrace::force_capture();
-        let body = redact_string(&format!(
-            "MT5TickDesk Panic Report\nts_utc: {}\nthread: {}\nlocation: {loc}\nmessage: {msg}\nbacktrace:\n{bt}\n",
+        let header = redact_string(&format!(
+            "MT5TickDesk Panic Report\nts_utc: {}\nthread: {}\nlocation: {loc}\nmessage: {msg}\n",
             Utc::now().to_rfc3339(),
             std::thread::current().name().unwrap_or("unnamed"),
         ));
-        let _ = fs::write(&path, body.as_bytes());
+        let _ = fs::write(&path, header.as_bytes());
+        let bt = std::backtrace::Backtrace::force_capture();
+        if let Ok(mut f) = OpenOptions::new().append(true).open(&path) {
+            let _ = f.write_all(redact_string(&format!("backtrace:\n{bt}\n")).as_bytes());
+        }
     }
 
     pub fn clear(&self, mt5_bridge_log: Option<&Path>) {

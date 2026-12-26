@@ -453,8 +453,9 @@ impl Mailbox {
 
         let mut events = Vec::new();
         for (seq, path) in numbered {
-            let Some(bytes) = read_bytes_if_present_with_retry(&path)? else {
-                continue;
+            let bytes = match read_bytes_if_present_with_retry(&path) {
+                Ok(Some(b)) => b,
+                Ok(None) | Err(_) => continue, // Don't drop already-ingested events on a transient AV lock
             };
             let event: IpcEvent = match serde_json::from_slice(&bytes) {
                 Ok(ev) => ev,
@@ -492,7 +493,8 @@ impl Mailbox {
 
             self.last_evt_seq = seq;
             events.push(event);
-            remove_file_with_retry(&path)?;
+            // Best-effort cleanup: if Windows AV temporarily locks the file, next poll deduplicates via seq <= last_evt_seq
+            let _ = remove_file_with_retry(&path);
         }
 
         Ok(events)
@@ -517,6 +519,12 @@ impl Mailbox {
             return Ok(None);
         };
         let hb: BridgeHeartbeat = serde_json::from_slice(&bytes)?;
+        if hb.protocol != crate::IPC_PROTOCOL_VERSION {
+            return Err(BridgeError::InvalidProtocolVersion {
+                expected: crate::IPC_PROTOCOL_VERSION,
+                actual: hb.protocol,
+            });
+        }
         if let Some(inst) = hb.ea_instance_id {
             // Only lower last_evt_seq on heartbeat when the new EA explicitly reports a smaller counter.
             let next_evt_floor = hb

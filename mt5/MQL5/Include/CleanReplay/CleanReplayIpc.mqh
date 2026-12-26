@@ -96,13 +96,13 @@ long CrNowUtcMs()
 
 bool CrFileMoveCommonRetry(const string src, const string dst)
 {
-   for(int attempt = 0; attempt < 4; attempt++)
+   for(int attempt = 0; attempt < 5; attempt++)
    {
       ResetLastError();
       if(FileMove(src, FILE_COMMON, dst, FILE_COMMON | FILE_REWRITE))
          return true;
 #ifdef CR_IS_EXPERT
-      Sleep(2);
+      Sleep((uint)((attempt + 1) * 2)); // 2, 4, 6, 8, 10 ms matching Rust mailbox
 #endif
    }
    return false;
@@ -444,14 +444,20 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
       outCount = 0;
       return true;
    }
+   if(count > 1000000)
+   {
+      FileClose(h);
+      outErr = StringFormat("batch count %u exceeds 1,000,000 cap", count);
+      return false;
+   }
 
    int payloadBytes = (int)(count * CR_MQLTICK_WIRE_SIZE);
    uchar raw[];
    ArrayResize(raw, payloadBytes);
    uint gotRaw = FileReadArray(h, raw, 0, payloadBytes);
+   FileClose(h);
    if((int)gotRaw != payloadBytes)
    {
-      FileClose(h);
       outErr = "short read on batch payload";
       return false;
    }
@@ -459,24 +465,68 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
    uint crcGot = CrCrc32(raw, 0, payloadBytes);
    if(crcGot != crcExp)
    {
-      FileClose(h);
       outErr = StringFormat("CRC32 mismatch got=0x%08X exp=0x%08X", crcGot, crcExp);
       return false;
    }
 
-   FileSeek(h, 16, SEEK_SET);
+   // Single-read decode directly from verified raw[] buffer (zero TOCTOU double-read)
    ArrayResize(outTicks, (int)count);
-   uint gotTicks = FileReadArray(h, outTicks, 0, (int)count);
-   FileClose(h);
-
-   if(gotTicks != count)
+   for(uint ti = 0; ti < count; ti++)
    {
-      outErr = StringFormat("FileReadArray MqlTick count mismatch got=%u exp=%u", gotTicks, count);
-      return false;
+      int off = (int)(ti * CR_MQLTICK_WIRE_SIZE);
+      long tSec = 0, tMsc = 0;
+      ulong vol = 0;
+      double bid = 0.0, ask = 0.0, last = 0.0, volReal = 0.0;
+      uint fl = 0;
+      struct _B8 { uchar b[8]; } b8;
+      struct _B4 { uchar b[4]; } b4;
+      ZeroMemory(b8);
+      ZeroMemory(b4);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + k];
+      tSec = (long)CrReadU64LE(b8.b, 0);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 8 + k];
+      bid = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 16 + k];
+      ask = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 24 + k];
+      last = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 32 + k];
+      vol = CrReadU64LE(b8.b, 0);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 40 + k];
+      tMsc = (long)CrReadU64LE(b8.b, 0);
+      for(int k = 0; k < 4; k++) b4.b[k] = raw[off + 48 + k];
+      fl = CrReadU32LE(b4.b, 0);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 52 + k];
+      volReal = CrBytesToDoubleLE(b8.b);
+
+      outTicks[(int)ti].time        = (datetime)tSec;
+      outTicks[(int)ti].bid         = bid;
+      outTicks[(int)ti].ask         = ask;
+      outTicks[(int)ti].last        = last;
+      outTicks[(int)ti].volume      = vol;
+      outTicks[(int)ti].time_msc    = tMsc;
+      outTicks[(int)ti].flags       = fl;
+      outTicks[(int)ti].volume_real = volReal;
    }
 
    outCount = count;
    return true;
+}
+
+ulong CrReadU64LE(const uchar &b[], const int offset)
+{
+   ulong v = 0;
+   for(int i = 7; i >= 0; i--)
+      v = (v << 8) | (ulong)b[offset + i];
+   return v;
+}
+
+double CrBytesToDoubleLE(const uchar &b[])
+{
+   union _D { uchar raw[8]; double val; } u;
+   ZeroMemory(u);
+   for(int i = 0; i < 8; i++) u.raw[i] = b[i];
+   return u.val;
 }
 
 //+------------------------------------------------------------------+

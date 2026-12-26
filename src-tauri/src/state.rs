@@ -475,6 +475,7 @@ pub struct OutboxEntry {
     pub symbol: String,
     pub sent_at_ms: u64,
     pub attempts: u32,
+    pub halted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -678,43 +679,57 @@ impl AppShared {
         };
         let clamped_off = custom_offset_minutes.clamp(-720, 840);
         let proj = build_time_projector(&clean_mode, clamped_off)?;
+        let old_proj = {
+            let s = self.settings.lock().unwrap();
+            build_time_projector(&s.tz_mode, s.custom_tz_offset_minutes).ok()
+        };
         let warmup_days = self.settings.lock().unwrap().last_warmup_days.min(60);
         {
             let _io_guard = self.replay_io_lock.lock().unwrap();
-            let (has_history, target_utc, sym) = {
+            let (cur_opt, sym, was_playing) = {
                 let r = self.replay.lock().unwrap();
                 let snap = r.snapshot();
-                (snap.total_ticks_emitted > 0 && snap.utc_sec > 0, i64::from(snap.utc_sec), snap.symbol)
+                (r.get_cursor(), snap.symbol, r.state() == ReplayState::Playing)
             };
+            let has_history = cur_opt
+                .as_ref()
+                .is_some_and(|c| c.tick_in_day > 0 || c.unix_sec > 0);
             if has_history {
+                let cur = cur_opt.unwrap();
                 let reseed_batches = {
                     let mut r = self.replay.lock().unwrap();
-                    let was_playing = r.state() == ReplayState::Playing;
+                    if r.state() == ReplayState::Disconnected {
+                        return Err("cannot re-project timezone while MT5 bridge is disconnected".to_string());
+                    }
                     r.set_time_projector(proj);
-                    let res = r
-                        .seek_utc_with_warmup(
-                            target_utc.saturating_add(1),
-                            warmup_days,
-                            cleanreplay_core::SeekOpts {
-                                pause_after: !was_playing,
-                                bulk: true,
-                            },
-                        )
-                        .map_err(|e| e.to_string())?;
-                    res.batches
+                    match r.rehydrate_to_cursor(&cur, warmup_days) {
+                        Ok(bs) => {
+                            if was_playing {
+                                let _ = r.play();
+                            }
+                            bs
+                        }
+                        Err(e) => {
+                            if let Some(op) = old_proj {
+                                r.set_time_projector(op);
+                            }
+                            return Err(e.to_string());
+                        }
+                    }
                 };
                 self.outbox.lock().unwrap().clear();
                 *self.last_outbox_error.lock().unwrap() = None;
+                *self.last_auto_pause_bid.lock().unwrap() = None;
                 self.last_dispatched_ms.store(0, Ordering::SeqCst);
                 if let Some(s) = sym {
-                    let _ = self.send_ipc_command(
+                    self.send_ipc_command(
                         IpcAction::ResetSymbol,
                         &ResetSymbolPayload {
                             symbol: mt5_symbol_name(&s),
                         },
-                    );
+                    )?;
                 }
-                let _ = self.dispatch_batches(&reseed_batches);
+                self.dispatch_batches(&reseed_batches)?;
             } else {
                 let mut r = self.replay.lock().unwrap();
                 r.set_time_projector(proj);
@@ -727,6 +742,7 @@ impl AppShared {
             s.clone()
         };
         self.save_app_settings();
+        self.plugin_sync_dirty.store(true, Ordering::Release);
         self.logger.log(
             "INFO",
             "tz",
@@ -932,20 +948,20 @@ impl AppShared {
                     )
                     .map_err(|e| e.to_string())?;
                     mb.write_command(cmd).map_err(|e| e.to_string())?;
-                }
-                drop(mb_guard);
-                let now_ms = self.elapsed_ms();
-                let mut ob = self.outbox.lock().unwrap();
-                for batch in batches {
+                    // Push into outbox immediately after each write so partial dispatch failures never leak in_flight
+                    let now_ms = self.elapsed_ms();
+                    let mut ob = self.outbox.lock().unwrap();
                     if !ob.iter().any(|e| e.batch.batch_seq == batch.batch_seq) {
                         ob.push_back(OutboxEntry {
                             batch: batch.clone(),
                             symbol: mt5_sym.clone(),
                             sent_at_ms: now_ms,
                             attempts: 1,
+                            halted: false,
                         });
                     }
                 }
+                drop(mb_guard);
             }
             None => {
                 // Headless / no MT5 mailbox attached: ack immediately so backpressure never stalls
@@ -1001,6 +1017,7 @@ impl AppShared {
     }
 
     pub fn retry_failed_outbox(&self) -> Result<usize, String> {
+        let _io_guard = self.replay_io_lock.lock().unwrap();
         let pending: Vec<OutboxEntry> = {
             let ob = self.outbox.lock().unwrap();
             ob.iter().cloned().collect()
@@ -1020,6 +1037,7 @@ impl AppShared {
             for e in ob.iter_mut() {
                 e.attempts = 1;
                 e.sent_at_ms = now_ms;
+                e.halted = false;
             }
         }
         *self.last_outbox_error.lock().unwrap() = None;
@@ -1028,6 +1046,15 @@ impl AppShared {
     }
 
     pub fn record_outbox_failure_and_pause(&self, batch_seq: u64, count: usize, attempts: u32, reason: String) {
+        {
+            let mut ob = self.outbox.lock().unwrap();
+            if let Some(entry) = ob.iter_mut().find(|e| e.batch.batch_seq == batch_seq) {
+                if entry.halted {
+                    return; // Already reported & paused; do not spam at 50 Hz
+                }
+                entry.halted = true;
+            }
+        }
         {
             let mut r = self.replay.lock().unwrap();
             r.pause();
@@ -1921,6 +1948,9 @@ impl AppState {
             let head_is_bulk = ob.front().is_some_and(|e| e.batch.bulk);
             let check_limit = if head_is_bulk { 1 } else { ob.len() };
             for entry in ob.iter_mut().take(check_limit) {
+                if entry.halted {
+                    continue;
+                }
                 if now_ms.saturating_sub(entry.sent_at_ms) >= OUTBOX_ACK_TIMEOUT_MS {
                     if entry.attempts < OUTBOX_MAX_RETRIES {
                         entry.attempts += 1;
@@ -1938,9 +1968,23 @@ impl AppState {
             }
         }
 
-        for entry in to_retry {
-            if let Err(e) = self.shared.resend_outbox_entry(&entry) {
-                failed_pause = Some((entry.batch.batch_seq, entry.batch.ticks.len(), entry.attempts, e));
+        if !to_retry.is_empty() {
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            for entry in to_retry {
+                // Verify entry was not cleared by a concurrent seek/reset/open before re-sending
+                let still_pending = self
+                    .shared
+                    .outbox
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.batch.batch_seq == entry.batch.batch_seq && !e.halted);
+                if !still_pending {
+                    continue;
+                }
+                if let Err(e) = self.shared.resend_outbox_entry(&entry) {
+                    failed_pause = Some((entry.batch.batch_seq, entry.batch.ticks.len(), entry.attempts, e));
+                }
             }
         }
         if let Some((seq, count, attempts, reason)) = failed_pause {
@@ -1979,6 +2023,7 @@ impl AppState {
                                     symbol: sym.clone(),
                                     sent_at_ms: self.shared.elapsed_ms(),
                                     attempts: OUTBOX_MAX_RETRIES,
+                                    halted: false,
                                 });
                             }
                         }

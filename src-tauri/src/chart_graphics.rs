@@ -55,7 +55,7 @@ pub fn rasterize_rounded_pill_crsp(
             let px = (x as f32 + 0.5 - hw).abs();
             let dx = (px - bx).max(0.0);
             let dy = (py - by).max(0.0);
-            let dist = (dx * dx + dy * dy).sqrt() + px.min(bx).max(py.min(by)).min(0.0) - r;
+            let dist = (dx * dx + dy * dy).sqrt() + (px - bx).max(py - by).min(0.0) - r;
 
             // Smooth 1px anti-aliased edge
             let outer_cov = (0.5 - dist).clamp(0.0, 1.0);
@@ -102,7 +102,15 @@ pub fn decode_png_rgba(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> 
     let mut reader = decoder
         .read_info()
         .map_err(|e| format!("PNG decode header failed: {e}"))?;
-    let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
+    let hdr = reader.info();
+    if hdr.width == 0 || hdr.height == 0 || hdr.width > 8192 || hdr.height > 8192 {
+        return Err(format!("PNG dimensions out of safe bounds: {}x{}", hdr.width, hdr.height));
+    }
+    let out_sz = reader.output_buffer_size().unwrap_or(0);
+    if out_sz == 0 || out_sz > 64 * 1024 * 1024 {
+        return Err("PNG decoded buffer exceeds 64 MiB safety limit".into());
+    }
+    let mut buf = vec![0u8; out_sz];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|e| format!("PNG decode frame failed: {e}"))?;
@@ -192,16 +200,25 @@ pub fn compile_matrix_png(
         .map(|b| decode_png_rgba(b))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let gap = gap.min(128);
     let cols = cols.max(1).min(decoded.len());
     let rows = (decoded.len() + cols - 1) / cols;
     let cell_w = decoded.iter().map(|(w, _, _)| *w).max().unwrap_or(1).min(2048);
     let cell_h = decoded.iter().map(|(_, h, _)| *h).max().unwrap_or(1).min(1536);
 
-    let out_w = (cols as u32) * cell_w + ((cols as u32) + 1) * gap;
-    let out_h = (rows as u32) * cell_h + ((rows as u32) + 1) * gap;
-    if (out_w as u64) * (out_h as u64) > 32_000_000 {
+    let out_w_u64 = (cols as u64)
+        .checked_mul(cell_w as u64)
+        .and_then(|v| v.checked_add(((cols as u64) + 1).saturating_mul(gap as u64)))
+        .ok_or_else(|| "matrix width overflow".to_string())?;
+    let out_h_u64 = (rows as u64)
+        .checked_mul(cell_h as u64)
+        .and_then(|v| v.checked_add(((rows as u64) + 1).saturating_mul(gap as u64)))
+        .ok_or_else(|| "matrix height overflow".to_string())?;
+    if out_w_u64.checked_mul(out_h_u64).map_or(true, |px| px > 32_000_000) {
         return Err("matrix canvas exceeds 32M pixel safety limit".into());
     }
+    let out_w = out_w_u64 as u32;
+    let out_h = out_h_u64 as u32;
 
     let mut canvas = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
     for p in canvas.chunks_exact_mut(4) {

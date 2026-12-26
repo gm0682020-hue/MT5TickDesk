@@ -65,11 +65,20 @@ string CrNormalizeKeyName(const string k)
    if(low == "arrowup" || low == "up") return "ArrowUp";
    if(low == "arrowright" || low == "right") return "ArrowRight";
    if(low == "arrowdown" || low == "down") return "ArrowDown";
-   if(StringFind(low, "f") == 0 && StringLen(low) <= 3)
+   if(StringFind(low, "f") == 0 && StringLen(low) >= 2 && StringLen(low) <= 3)
    {
-      string up = trimmed;
-      StringToUpper(up);
-      return up;
+      bool allDigits = true;
+      for(int j = 1; j < StringLen(low); j++)
+      {
+         ushort ch = StringGetCharacter(low, j);
+         if(ch < '0' || ch > '9') { allDigits = false; break; }
+      }
+      if(allDigits)
+      {
+         string up = trimmed;
+         StringToUpper(up);
+         return up;
+      }
    }
    return trimmed;
 }
@@ -128,7 +137,8 @@ void OnChartEvent(const int id,
          int sub = 0;
          datetime dt = 0;
          double pr = 0.0;
-         ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr);
+         if(!ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr))
+            return;
          string meta = StringFormat("%I64d|click|%d|%d|%I64d", ChartID(), cx, cy, (long)dt);
          EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, pr, meta);
          return;
@@ -136,7 +146,10 @@ void OnChartEvent(const int id,
       if(id == CHARTEVENT_MOUSE_MOVE)
       {
          ulong nowMs = GetTickCount64();
-         if(nowMs - g_last_hover_ms >= 80)
+         // Only emit throttled hover/move when left mouse button is held or every 250ms to prevent NTFS mailbox flood
+         bool dragging = ((StringToInteger(sparam) & 1) != 0);
+         ulong minGap = dragging ? 100 : 250;
+         if(nowMs - g_last_hover_ms >= minGap)
          {
             g_last_hover_ms = nowMs;
             int cx = (int)lparam;
@@ -144,7 +157,8 @@ void OnChartEvent(const int id,
             int sub = 0;
             datetime dt = 0;
             double pr = 0.0;
-            ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr);
+            if(!ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr))
+               return;
             string meta = StringFormat("%I64d|hover|%d|%d|%I64d", ChartID(), cx, cy, (long)dt);
             EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, pr, meta);
          }
@@ -153,12 +167,14 @@ void OnChartEvent(const int id,
       if((id == CHARTEVENT_OBJECT_DRAG || id == CHARTEVENT_OBJECT_ENDEDIT || id == CHARTEVENT_OBJECT_DELETE) &&
          StringFind(sparam, CR_PLG_PREFIX) == 0)
       {
-         string kind = (id == CHARTEVENT_OBJECT_DELETE) ? "deleted"
-                     : (id == CHARTEVENT_OBJECT_ENDEDIT) ? "edited" : "drag_end";
+         // Compact payload strictly <= 63 chars for MQL5 EventChartCustom sparam cap:
+         // lparam = t1 (epoch sec), dparam = price, sparam = "<D|E|X>|<name without CR_PLG_>"
+         string kindCh = (id == CHARTEVENT_OBJECT_DELETE) ? "X"
+                       : (id == CHARTEVENT_OBJECT_ENDEDIT) ? "E" : "D";
          long t1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0 : (long)ObjectGetInteger(ChartID(), sparam, OBJPROP_TIME, 0);
          double p1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0.0 : ObjectGetDouble(ChartID(), sparam, OBJPROP_PRICE, 0);
-         string meta = StringFormat("%I64d|%s|%s|%I64d", ChartID(), kind, sparam, t1);
-         EventChartCustom(InpBridgeChartId, CR_EVT_OBJECT_CHANGED, 0, p1, meta);
+         string tail = StringSubstr(sparam, StringLen(CR_PLG_PREFIX)); // <= 56 chars
+         EventChartCustom(InpBridgeChartId, CR_EVT_OBJECT_CHANGED, t1, p1, kindCh + "|" + tail);
          return;
       }
    }

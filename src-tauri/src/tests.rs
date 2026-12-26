@@ -205,6 +205,8 @@ fn test_host_api_stitch_plan_5310_guard_and_60b_mailbox_batch() {
         .shared
         .set_common_path(&common_files)
         .expect("open temp mailbox");
+    // Simulate a live MT5 bridge heartbeat so strict Disconnected guard allows stepping
+    *state.shared.last_bridge_status.lock().unwrap() = cleanreplay_bridge::BridgeStatus::Connected;
 
     // 2024-11-03 DST fall-back in America/New_York (+7h = NY_CLOSE_EET):
     // 05:59:59 UTC -> 01:59:59 EDT (+3h EET) -> 08:59:59 chart

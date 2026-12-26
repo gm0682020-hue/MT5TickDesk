@@ -10,6 +10,8 @@ pub mod canonical {
     pub const SESSION_COLLECT: &str = "session.collect";
     pub const EXPORT_COLLECT: &str = "export.collect";
     pub const BEFORE_SEEK: &str = "beforeSeek";
+    pub const AFTER_SEEK: &str = "after.seek";
+    pub const TIMEZONE_CHANGED: &str = "timezone.changed";
     pub const BEFORE_JUMP: &str = "before.jump";
     pub const AFTER_JUMP: &str = "after.jump";
     pub const HOTKEYS_CHANGED: &str = "hotkeys.changed";

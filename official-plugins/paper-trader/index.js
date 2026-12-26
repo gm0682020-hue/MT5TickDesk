@@ -33,9 +33,10 @@ export default function apply(ctx) {
   const isRealAccountLocked = () => {
     try {
       const acc = ctx.chart.accountInfo ? ctx.chart.accountInfo() : null;
-      return Boolean(acc && acc.trade_mode === "real");
+      // Fail-closed: require explicit MetaQuotes Demo (or Contest) confirmation before allowing order placement
+      return !acc || acc.trade_mode !== "demo";
     } catch (_) {
-      return false;
+      return true;
     }
   };
 
@@ -68,7 +69,8 @@ export default function apply(ctx) {
         w: 68,
         h: 28,
         color: "#16A34A",
-        action_id: "trader.buy"
+        text: "BUY",
+        action_id: "paper-trader.buy"
       });
       primitives.push({
         type: "pill",
@@ -78,7 +80,8 @@ export default function apply(ctx) {
         w: 68,
         h: 28,
         color: "#DC2626",
-        action_id: "trader.sell"
+        text: "SELL",
+        action_id: "paper-trader.sell"
       });
       primitives.push({
         type: "pill",
@@ -88,7 +91,8 @@ export default function apply(ctx) {
         w: 76,
         h: 28,
         color: "#18181B",
-        action_id: "trader.close_all"
+        text: `CLOSE (${openPositions.length})`,
+        action_id: "paper-trader.close_all"
       });
     }
 
@@ -153,6 +157,14 @@ export default function apply(ctx) {
     const lots = Math.max(0.01, Number((opts && opts.lots) || defaultLots) || 1.0);
     const q = resolveFillQuote(side, st.bid, st.ask, st.digits);
     const ticket = nextTicket++;
+    const chartSec =
+      st.chart_ms && st.chart_ms > 0
+        ? Math.floor(st.chart_ms / 1000)
+        : st.utc_sec || 0;
+    if (chartSec <= 0) {
+      ctx.notice("Replay chart time not initialized yet.");
+      return null;
+    }
     const pos = {
       ticket,
       symbol: st.symbol || "SYMBOL",
@@ -160,11 +172,12 @@ export default function apply(ctx) {
       side,
       lots,
       openPrice: q.fill,
-      openTimeSec: st.utc_sec || Math.floor(Date.now() / 1000),
+      openTimeSec: chartSec,
+      openUtcSec: st.utc_sec || chartSec,
       sl: opts && opts.sl ? Number(opts.sl) : null,
       tp: opts && opts.tp ? Number(opts.tp) : null,
       commission: Math.round(commissionPerLot * lots * 100) / 100,
-      setupId: opts && opts.setupId ? String(opts.setupId) : null,
+      setupId: showSetupOnChart && opts && opts.setupId ? String(opts.setupId) : null,
       origin: "simulated"
     };
     openPositions.push(pos);
@@ -192,8 +205,10 @@ export default function apply(ctx) {
     const closed = {
       ...pos,
       closePrice: q.closePx,
-      closeTimeSec: st.utc_sec || Math.floor(Date.now() / 1000),
+      closeTimeSec: st.chart_ms && st.chart_ms > 0 ? Math.floor(st.chart_ms / 1000) : st.utc_sec || pos.openTimeSec,
+      closeUtcSec: st.utc_sec || pos.openUtcSec || pos.openTimeSec,
       priceDiff,
+      netDiff: priceDiff - (pos.commission || 0),
       reason: reason || "manual"
     };
     openPositions.splice(idx, 1);
@@ -225,7 +240,7 @@ export default function apply(ctx) {
         gap: 4,
         children: [
           { kind: "button", id: "pt-buy", label: "Buy", variant: "primary", action: "buy" },
-          { kind: "button", id: "pt-sell", label: "Sell", variant: "danger", action: "sell" },
+          { kind: "button", id: "pt-sell", label: "Sell", variant: "secondary", action: "sell" },
           { kind: "button", id: "pt-close", label: `Close (${openPositions.length})`, variant: "secondary", action: "close_all" }
         ]
       });
@@ -324,39 +339,113 @@ export default function apply(ctx) {
 
   ctx.on("scene.action", (evt) => {
     if (!evt || !evt.element_id) return;
-    if (evt.element_id === "trader.buy") openOrder("buy");
-    else if (evt.element_id === "trader.sell") openOrder("sell");
-    else if (evt.element_id === "trader.close_all") closeAll();
+    if (evt.element_id === "paper-trader.buy" || evt.element_id === "trader.buy") openOrder("buy");
+    else if (evt.element_id === "paper-trader.sell" || evt.element_id === "trader.sell") openOrder("sell");
+    else if (evt.element_id === "paper-trader.close_all" || evt.element_id === "trader.close_all") closeAll();
   });
 
   ctx.on("chart.objectDragged", (evt) => {
     if (!evt || !evt.object_name) return;
+    const px = Number(evt.price);
+    if (!Number.isFinite(px) || px <= 0) return;
     const mSl = /_sl_(\d+)$/.exec(evt.object_name);
     const mTp = /_tp_(\d+)$/.exec(evt.object_name);
     if (mSl) {
       const pos = openPositions.find((p) => p.ticket === Number(mSl[1]));
       if (pos) {
-        pos.sl = Number(evt.price);
+        pos.sl = px;
         persist();
       }
     } else if (mTp) {
       const pos = openPositions.find((p) => p.ticket === Number(mTp[1]));
       if (pos) {
-        pos.tp = Number(evt.price);
+        pos.tp = px;
         persist();
       }
     }
   });
 
-  ctx.on("beforeSeek", (evt) => {
+  ctx.on("chart.objectDeleted", (evt) => {
+    if (!evt || !evt.object_name) return;
+    const mSl = /_sl_(\d+)$/.exec(evt.object_name);
+    const mTp = /_tp_(\d+)$/.exec(evt.object_name);
+    if (mSl) {
+      const pos = openPositions.find((p) => p.ticket === Number(mSl[1]));
+      if (pos) { pos.sl = null; persist(); syncScene(); }
+    } else if (mTp) {
+      const pos = openPositions.find((p) => p.ticket === Number(mTp[1]));
+      if (pos) { pos.tp = null; persist(); syncScene(); }
+    }
+  });
+
+  // Trigger simulated SL/TP hits cleanly on incoming tick batches
+  ctx.on("tick.batch", (batch) => {
+    if (!batch || openPositions.length === 0) return;
+    const bid = Number(batch.last_bid) || 0;
+    const ask = Number(batch.last_ask) >= bid ? Number(batch.last_ask) : bid;
+    if (bid <= 0) return;
+    const toClose = [];
+    for (const pos of openPositions) {
+      const px = pos.side === "buy" ? bid : ask;
+      if (pos.sl && pos.sl > 0) {
+        const hitSl = pos.side === "buy" ? px <= pos.sl : px >= pos.sl;
+        if (hitSl) { toClose.push({ ticket: pos.ticket, reason: "SL" }); continue; }
+      }
+      if (pos.tp && pos.tp > 0) {
+        const hitTp = pos.side === "buy" ? px >= pos.tp : px <= pos.tp;
+        if (hitTp) { toClose.push({ ticket: pos.ticket, reason: "TP" }); }
+      }
+    }
+    for (const c of toClose) closePosition(c.ticket, c.reason);
+  });
+
+  // Reconcile both open and closed trades ONLY after seek succeeds (zero future-leakage)
+  ctx.on("after.seek", (evt) => {
     const target = Number(evt && evt.target_utc_sec) || 0;
-    const before = openPositions.length;
-    openPositions = openPositions.filter((p) => p.openTimeSec <= target);
-    if (openPositions.length !== before) {
+    if (target <= 0) return;
+    const bOpen = openPositions.length;
+    const bClosed = closedTrades.length;
+    openPositions = openPositions.filter((p) => (p.openUtcSec || p.openTimeSec) <= target);
+    closedTrades = closedTrades.filter((c) => (c.closeUtcSec || c.closeTimeSec) <= target);
+    if (openPositions.length !== bOpen || closedTrades.length !== bClosed) {
       persist();
       syncScene();
       renderUi();
     }
+  });
+
+  ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
+    snap.plugins[ctx.pluginId] = {
+      barMode,
+      useFixedSpread,
+      fixedSpreadPts,
+      commissionPerLot,
+      defaultLots,
+      showSetupOnChart,
+      openPositions,
+      closedTrades,
+      nextTicket
+    };
+    return snap;
+  });
+
+  ctx.on("session.restore", (plugins) => {
+    const s = plugins && plugins[ctx.pluginId];
+    if (!s) return;
+    if (s.barMode) barMode = s.barMode === "webview" ? "webview" : "canvas";
+    if (typeof s.useFixedSpread === "boolean") useFixedSpread = s.useFixedSpread;
+    if (typeof s.fixedSpreadPts === "number") fixedSpreadPts = s.fixedSpreadPts;
+    if (typeof s.commissionPerLot === "number") commissionPerLot = s.commissionPerLot;
+    if (typeof s.defaultLots === "number") defaultLots = s.defaultLots;
+    if (typeof s.showSetupOnChart === "boolean") showSetupOnChart = s.showSetupOnChart;
+    if (Array.isArray(s.openPositions)) openPositions = s.openPositions;
+    if (Array.isArray(s.closedTrades)) closedTrades = s.closedTrades;
+    if (typeof s.nextTicket === "number") nextTicket = s.nextTicket;
+    persist();
+    syncScene();
+    renderUi();
   });
 
   ctx.ui.onMessage("trade-bar", (msg) => {

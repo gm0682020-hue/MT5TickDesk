@@ -10,6 +10,10 @@
     }
   },
   "strings": {
+    "Buy": "خرید",
+    "Sell": "فروش",
+    "Close": "بستن",
+    "Sim": "شبیه‌ساز",
     "Trade Bar Mode": "حالت نوار ترید روی چارت",
     "Canvas HUD inside MT5 chart (recommended)": "بوم ARGB داخل چارت MT5 (پیشنهادی)",
     "Compact WebView bar in FocusBar": "نوار فشرده WebView در FocusBar",

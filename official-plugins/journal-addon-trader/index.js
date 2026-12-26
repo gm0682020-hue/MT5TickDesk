@@ -67,15 +67,26 @@ export default function apply(ctx) {
     const trader = ctx.inject("trader@1?");
     const simClosed =
       trader && typeof trader.getState === "function"
-        ? (trader.getState().closedTrades || []).map((st, idx) => ({
-            seq: manualList.length + idx + 1,
-            direction: st.side,
-            setups: st.setupId ? [st.setupId] : ["Unspecified"],
-            result: st.priceDiff > 0 ? "TP" : st.priceDiff < 0 ? "SL" : "BE",
-            replay_date: new Date((st.closeTimeSec || 0) * 1000).toISOString().slice(0, 10),
-            origin: st.setupId ? "hybrid" : "simulated",
-            extra: { ticket: st.ticket, openPrice: st.openPrice, closePrice: st.closePrice, commission: st.commission }
-          }))
+        ? (trader.getState().closedTrades || []).map((st, idx) => {
+            const net = typeof st.netDiff === "number" ? st.netDiff : st.priceDiff - (st.commission || 0);
+            const tSec = Number(st.closeTimeSec || st.closeUtcSec || 0);
+            return {
+              seq: 100000 + idx + 1,
+              symbol: st.symbol || (ctx.replay.state() && ctx.replay.state().symbol) || "SYMBOL",
+              direction: st.side,
+              setups: st.setupId ? [st.setupId] : ["Unspecified"],
+              result: net > 0 ? "TP" : net < 0 ? "SL" : "BE",
+              replay_date: tSec > 0 ? new Date(tSec * 1000).toISOString().slice(0, 10) : "---- -- --",
+              origin: st.setupId ? "hybrid" : "simulated",
+              extra: {
+                ticket: st.ticket,
+                openPrice: st.openPrice,
+                closePrice: st.closePrice,
+                commission: st.commission,
+                netDiff: net
+              }
+            };
+          })
         : [];
     const masterList = [...manualList, ...simClosed];
     payload.manualTrades = manualList;

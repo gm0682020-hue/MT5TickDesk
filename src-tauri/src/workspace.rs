@@ -54,7 +54,26 @@ fn sanitize_slug(name: &str) -> Result<String, String> {
     ) {
         return Err("reserved Windows device name not allowed".to_string());
     }
-    Ok(trimmed.chars().take(64).collect())
+    let truncated: String = trimmed.chars().take(64).collect();
+    let final_slug = truncated.trim_end_matches(['-', '_', '.']).to_string();
+    if final_slug.is_empty() || final_slug.contains("..") {
+        return Err("invalid save/template name".to_string());
+    }
+    Ok(final_slug)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for ent in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let p = ent.path();
+        let target = dst.join(ent.file_name());
+        if p.is_dir() {
+            copy_dir_recursive(&p, &target)?;
+        } else if p.is_file() {
+            fs::copy(&p, &target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,49 +413,47 @@ impl WorkspaceManager {
             if has_files {
                 let archive_root = self.root.join("archived_snapshots");
                 fs::create_dir_all(&archive_root).map_err(|e| e.to_string())?;
-                let stamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-                let dst = archive_root.join(format!("{slug}_{stamp}"));
+                let stamp = Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string();
+                let mut dst = archive_root.join(format!("{slug}_{stamp}"));
+                let mut bump = 2u32;
+                while dst.exists() {
+                    dst = archive_root.join(format!("{slug}_{stamp}_{bump}"));
+                    bump += 1;
+                }
                 if fs::rename(&snaps_dir, &dst).is_err() {
-                    // Fallback copy across mounts
-                    fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
-                    for ent in fs::read_dir(&snaps_dir).map_err(|e| e.to_string())?.flatten() {
-                        let p = ent.path();
-                        if p.is_file() {
-                            if let Some(fname) = p.file_name() {
-                                fs::copy(&p, dst.join(fname)).map_err(|e| e.to_string())?;
-                            }
-                        }
-                    }
+                    copy_dir_recursive(&snaps_dir, &dst)?;
                 }
                 archived_dir = Some(dst);
             }
         }
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        let rm_res = fs::remove_dir_all(&dir);
         if self.active_save.as_deref() == Some(slug.as_str()) {
             self.active_save = None;
         }
+        rm_res.map_err(|e| e.to_string())?;
         Ok(archived_dir)
     }
 
     /// Generates a unique standalone session slug (`<symbol>_<start_date>_<HHMMSS>`) for a new session.
+    /// Falls back cleanly to `<symbol>_<date>_<HHMMSS>` if a non-ASCII preferred name sanitizes to empty.
     pub fn create_unique_session(
         &mut self,
         preferred_name: Option<&str>,
         symbol: &str,
         start_date: Option<&str>,
     ) -> Result<WorkspaceSaveSummary, String> {
-        let base_raw = match preferred_name.filter(|s| !s.trim().is_empty()) {
-            Some(n) => n.trim().to_string(),
-            None => {
-                let date_part = start_date
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
-                let time_part = Utc::now().format("%H%M%S").to_string();
-                format!("{symbol}_{date_part}_{time_part}")
-            }
+        let fallback_name = {
+            let date_part = start_date
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+            let time_part = Utc::now().format("%H%M%S").to_string();
+            format!("{symbol}_{date_part}_{time_part}")
         };
-        let base_slug = sanitize_slug(&base_raw)?;
+        let base_slug = match preferred_name.filter(|s| !s.trim().is_empty()) {
+            Some(n) => sanitize_slug(n).or_else(|_| sanitize_slug(&fallback_name))?,
+            None => sanitize_slug(&fallback_name)?,
+        };
         let mut candidate = base_slug.clone();
         let mut suffix = 2u32;
         while self.root.join("saves").join(&candidate).exists() {
@@ -512,7 +529,7 @@ impl WorkspaceManager {
         let base = raw_name.trim_end_matches(".png").trim_end_matches(".PNG");
         let slug = sanitize_slug(base)?;
         let fname = format!("{slug}.png");
-        let target = snaps_dir.join(&fname);
+        let target = safe_join_relative(&snaps_dir, &fname).map_err(|e| e.to_string())?;
         atomic_write_path(&target, bytes).map_err(|e| e.to_string())?;
         Ok(target.to_string_lossy().to_string())
     }
@@ -528,7 +545,8 @@ impl WorkspaceManager {
             .trim_end_matches(".png")
             .trim_end_matches(".PNG");
         let slug = sanitize_slug(base)?;
-        let target = snaps_dir.join(format!("{slug}.json"));
+        let target = safe_join_relative(&snaps_dir, &format!("{slug}.json"))
+            .map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
         atomic_write_path(&target, &bytes).map_err(|e| e.to_string())?;
         Ok(target)
@@ -541,7 +559,8 @@ impl WorkspaceManager {
             .trim_end_matches(".png")
             .trim_end_matches(".PNG");
         let slug = sanitize_slug(base)?;
-        let target = dir.join("snapshots").join(format!("{slug}.json"));
+        let target = safe_join_relative(&dir.join("snapshots"), &format!("{slug}.json"))
+            .map_err(|e| e.to_string())?;
         if !target.is_file() {
             return Ok(None);
         }
@@ -596,8 +615,12 @@ impl WorkspaceManager {
             Some(n) => self.save_dir(n)?,
             None => self.active_save_dir()?,
         };
+        if !dir.is_dir() {
+            return Err("target save directory does not exist".to_string());
+        }
+        let target = safe_join_relative(&dir, "plugins.json").map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
-        atomic_write_path(&dir.join("plugins.json"), &bytes).map_err(|e| e.to_string())?;
+        atomic_write_path(&target, &bytes).map_err(|e| e.to_string())?;
         self.write_checksums(&dir)?;
         Ok(())
     }
@@ -709,6 +732,9 @@ impl WorkspaceManager {
         if !snap_dir.is_dir() {
             return Err(format!("backup '{slug}' not found"));
         }
+        if !self.verify_checksums(&snap_dir) {
+            return Err(format!("backup '{slug}' failed SHA-256 verification — refusing to restore"));
+        }
         for f in ["session.json", "journal.json", "drawings.json", "plugins.json"] {
             let src = snap_dir.join(f);
             if src.is_file() {
@@ -753,7 +779,10 @@ impl WorkspaceManager {
     pub fn verify_checksums(&self, dir: &Path) -> bool {
         let ck_path = dir.join("checksums.sha256");
         if !ck_path.is_file() {
-            return true;
+            // Fail closed if core save files exist without a checksum manifest
+            return !["session.json", "journal.json", "drawings.json", "plugins.json"]
+                .iter()
+                .any(|f| dir.join(f).is_file());
         }
         let Ok(content) = fs::read_to_string(&ck_path) else {
             return false;
@@ -762,7 +791,9 @@ impl WorkspaceManager {
             let Some((expected, name)) = line.split_once("  ") else {
                 return false;
             };
-            let target = dir.join(name.trim());
+            let Ok(target) = safe_join_relative(dir, name.trim()) else {
+                return false;
+            };
             let Ok(bytes) = fs::read(&target) else {
                 return false;
             };

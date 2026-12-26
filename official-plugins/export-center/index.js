@@ -347,7 +347,7 @@ export default function apply(ctx) {
       sections: [],
       trades: baseTrades
     });
-    const trades = Array.isArray(collected.trades) && collected.trades.length > 0 ? collected.trades : baseTrades;
+    const trades = Array.isArray(collected.trades) ? collected.trades : baseTrades;
     const sections = Array.isArray(collected.sections) ? collected.sections : [];
     return { trades, sections };
   };

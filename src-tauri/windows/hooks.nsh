@@ -38,6 +38,8 @@ Var cr_ChkPlg10
 Var cr_ChkPlg11
 Var cr_ChkPlg12
 Var cr_ChkPlg13
+Var cr_ChkPlg14
+Var cr_ChkPlg15
 
 Var cr_SelPack
 Var cr_SelPlg01
@@ -53,6 +55,8 @@ Var cr_SelPlg10
 Var cr_SelPlg11
 Var cr_SelPlg12
 Var cr_SelPlg13
+Var cr_SelPlg14
+Var cr_SelPlg15
 
 !macro CR_COPY_PLUGIN_IF_ABSENT PLUGIN_ID
   ; Always refresh official plugin code & assets on install/upgrade.
@@ -258,6 +262,8 @@ Function cr_InstallAllOfficialPlugins
   !insertmacro CR_COPY_PLUGIN_IF_ABSENT "sessions-overlay"
   !insertmacro CR_COPY_PLUGIN_IF_ABSENT "chart-snap"
   !insertmacro CR_COPY_PLUGIN_IF_ABSENT "theme-calm-dark"
+  !insertmacro CR_COPY_PLUGIN_IF_ABSENT "paper-trader"
+  !insertmacro CR_COPY_PLUGIN_IF_ABSENT "journal-addon-trader"
   !insertmacro CR_SEED_DISABLED_DEFAULTS_IF_ABSENT
 FunctionEnd
 
@@ -277,6 +283,8 @@ Function cr_OnTogglePack
   ${NSD_SetState} $cr_ChkPlg11 $R1
   ${NSD_SetState} $cr_ChkPlg12 $R1
   ${NSD_SetState} $cr_ChkPlg13 $R1
+  ${NSD_SetState} $cr_ChkPlg14 $R1
+  ${NSD_SetState} $cr_ChkPlg15 $R1
 FunctionEnd
 
 !macro NSIS_HOOK_PREFINISHPAGE
@@ -405,6 +413,14 @@ FunctionEnd
     Pop $cr_ChkPlg13
     ${NSD_SetState} $cr_ChkPlg13 ${BST_CHECKED}
 
+    ${NSD_CreateCheckbox} 152u 111u 144u 12u "paper-trader (demo-only sim)"
+    Pop $cr_ChkPlg14
+    ${NSD_SetState} $cr_ChkPlg14 ${BST_CHECKED}
+
+    ${NSD_CreateCheckbox} 0u 125u 180u 12u "journal-addon-trader (3-way export)"
+    Pop $cr_ChkPlg15
+    ${NSD_SetState} $cr_ChkPlg15 ${BST_CHECKED}
+
     nsDialogs::Show
   FunctionEnd
 
@@ -423,6 +439,8 @@ FunctionEnd
     ${NSD_GetState} $cr_ChkPlg11 $cr_SelPlg11
     ${NSD_GetState} $cr_ChkPlg12 $cr_SelPlg12
     ${NSD_GetState} $cr_ChkPlg13 $cr_SelPlg13
+    ${NSD_GetState} $cr_ChkPlg14 $cr_SelPlg14
+    ${NSD_GetState} $cr_ChkPlg15 $cr_SelPlg15
 
     SetShellVarContext current
     CreateDirectory "$APPDATA\CleanReplay\plugins"
@@ -478,6 +496,14 @@ FunctionEnd
     ${EndIf}
     ${If} $cr_SelPlg13 == ${BST_CHECKED}
       !insertmacro CR_COPY_PLUGIN_IF_ABSENT "theme-calm-dark"
+      IntOp $R5 $R5 + 1
+    ${EndIf}
+    ${If} $cr_SelPlg14 == ${BST_CHECKED}
+      !insertmacro CR_COPY_PLUGIN_IF_ABSENT "paper-trader"
+      IntOp $R5 $R5 + 1
+    ${EndIf}
+    ${If} $cr_SelPlg15 == ${BST_CHECKED}
+      !insertmacro CR_COPY_PLUGIN_IF_ABSENT "journal-addon-trader"
       IntOp $R5 $R5 + 1
     ${EndIf}
 

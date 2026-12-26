@@ -80,20 +80,12 @@ fn iso_to_days(iso: &str) -> Option<u32> {
     if parts.len() != 3 {
         return None;
     }
-    let y: i64 = parts[0].parse().ok()?;
-    let m: u64 = parts[1].parse().ok()?;
-    let d: u64 = parts[2].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y_adj = if m <= 2 { y - 1 } else { y };
-    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
-    let yoe = (y_adj - era * 400) as u64;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe as i64 - 719_468;
-    u32::try_from(days).ok()
+    let y: i32 = parts[0].parse().ok()?;
+    let m: u32 = parts[1].parse().ok()?;
+    let d: u32 = parts[2].parse().ok()?;
+    let date = chrono::NaiveDate::from_ymd_opt(y, m, d)?;
+    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?;
+    u32::try_from(date.signed_duration_since(epoch).num_days()).ok()
 }
 
 fn infer_ctf_symbol(file_name: &str) -> String {
@@ -497,11 +489,14 @@ pub fn replay_step(
     bar_end: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
     let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap().bar_step_at_end);
+    if bars == Some(0) || (bars.is_none() && ticks == Some(0)) {
+        return Ok(state.shared.replay.lock().unwrap().snapshot());
+    }
     let snap = {
         let _io_guard = state.shared.replay_io_lock.lock().unwrap();
         let (batches, snap) = {
             let mut r = state.shared.replay.lock().unwrap();
-            let batches = if let Some(b) = bars.filter(|&v| v > 0) {
+            let batches = if let Some(b) = bars {
                 r.step_bars_mode(b, tf_seconds.unwrap_or(60), at_bar_end)
                     .map_err(|e| e.to_string())?
             } else {
@@ -939,16 +934,9 @@ pub fn plugin_toggle(
     plugin_id: String,
     enabled: bool,
 ) -> Result<PluginInspectorSnapshot, String> {
-    {
-        let mut disabled = state.shared.disabled_plugins.lock().unwrap();
-        if enabled {
-            disabled.remove(&plugin_id);
-        } else {
-            disabled.insert(plugin_id.clone());
-        }
+    if !cleanreplay_plugins::manifest::is_valid_plugin_id(&plugin_id) {
+        return Err(format!("invalid plugin id: '{plugin_id}'"));
     }
-    state.shared.save_disabled_set();
-
     if enabled {
         if plugin_id == "news-calendar" {
             state.seed_default_news_cache();
@@ -957,6 +945,7 @@ pub fn plugin_toggle(
             .kernel
             .activate_plugin(&plugin_id)
             .map_err(|e| e.to_string())?;
+        state.shared.disabled_plugins.lock().unwrap().remove(&plugin_id);
     } else {
         if plugin_id == "quick-journal" {
             state
@@ -969,6 +958,12 @@ pub fn plugin_toggle(
             .kernel
             .disable_plugin(&plugin_id)
             .map_err(|e| e.to_string())?;
+        state
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .insert(plugin_id.clone());
         // Guarantee orphan MT5 chart objects/scenes are cleared when plugin disables
         state
             .shared
@@ -983,6 +978,7 @@ pub fn plugin_toggle(
             },
         );
     }
+    state.shared.save_disabled_set();
 
     let _ = state.sync_hotkeys();
     state.emit_plugins_changed();

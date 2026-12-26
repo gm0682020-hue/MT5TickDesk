@@ -18,16 +18,31 @@ pub fn mt5_plugin_namespace_prefix(namespace: &str) -> String {
 }
 
 /// Exact canonical MT5 object name matching MQL5 `CrMakePluginObjName(ns, id)`.
-/// Strictly `<= 63` characters with deterministic CRC32 collision avoidance.
+/// Strictly `<= 63` UTF-16 code units, safe on arbitrary UTF-8 input (never panics).
 pub fn mt5_plugin_object_name(namespace: &str, id: &str) -> String {
     let prefix = mt5_plugin_namespace_prefix(namespace);
     let full = format!("{prefix}{id}");
-    if full.len() <= MT5_MAX_OBJECT_NAME_LEN {
+    if full.encode_utf16().count() <= MT5_MAX_OBJECT_NAME_LEN {
         return full;
     }
     let h = crc32_ieee(format!("{namespace}|{id}").as_bytes());
-    let keep = MT5_MAX_OBJECT_NAME_LEN.saturating_sub(prefix.len() + 9).max(1);
-    format!("{prefix}{}_{h:08X}", &id[..keep.min(id.len())])
+    let keep_u16 = MT5_MAX_OBJECT_NAME_LEN
+        .saturating_sub(prefix.encode_utf16().count() + 9)
+        .max(1);
+    let mut kept = String::new();
+    let mut used_u16 = 0usize;
+    for ch in id.chars() {
+        let len = ch.len_utf16();
+        if used_u16 + len > keep_u16 {
+            break;
+        }
+        kept.push(ch);
+        used_u16 += len;
+    }
+    if kept.is_empty() {
+        kept.push('x');
+    }
+    format!("{prefix}{kept}_{h:08X}")
 }
 
 fn default_protocol() -> u32 {
@@ -252,6 +267,12 @@ impl DeleteObjectPayload {
     pub fn mt5_object_name(&self) -> String {
         mt5_plugin_object_name(&self.namespace, &self.id)
     }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_ident("namespace", &self.namespace)?;
+        validate_ident("id", &self.id)?;
+        Ok(())
+    }
 }
 
 /// Payload for `IpcAction::ClearNamespace`.
@@ -347,6 +368,8 @@ pub struct CaptureScreenshotPayload {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_hud: Option<bool>,
 }
 
 /// Payload for `IpcAction::Shutdown`.
@@ -372,6 +395,55 @@ pub struct SetScenePayload {
     pub scene_hash: u64,
     #[serde(default)]
     pub primitives: Vec<Value>,
+}
+
+impl SetScenePayload {
+    pub fn validate(&self) -> Result<()> {
+        validate_ident("namespace", &self.namespace)?;
+        if let Some(ref tf) = self.chart_tf {
+            if !tf.is_empty() {
+                validate_ident("chart_tf", tf)?;
+            }
+        }
+        if self.primitives.len() > 256 {
+            return Err(BridgeError::InvalidPayload(
+                "scene primitives exceed maximum quota of 256".to_string(),
+            ));
+        }
+        for (idx, p) in self.primitives.iter().enumerate() {
+            let Some(obj) = p.as_object() else {
+                return Err(BridgeError::InvalidPayload(format!(
+                    "scene primitive[{idx}] must be an object"
+                )));
+            };
+            if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
+                validate_ident("primitive.id", id)?;
+            }
+            if let Some(aid) = obj.get("action_id").and_then(|v| v.as_str()) {
+                if !aid.is_empty() && !aid.starts_with(&format!("{}.", self.namespace)) {
+                    return Err(BridgeError::InvalidPayload(format!(
+                        "primitive action_id '{aid}' must start with '{}.'",
+                        self.namespace
+                    )));
+                }
+            }
+            if let Some(txt) = obj.get("text").and_then(|v| v.as_str()) {
+                if txt.len() > 128 || txt.contains('|') {
+                    return Err(BridgeError::InvalidPayload(
+                        "primitive.text exceeds 128 bytes or contains '|'".to_string(),
+                    ));
+                }
+            }
+            if let Some(col) = obj.get("color").and_then(|v| v.as_str()) {
+                if !is_hex_rgb(col) {
+                    return Err(BridgeError::InvalidPayload(format!(
+                        "primitive.color '{col}' must be #RRGGBB"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn default_scene_layer_mask() -> u32 {
@@ -698,6 +770,9 @@ mod tests {
         let long_name = mt5_plugin_object_name(&"a".repeat(64), &"b".repeat(64));
         assert_eq!(long_name.len(), MT5_MAX_OBJECT_NAME_LEN);
         assert!(long_name.starts_with(&mt5_plugin_namespace_prefix(&"a".repeat(64))));
+        // Non-ASCII UTF-8 input must never panic
+        let utf8_name = mt5_plugin_object_name("ns", &"آ".repeat(60));
+        assert!(utf8_name.encode_utf16().count() <= MT5_MAX_OBJECT_NAME_LEN);
 
         let cmd = IpcCommand::with_typed_payload(7, 1_739_541_600_000, IpcAction::SetObject, &obj)
             .expect("serialize SetObject");

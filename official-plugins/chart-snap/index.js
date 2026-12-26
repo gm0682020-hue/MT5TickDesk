@@ -28,7 +28,12 @@ function makeStamp() {
 }
 
 function safeFileSegment(s) {
-  return String(s || "SYMBOL").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 64) || "SYMBOL";
+  return (
+    String(s || "SYMBOL")
+      .replace(/[^A-Za-z0-9_-]/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 64) || "SYMBOL"
+  );
 }
 
 /**
@@ -95,7 +100,8 @@ export default function apply(ctx) {
     const sym = (state && state.symbol) || "SYMBOL";
     const simUtc = (state && state.utc_sec) || 0;
     const img = ctx.chart.screenshot(chartTf === "ACTIVE" ? "" : chartTf, {
-      hide_hud: hideHudOnSnap
+      hide_hud: hideHudOnSnap,
+      blind_mask: blindMode
     });
     const trimmed = typeof img === "string" ? img.trim() : "";
     if (!trimmed) {
@@ -179,10 +185,15 @@ export default function apply(ctx) {
       cleanContribs[k] = v;
     }
     const cleanAtt = (sidecar.attachments || []).filter((a) => !a || a.visibility !== "spoiler");
+    const aliasSym = (sidecar.blind_ctx && sidecar.blind_ctx.aliasSymbol) || "PAIR-?";
+    const aliasTime = (sidecar.blind_ctx && sidecar.blind_ctx.aliasTime) || "T+?";
     return {
-      ...sidecar,
-      symbol: (sidecar.blind_ctx && sidecar.blind_ctx.aliasSymbol) || "PAIR-?",
+      schemaVersion: sidecar.schemaVersion || 2,
+      snapId: `${aliasSym}_${aliasTime}`,
+      symbol: aliasSym,
+      tf: sidecar.tf,
       simUtc: 0,
+      reason: "blind",
       contributions: cleanContribs,
       attachments: cleanAtt,
       blindMasked: true
@@ -319,6 +330,8 @@ export default function apply(ctx) {
   });
 
   ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
     snap.plugins[ctx.pluginId] = { snapIndex, chartTf, autoSnapBeforeJump, hotkey, blindMode, hideHudOnSnap, symbolAliases };
     return snap;
   });

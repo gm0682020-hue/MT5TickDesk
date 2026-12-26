@@ -42,6 +42,15 @@ export const WorkspaceSavesPanel: React.FC = () => {
 
   useEffect(() => {
     void load();
+    let unlisten: (() => void) | undefined;
+    void ipc.listenWorkspaceChanged(() => {
+      void load();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, []);
 
   const flash = (msg: string) => {
@@ -396,7 +405,13 @@ export const WorkspaceSavesPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    void ipc.workspaceRestoreBackup(b.id).then(() => flash(`Restored ${b.id}`))
+                    void ipc
+                      .workspaceRestoreBackup(b.id)
+                      .then(() => {
+                        flash(`Restored ${b.id}`);
+                        return load();
+                      })
+                      .catch((err) => flash(err instanceof Error ? err.message : String(err)))
                   }
                   className="inline-flex items-center gap-1 text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer"
                 >
