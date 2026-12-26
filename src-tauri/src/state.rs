@@ -2009,23 +2009,6 @@ impl AppState {
         }
     }
 
-    pub fn write_desktop_install_path(&self) {
-        let Some(common) = self.shared.common_path.lock().unwrap().clone() else {
-            return;
-        };
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let dir = common.join("CleanReplay");
-        let _ = fs::create_dir_all(&dir);
-        let path_str = exe.to_string_lossy().to_string();
-        let _ = cleanreplay_core::seams::atomic_write_path(
-            &dir.join("install_path.txt"),
-            path_str.as_bytes(),
-        );
-        self.write_desktop_heartbeat();
-    }
-
     pub fn write_desktop_heartbeat(&self) {
         let Some(common) = self.shared.common_path.lock().unwrap().clone() else {
             return;
