@@ -31,7 +31,23 @@ function weekdayFromDateIso(dateIso) {
   return WEEKDAYS[dt.getUTCDay()] || "Unknown";
 }
 
-function computeScorecard(trades) {
+function resolveTradeR(t, setupDefaults) {
+  if (t.extra && typeof t.extra.r_multiple === "number" && Number.isFinite(t.extra.r_multiple)) {
+    return t.extra.r_multiple;
+  }
+  const res = String(t.result || "").toUpperCase();
+  if (res === "BE") return 0;
+  if (res === "SL") return -1;
+  if (res === "TP" && setupDefaults && Array.isArray(t.setups)) {
+    for (const sName of t.setups) {
+      const def = setupDefaults[String(sName)];
+      if (typeof def === "number" && Number.isFinite(def)) return def;
+    }
+  }
+  return null;
+}
+
+function computeScorecard(trades, setupDefaults) {
   let tpCount = 0;
   let slCount = 0;
   let beCount = 0;
@@ -39,7 +55,7 @@ function computeScorecard(trades) {
   let buyCount = 0;
   let sellCount = 0;
   let totalR = 0;
-  let hasR = false;
+  let missingRCount = 0;
   let cumEq = 0;
   const equity = [{ seq: 0, date: "", value: 0 }];
   const bySetup = new Map();
@@ -57,14 +73,14 @@ function computeScorecard(trades) {
     if (dir === "buy" || dir === "long") buyCount += 1;
     else if (dir === "sell" || dir === "short") sellCount += 1;
 
-    const rVal = t.extra && typeof t.extra.r_multiple === "number" && Number.isFinite(t.extra.r_multiple)
-      ? t.extra.r_multiple
-      : null;
-    if (rVal !== null) hasR = true;
-    const stepDelta = rVal !== null ? rVal : res === "TP" ? 1 : res === "SL" ? -1 : 0;
-    totalR += stepDelta;
-    cumEq += stepDelta;
-    equity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumEq * 100) / 100 });
+    const stepDelta = resolveTradeR(t, setupDefaults);
+    if (stepDelta === null) {
+      missingRCount += 1;
+    } else {
+      totalR += stepDelta;
+      cumEq += stepDelta;
+      equity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumEq * 100) / 100 });
+    }
 
     const setups = Array.isArray(t.setups) && t.setups.length > 0 ? t.setups : ["Unspecified"];
     for (const sName of setups) {
@@ -88,6 +104,7 @@ function computeScorecard(trades) {
 
   const decided = tpCount + slCount;
   const winRate = decided > 0 ? Math.round((tpCount / decided) * 1000) / 10 : 0;
+  const rComplete = missingRCount === 0 && trades.length > 0;
 
   return {
     totalTrades: trades.length,
@@ -99,12 +116,13 @@ function computeScorecard(trades) {
     missedCount,
     buyCount,
     sellCount,
-    hasR,
-    totalR: Math.round(totalR * 100) / 100,
-    expectancyR: trades.length > 0 ? Math.round((totalR / trades.length) * 100) / 100 : 0,
+    hasR: rComplete,
+    missingRCount,
+    totalR: rComplete ? Math.round(totalR * 100) / 100 : null,
+    expectancyR: rComplete ? Math.round((totalR / trades.length) * 100) / 100 : null,
     setupBreakdown: [...bySetup.values()],
     dayBreakdown: [...byDay.values()],
-    equityCurve: equity
+    equityCurve: rComplete ? equity : []
   };
 }
 
@@ -142,18 +160,20 @@ function buildEquitySvg(points) {
   </svg>`;
 }
 
-function renderHtmlReport(trades, sections, includeStats) {
-  const stats = includeStats ? computeScorecard(trades) : null;
+function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
+  const stats = includeStats ? computeScorecard(trades, setupDefaults) : null;
+  const rLabel = stats && stats.hasR ? `${stats.totalR}R` : stats ? `Unknown (${stats.missingRCount} missing R)` : "";
+  const expLabel = stats && stats.hasR ? `${stats.expectancyR}R` : stats ? `Unknown (${stats.missingRCount} missing R)` : "";
   const kpiHtml = stats
     ? `<section class="grid">
         <div class="kpi"><div class="k-lbl">Total Trades</div><div class="k-val">${stats.totalTrades}</div></div>
         <div class="kpi"><div class="k-lbl">Win Rate</div><div class="k-val">${stats.winRate}%</div></div>
         <div class="kpi"><div class="k-lbl">TP / SL / BE</div><div class="k-val">${stats.tpCount} / ${stats.slCount} / ${stats.beCount}</div></div>
-        <div class="kpi"><div class="k-lbl">${stats.hasR ? "Net R" : "Net Score"}</div><div class="k-val">${stats.totalR}</div></div>
+        <div class="kpi"><div class="k-lbl">Net R / Expectancy</div><div class="k-val" style="font-size:${stats.hasR ? "22px" : "13px"}">${escHtml(rLabel)}${stats.hasR ? ` · ${escHtml(expLabel)}` : ""}</div></div>
       </section>
       <section class="card">
-        <div class="card-h">Cumulative Equity Curve</div>
-        ${buildEquitySvg(stats.equityCurve)}
+        <div class="card-h">Cumulative R Curve</div>
+        ${stats.hasR ? buildEquitySvg(stats.equityCurve) : `<p class="mono" style="color:#6B7280;margin:0;">Unknown — enter R multiple for all TP trades (${stats.missingRCount} missing R) or configure per-setup default R.</p>`}
       </section>
       <section class="split">
         <div class="card">
@@ -289,18 +309,24 @@ function renderCsvReport(trades) {
   return `\uFEFF${header}\r\n${rows.join("\r\n")}\r\n`;
 }
 
-function renderMarkdownReport(trades, includeStats) {
+function renderMarkdownReport(trades, includeStats, setupDefaults) {
   const lines = ["# MT5TickDesk Export Report", ""];
   if (includeStats) {
-    const s = computeScorecard(trades);
+    const s = computeScorecard(trades, setupDefaults);
     lines.push("## Summary", "");
     lines.push(`- Total Trades: **${s.totalTrades}**`);
     lines.push(`- Win Rate: **${s.winRate}%** (${s.tpCount} TP / ${s.slCount} SL / ${s.beCount} BE)`);
-    lines.push(`- Net ${s.hasR ? "R" : "Score"}: **${s.totalR}**`, "");
+    lines.push(
+      s.hasR
+        ? `- Net R: **${s.totalR}R** (Expectancy: **${s.expectancyR}R**)`
+        : `- Net R / Expectancy: **Unknown** (${s.missingRCount} trade(s) missing R multiple)`,
+      ""
+    );
   }
-  lines.push("## Trades", "", "| # | Replay Date | Symbol | Direction | Setups | Result |", "|---|---|---|---|---|---|");
+  lines.push("## Trades", "", "| # | Replay Date | Symbol | Direction | Setups | Result | R |", "|---|---|---|---|---|---|---|");
   for (const t of trades) {
-    lines.push(`| ${t.seq} | ${t.replay_date} | ${t.symbol} | ${t.direction} | ${(t.setups || []).join(", ")} | ${t.result} |`);
+    const rv = resolveTradeR(t, setupDefaults);
+    lines.push(`| ${t.seq} | ${t.replay_date} | ${t.symbol} | ${t.direction} | ${(t.setups || []).join(", ")} | ${t.result} | ${rv === null ? "Unknown" : rv} |`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -312,6 +338,7 @@ export default function apply(ctx) {
       : Boolean(ctx.storage.get("includeSummaryStats"));
   let format = ctx.storage.get("format") || "html";
   let lastExport = ctx.storage.get("lastExport") || null;
+  let setupDefaultR = ctx.storage.get("setupDefaultR") || {};
 
   const collectExportData = () => {
     const journal = ctx.has("journal@1") ? ctx.inject("journal@1") : null;
@@ -327,11 +354,12 @@ export default function apply(ctx) {
 
   const pushState = () => {
     const { trades, sections } = collectExportData();
-    const previewStats = includeSummaryStats ? computeScorecard(trades) : null;
+    const previewStats = includeSummaryStats ? computeScorecard(trades, setupDefaultR) : null;
     ctx.ui.post("export-panel", {
       type: "state",
       format,
       includeSummaryStats,
+      setupDefaultR,
       tradeCount: trades.length,
       sectionCount: sections.length,
       previewStats,
@@ -361,17 +389,18 @@ export default function apply(ctx) {
 
     let content = "";
     if (ext === "html") {
-      content = renderHtmlReport(trades, sections, useStats);
+      content = renderHtmlReport(trades, sections, useStats, setupDefaultR);
     } else if (ext === "csv") {
       content = renderCsvReport(trades);
     } else if (ext === "md") {
-      content = renderMarkdownReport(trades, useStats);
+      content = renderMarkdownReport(trades, useStats, setupDefaultR);
     } else {
       content = JSON.stringify(
         {
           schemaVersion: 1,
           exportedAtUtc: Math.floor(Date.now() / 1000),
-          summary: useStats ? computeScorecard(trades) : null,
+          summary: useStats ? computeScorecard(trades, setupDefaultR) : null,
+          setupDefaultR,
           trades,
           sections
         },
@@ -401,6 +430,15 @@ export default function apply(ctx) {
     } else if (msg.type === "setOptions") {
       if (msg.format) format = String(msg.format);
       if (msg.includeSummaryStats !== undefined) includeSummaryStats = Boolean(msg.includeSummaryStats);
+      if (msg.setupDefaultR && typeof msg.setupDefaultR === "object") {
+        const clean = {};
+        for (const [k, v] of Object.entries(msg.setupDefaultR)) {
+          const n = Number(v);
+          if (Number.isFinite(n)) clean[String(k)] = n;
+        }
+        setupDefaultR = clean;
+        ctx.storage.set("setupDefaultR", setupDefaultR);
+      }
       ctx.storage.set("format", format);
       ctx.storage.set("includeSummaryStats", includeSummaryStats);
       pushState();

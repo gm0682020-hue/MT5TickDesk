@@ -755,7 +755,33 @@ fn test_quick_journal_blind_mode_and_export_center_stat_reveal() {
         );
     }
 
-    // Export Center computes stats & #1A1A1A SVG equity curve strictly on export
+    // 1. Without explicit R on TP, export-center must report Unknown (never assume +1R)
+    kernel
+        .dispatch_ui_message(
+            "export-center",
+            "export-panel",
+            json!({ "type": "export", "format": "html", "includeSummaryStats": true }),
+        )
+        .unwrap();
+    {
+        let saved = host.saved_files.lock().unwrap();
+        let html_bytes = saved
+            .get("save:mt5tickdesk_export.html")
+            .expect("HTML export written");
+        let html = String::from_utf8(html_bytes.clone()).unwrap();
+        assert!(html.contains("Win Rate"));
+        assert!(html.contains("50%"));
+        assert!(html.contains("Unknown"), "missing TP R must report Unknown, not assumed +1R");
+    }
+
+    // 2. With explicit per-setup default R configured, renders #1A1A1A SVG equity curve accurately
+    kernel
+        .dispatch_ui_message(
+            "export-center",
+            "export-panel",
+            json!({ "type": "setOptions", "setupDefaultR": { "Setup A": 3 } }),
+        )
+        .unwrap();
     kernel
         .dispatch_ui_message(
             "export-center",
@@ -773,6 +799,7 @@ fn test_quick_journal_blind_mode_and_export_center_stat_reveal() {
     assert!(html.contains("50%"));
     assert!(html.contains("Setup A"));
     assert!(html.contains("Setup B"));
+    assert!(html.contains("2R"), "expected accurate net +2R (3R win - 1R loss)");
     assert!(html.contains("#1A1A1A"), "expected #1A1A1A SVG equity stroke/fill");
     assert!(html.contains("2024-01-15"));
 }
