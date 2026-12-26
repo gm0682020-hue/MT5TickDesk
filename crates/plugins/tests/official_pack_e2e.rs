@@ -927,7 +927,7 @@ fn test_jump_slots_and_target_markers_non_pausing_hide() {
     kernel.activate_plugin("jump-slots").unwrap();
     kernel.activate_plugin("target-markers").unwrap();
 
-    // Verify jump-slots bar renders 12:00 / 13:00 / 14:00 + Next
+    // Verify jump-slots bar renders sleek single Next button (no Jump label / slot pill clutter)
     {
         let renders = host.ui_renders.lock().unwrap();
         let jump_render = renders
@@ -935,13 +935,7 @@ fn test_jump_slots_and_target_markers_non_pausing_hide() {
             .rev()
             .find(|(p, w, _)| p == "jump-slots" && w == "jump-bar")
             .expect("jump-bar rendered");
-        let labels: Vec<&str> = jump_render.2["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|c| c["label"].as_str())
-            .collect();
-        assert_eq!(labels, vec!["12:00", "13:00", "14:00", "Next 12:00"]);
+        assert_eq!(jump_render.2["label"].as_str(), Some("Next 12:00"));
     }
 
     // Trigger Next from 10:00 -> 12:00 NY_CLOSE_EET (10:00 UTC), then Next -> 13:00 (11:00 UTC), then Next -> 14:00 (12:00 UTC)
@@ -974,16 +968,7 @@ fn test_jump_slots_and_target_markers_non_pausing_hide() {
             .any(|(ns, obj)| ns == "target-markers" && obj["id"] == "ny-open" && obj["type"] == "vline"),
         "expected target-markers vline drawn before 14:25"
     );
-    assert!(
-        host.ui_renders
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(p, w, _)| p == "target-markers" && w == "marker-pill")
-            .is_some_and(|(_, _, spec)| spec["text"].as_str().unwrap_or("").contains("14:30")),
-        "expected target-markers countdown badge at 14:20"
-    );
+    // target-markers draws on MT5 chart without cluttering the Focus Bar dock
     assert_eq!(host.pause_calls.load(Ordering::SeqCst), 0);
 
     // At 14:25 EET (12:25 UTC = 1_705_321_500) -> HiddenPreTarget (vline deleted, ZERO pause calls!)

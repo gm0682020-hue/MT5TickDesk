@@ -1,48 +1,49 @@
 {
-    "id":  "export-center",
-    "name":  "Export Center",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Computes TradeMetrix KPIs and #1A1A1A equity curve strictly on export, producing offline HTML, CSV, Markdown, and JSON.",
-    "author":  "MT5TickDesk Official",
-    "permissions":  [
-                        "journal:read",
-                        "export:register",
-                        "fs:ask",
-                        "storage:own",
-                        "ui:slots"
-                    ],
-    "activation":  [
-                       "onSlot:settings.tabs",
-                       "onSlot:export.sections"
-                   ],
-    "inject":  [
-                   "journal@1"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  500
-               },
-    "contributes":  {
-                        "ui":  [
-                                   {
-                                       "id":  "export-panel",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "iframe",
-                                       "entry":  "widget.html",
-                                       "title":  "Export"
-                                   },
-                                   {
-                                       "id":  "export-summary",
-                                       "slot":  "export.sections",
-                                       "mode":  "declarative",
-                                       "title":  "Export"
-                                   }
-                               ]
-                    },
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/export-center",
-    "icon":  "assets/icon.svg",
-    "usageGuide":  "Open Studio -\u003e Export to generate a self-contained HTML report (statistics live strictly in export, never during blind replay), CSV, JSON, or Markdown."
+  "id": "export-center",
+  "name": "Export Center",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Computes TradeMetrix KPIs and #1A1A1A equity curve strictly on export, producing offline HTML, CSV, Markdown, and JSON.",
+  "author": "MT5TickDesk Official",
+  "permissions": [
+    "journal:read",
+    "export:register",
+    "fs:ask",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onSlot:settings.tabs",
+    "onSlot:export.sections"
+  ],
+  "inject": [
+    "journal@1"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 500
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "export-panel",
+        "slot": "settings.tabs",
+        "mode": "iframe",
+        "entry": "widget.html",
+        "title": "Export"
+      },
+      {
+        "id": "export-summary",
+        "slot": "export.sections",
+        "mode": "declarative",
+        "title": "Export"
+      }
+    ]
+  },
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/export-center",
+  "icon": "assets/icon.svg",
+  "usageGuide": "Open Studio -> Export to generate a self-contained HTML report (statistics live strictly in export, never during blind replay), CSV, JSON, or Markdown.",
+  "cover": "assets/preview.png"
 }

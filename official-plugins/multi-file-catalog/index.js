@@ -173,21 +173,7 @@ export default function apply(ctx) {
   const getCatalog = () => buildStitchEntries(files);
 
   const renderBar = () => {
-    const entries = getCatalog();
-    const active = entries.find((e) => e.symbol === activeSymbol);
-    const label = active
-      ? `${active.symbol} · ${active.segments.length}f`
-      : entries.length > 0
-        ? `Catalog (${entries.length})`
-        : "Catalog";
-    ctx.ui.render("catalog-pill", {
-      kind: "button",
-      id: "catalog-open-btn",
-      label,
-      title: "Add or stitch split .ctf tick archives",
-      variant: "ghost",
-      action: "add-file"
-    });
+    // Catalog lives in Settings -> Catalog to keep the Focus Bar ultra-clean during backtesting.
   };
 
   const pushWidgetState = () => {

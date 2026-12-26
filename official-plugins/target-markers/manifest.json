@@ -1,67 +1,68 @@
 {
-    "id":  "target-markers",
-    "name":  "Target Candle Markers",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Pre-marks target times (14:30) and hides them N minutes prior (14:25) without ever pausing replay.",
-    "author":  "MT5TickDesk Official",
-    "permissions":  [
-                        "data:read",
-                        "chart:draw",
-                        "time:read",
-                        "storage:own",
-                        "ui:slots"
-                    ],
-    "activation":  [
-                       "onStartup",
-                       "onSessionOpen",
-                       "onSlot:bar.center",
-                       "onSlot:settings.tabs"
-                   ],
-    "inject":  [
-                   "time.projector?"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  250
-               },
-    "contributes":  {
-                        "ui":  [
-                                   {
-                                       "id":  "marker-pill",
-                                       "slot":  "bar.center",
-                                       "mode":  "declarative",
-                                       "title":  "Target Marker"
-                                   },
-                                   {
-                                       "id":  "marker-settings",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "declarative",
-                                       "title":  "Target Markers"
-                                   }
-                               ],
-                        "settingsSchema":  {
-                                               "type":  "object",
-                                               "properties":  {
-                                                                  "targetTime":  {
-                                                                                     "type":  "string",
-                                                                                     "default":  "14:30"
-                                                                                 },
-                                                                  "hideMinutesBefore":  {
-                                                                                            "type":  "integer",
-                                                                                            "minimum":  0,
-                                                                                            "maximum":  240,
-                                                                                            "default":  5
-                                                                                        },
-                                                                  "pauseOnHide":  {
-                                                                                      "const":  false
-                                                                                  }
-                                                              }
-                                           }
-                    },
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/target-markers",
-    "icon":  "assets/icon.svg",
-    "usageGuide":  "Marks a target HH:MM candle with a vertical line that hides automatically N minutes before arrival (default 5 min) without pausing replay."
+  "id": "target-markers",
+  "name": "Target Candle Markers",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Pre-marks target times (14:30) and hides them N minutes prior (14:25) without ever pausing replay.",
+  "author": "MT5TickDesk Official",
+  "permissions": [
+    "data:read",
+    "chart:draw",
+    "time:read",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onStartup",
+    "onSessionOpen",
+    "onSlot:bar.center",
+    "onSlot:settings.tabs"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "marker-pill",
+        "slot": "bar.center",
+        "mode": "declarative",
+        "title": "Target Marker"
+      },
+      {
+        "id": "marker-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Target Markers"
+      }
+    ],
+    "settingsSchema": {
+      "type": "object",
+      "properties": {
+        "targetTime": {
+          "type": "string",
+          "default": "14:30"
+        },
+        "hideMinutesBefore": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 240,
+          "default": 5
+        },
+        "pauseOnHide": {
+          "const": false
+        }
+      }
+    }
+  },
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/target-markers",
+  "icon": "assets/icon.svg",
+  "usageGuide": "Marks a target HH:MM candle with a vertical line that hides automatically N minutes before arrival (default 5 min) without pausing replay.",
+  "cover": "assets/preview.png"
 }

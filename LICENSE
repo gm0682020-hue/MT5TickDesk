@@ -133,3 +133,31 @@ of your licenses.
 ---
 
 Required Notice: Copyright (c) 2026 MT5TickDesk Author (https://github.com/gm0682020-hue/MT5TickDesk)
+
+---
+
+# Additional Terms — Brand, Anti-Promotion, Redistribution & Official-Link-Only Addendum
+
+> **Note:** These Additional Terms apply strictly to the **MT5TickDesk Core** (all directories governed by the PolyForm Noncommercial License 1.0.0 above, plus the MT5TickDesk name, logos, icons, official binaries, installers, UI assets, screenshots, and brand identity). They **do not** restrict the separate **MIT License** granted solely for the plugin system, SDK, schemas, templates, and official plugins listed in `NOTICE`. To the extent these Additional Terms impose stricter conditions than PolyForm Noncommercial 1.0.0, **these Additional Terms prevail** for the MT5TickDesk Core. (This notice represents the project author's licensing terms, not formal legal counsel.)
+
+## 1. Absolute Prohibition on Commercial, Broker & Promotional Use
+Without prior express **written permission** signed by the MT5TickDesk Author, **no** individual, company, brokerage, introducing broker (IB), proprietary trading firm ("prop firm"), fintech vendor, liquidity provider, trading academy, educator, course creator, signal provider, Discord/Telegram group operator, content creator, influencer, affiliate marketer, or any other third party may use MT5TickDesk (including its source code, compiled binaries, installer packages, UI, screenshots, screen recordings, name, icons, logos, or brand identity) to:
+
+- Advertise, market, promote, sponsor, endorse, or drive customer acquisition for any broker, prop firm, trading platform, account challenge, funded account program, affiliate link, referral code, IB rebate, paid community, mentorship, course, signal service, EA/bot store, indicator marketplace, or commercial product/service;
+- Include MT5TickDesk in promotional bundles, "starter packs," welcome bonuses, deposit incentives, giveaways, contests, raffles, or gated lead-generation funnels (such as requiring email sign-up, account opening, KYC, Telegram/Discord joins, or payment to obtain access or download links);
+- White-label, rebrand, strip or alter copyright/attribution notices, present MT5TickDesk as their own product or exclusive tool, or imply any official partnership, sponsorship, affiliation, or endorsement by the MT5TickDesk Author;
+- Sell, lease, rent, sublicense, host as a paid/monetized SaaS/cloud workspace, or charge fees for installing, configuring, distributing, or providing bundled copies of MT5TickDesk.
+
+## 2. Official-Link-Only Sharing & Prohibition on Re-Hosting / Mirroring
+- The **sole permitted way** to publicly introduce, recommend, share, or refer others to MT5TickDesk is by sharing a **direct, unmodified hyperlink** to the official GitHub repository page:
+
+  **`https://github.com/gm0682020-hue/MT5TickDesk`**
+
+- Anyone may casually mention or share that direct official GitHub link purely for informational or personal community sharing, **provided** it is **not** tied to any commercial promotion, brokerage/prop-firm advertisement, affiliate/referral link, redirect shortener hiding the destination, sponsorship, or lead-capture gate.
+- Mirroring, re-hosting, re-uploading, or redistributing MT5TickDesk installers, binaries, or modified builds on third-party download portals, broker client areas, cloud drives, Telegram channels, Discord servers, or separate websites is **prohibited** without prior written permission from the author.
+
+## 3. Dual-License Separation (MIT Plugin Ecosystem Preserved)
+Independent components explicitly marked **MIT License** in `NOTICE` (`crates/plugins/`, `official-plugins/*`, `template-plugin/`, `schema/`, `mt5tickdesk-sdk.d.ts`, `scripts/pack-plugins.*`, and `docs/plugins/`) remain licensed strictly under their respective MIT licenses. Third parties using MIT-licensed plugin code must still **not** use the MT5TickDesk Core, official binaries, name, logos, or brand for promotion, brokerage advertising, or implied endorsement.
+
+## 4. Enforcement & Contact
+Any unauthorized commercial, promotional, broker, influencer, affiliate, bundling, or re-hosting use immediately voids permission under these Additional Terms for the offending party unless cured in writing with the author within 14 days of notice. Requests for written commercial or educational exceptions must be submitted via the official repository (`https://github.com/gm0682020-hue/MT5TickDesk`).

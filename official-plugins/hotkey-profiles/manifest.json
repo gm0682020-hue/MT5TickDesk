@@ -1,59 +1,60 @@
 {
-    "id":  "hotkey-profiles",
-    "name":  "Hotkey Profiles",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Dynamic keyboard shortcut hub aggregating actions from all active plugins (1=Sell, 2=Buy, A=TP, S=SL, D=BE, Enter=Save, CapsLock=Snap when focused).",
-    "summary":  "Central profile \u0026 conflict-free keybind editor for core and every plugin registering actions via ctx.hotkeys.",
-    "usageGuide":  "Switch profiles or click any row to rebind. Every plugin that registers actions appears automatically below.",
-    "author":  "MT5TickDesk Official",
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/hotkey-profiles",
-    "icon":  "assets/icon.svg",
-    "permissions":  [
-                        "hotkey:register",
-                        "replay:control",
-                        "data:read",
-                        "storage:own",
-                        "ui:slots"
-                    ],
-    "activation":  [
-                       "onStartup",
-                       "onSlot:settings.tabs"
-                   ],
-    "inject":  [
-                   "time.projector?"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  250
-               },
-    "contributes":  {
-                        "commands":  [
-                                         {
-                                             "id":  "hotkeys.play-pause",
-                                             "title":  "Play / Pause Replay",
-                                             "defaultHotkey":  "Space"
-                                         },
-                                         {
-                                             "id":  "hotkeys.step-tick",
-                                             "title":  "Step +1 Tick",
-                                             "defaultHotkey":  "."
-                                         },
-                                         {
-                                             "id":  "hotkeys.step-bar",
-                                             "title":  "Step +1 Bar (M5)",
-                                             "defaultHotkey":  "Shift+."
-                                         }
-                                     ],
-                        "ui":  [
-                                   {
-                                       "id":  "hotkey-settings",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "declarative",
-                                       "title":  "Hotkeys"
-                                   }
-                               ]
-                    }
+  "id": "hotkey-profiles",
+  "name": "Hotkey Profiles",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Dynamic keyboard shortcut hub aggregating actions from all active plugins (1=Sell, 2=Buy, A=TP, S=SL, D=BE, Enter=Save, CapsLock=Snap when focused).",
+  "summary": "Central profile & conflict-free keybind editor for core and every plugin registering actions via ctx.hotkeys.",
+  "usageGuide": "Switch profiles or click any row to rebind. Every plugin that registers actions appears automatically below.",
+  "author": "MT5TickDesk Official",
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/hotkey-profiles",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    "hotkey:register",
+    "replay:control",
+    "data:read",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onStartup",
+    "onSlot:settings.tabs"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "hotkeys.play-pause",
+        "title": "Play / Pause Replay",
+        "defaultHotkey": "Space"
+      },
+      {
+        "id": "hotkeys.step-tick",
+        "title": "Step +1 Tick",
+        "defaultHotkey": "."
+      },
+      {
+        "id": "hotkeys.step-bar",
+        "title": "Step +1 Bar (M5)",
+        "defaultHotkey": "Shift+."
+      }
+    ],
+    "ui": [
+      {
+        "id": "hotkey-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Hotkeys"
+      }
+    ]
+  },
+  "cover": "assets/preview.png"
 }

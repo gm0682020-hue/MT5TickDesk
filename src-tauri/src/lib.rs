@@ -174,10 +174,13 @@ pub fn run() {
                                         Some(serde_json::json!({ "commandId": cmd_id })),
                                         None,
                                     );
-                                    let _ = st.kernel.dispatch_command(&cmd_id, serde_json::Value::Null);
-                                    st.kernel.emit_action(
-                                        "hotkey.pressed",
-                                        &serde_json::json!({ "commandId": cmd_id, "key": "CapsLock" }),
+                                    let _ = st.shared.dispatch_hotkey_event(
+                                        &st.kernel,
+                                        "CapsLock",
+                                        false,
+                                        false,
+                                        false,
+                                        &cmd_id,
                                     );
                                 }
                             }
@@ -196,6 +199,16 @@ pub fn run() {
 
             // Publish exe path + desktop heartbeat for MT5 CleanReplayBridge.ex5 auto-launch
             state.write_desktop_install_path();
+
+            // Spawn smart Win32 Z-order watcher:
+            //   MT5 or MT5TickDesk focused -> on top of MT5
+            //   MT5 minimized              -> stay visible
+            //   Other unrelated app focused -> drop cleanly behind active window
+            win32_anchor::spawn_smart_z_order_watcher(
+                state.shared.smart_z_order.clone(),
+                handle.clone(),
+                state.pump_stop.clone(),
+            );
 
             // Spawn background replay + mailbox + timer pump (20 ms tick)
             let pump_handle = handle.clone();
@@ -289,6 +302,7 @@ pub fn run() {
             commands::memory_governor_get,
             commands::input_focus_set,
             commands::hotkey_list_dynamic,
+            commands::hotkey_dispatch_local,
             commands::dock_toast_show,
             commands::dock_toast_hide,
             commands::workspace_status,
@@ -309,6 +323,7 @@ pub fn run() {
             commands::plugin_preview_remote,
             commands::plugin_install_remote,
             commands::plugin_icon_data_url,
+            commands::plugin_asset_data_url,
             commands::journal_commit_trade_hook,
             commands::jump_emit_hook,
             commands::journal_window_toggle,

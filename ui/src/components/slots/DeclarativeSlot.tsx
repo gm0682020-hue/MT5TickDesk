@@ -111,7 +111,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
     }
 
     case 'button': {
-      const variantClass =
+        const variantClass =
         node.variant === 'primary'
           ? 'bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] border-transparent'
           : node.variant === 'ghost'
@@ -130,8 +130,8 @@ const RenderNode: React.FC<RenderNodeProps> = ({ node, compact, onInteract }) =>
             })
           }
           className={`inline-flex items-center justify-center ${
-            compact ? 'h-6 px-1.5 text-[11px]' : 'h-8 px-2.5 text-xs'
-          } rounded-md border font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${variantClass}`}
+            compact ? 'h-7 px-2.5 text-xs' : 'h-8 px-2.5 text-xs'
+          } rounded-lg border font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${variantClass}`}
         >
           {node.label}
         </button>

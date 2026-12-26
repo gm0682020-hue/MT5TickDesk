@@ -62,6 +62,35 @@
   </div>
 
   <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+      <strong>Right-Edge Dock Stripe Watchlist</strong>
+      <span class="muted" style="font-size:11px;">Marks dock edge when matched on active replay day</span>
+    </div>
+    <div id="watchList" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+    <div class="row">
+      <input id="wKw" type="text" placeholder="Keyword (e.g. Non-Farm, CPI, FOMC)" style="height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--cr-border,#E5E7EB);font-size:12px;flex:1;min-width:160px;" />
+      <select id="wCcy">
+        <option value="ALL">ALL</option>
+        <option value="USD">USD</option>
+        <option value="EUR">EUR</option>
+        <option value="GBP">GBP</option>
+        <option value="JPY">JPY</option>
+        <option value="CAD">CAD</option>
+        <option value="AUD">AUD</option>
+        <option value="CHF">CHF</option>
+        <option value="NZD">NZD</option>
+      </select>
+      <select id="wImp">
+        <option value="4">High</option>
+        <option value="3">Med+</option>
+        <option value="0">Any</option>
+      </select>
+      <input id="wColor" type="color" value="#DC2626" title="Stripe color" style="height:30px;width:36px;padding:2px;border-radius:8px;border:1px solid var(--cr-border,#E5E7EB);background:var(--cr-surface,#FFFFFF);cursor:pointer;" />
+      <button class="btn btn-primary" id="btnAddWatch" type="button">Add</button>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="row" style="margin-bottom:8px;">
       <select id="fltCcy">
         <option value="ALL">All Currencies</option>
@@ -117,6 +146,21 @@
         document.getElementById("chkLines").checked = Boolean(state.filters.drawVlines);
       }
 
+      const wlEl = document.getElementById("watchList");
+      const wl = Array.isArray(state.watchlist) ? state.watchlist : [];
+      if (wlEl) {
+        wlEl.innerHTML = wl.length === 0
+          ? '<span class="muted">No watched events configured.</span>'
+          : wl.map((w) => `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;border:1px solid var(--cr-border,#E5E7EB);background:var(--cr-surface-inset,#F9FAFB);font-size:11px;">
+              <span style="width:8px;height:8px;border-radius:999px;background:${esc(w.color || "#DC2626")};"></span>
+              <strong>${esc(w.currency || "ALL")}</strong> ${esc(w.keyword || "")}
+              <button type="button" data-rm="${esc(w.id)}" title="Remove" style="border:none;background:transparent;color:var(--cr-muted,#6B7280);cursor:pointer;padding:0 2px;font-weight:700;">&times;</button>
+            </span>`).join("");
+        wlEl.querySelectorAll("button[data-rm]").forEach((btn) => {
+          btn.addEventListener("click", () => post({ type: "removeWatch", id: btn.getAttribute("data-rm") }));
+        });
+      }
+
       const body = document.getElementById("evBody");
       const list = Array.isArray(state.events) ? state.events : [];
       if (list.length === 0) {
@@ -138,6 +182,20 @@
       post({ type: "import", options: { sourceTz: document.getElementById("srcTz").value } });
     });
     document.getElementById("btnClear").addEventListener("click", () => post({ type: "clearCache" }));
+    document.getElementById("btnAddWatch").addEventListener("click", () => {
+      const kw = document.getElementById("wKw").value.trim();
+      if (!kw) return;
+      post({
+        type: "addWatch",
+        item: {
+          keyword: kw,
+          currency: document.getElementById("wCcy").value,
+          minImpact: Number(document.getElementById("wImp").value),
+          color: document.getElementById("wColor").value
+        }
+      });
+      document.getElementById("wKw").value = "";
+    });
     const pushFilters = () => post({
       type: "setFilters",
       filters: {

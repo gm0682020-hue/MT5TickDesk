@@ -126,6 +126,7 @@ export default function apply(ctx) {
   let newSetupMode = "multi";
   let undoSnapshot = null;
   let undoTimer = null;
+  let dynamicCmdDisposers = [];
 
   const persist = () => {
     ctx.storage.set("schema", schema);
@@ -184,11 +185,15 @@ export default function apply(ctx) {
     }
   };
 
-  // Register dynamic setup + direction + outcome hotkeys so Hotkey Profiles stays 100% live!
+  // Register dynamic setup + direction + outcome hotkeys & command handlers
   const registerDynamicHotkeys = () => {
-    if (!ctx.hotkeys || typeof ctx.hotkeys.register !== "function") return;
+    for (const d of dynamicCmdDisposers) {
+      try { d(); } catch (_e) { /* ignore */ }
+    }
+    dynamicCmdDisposers = [];
     for (const d of schema.directions) {
-      if (d.key) {
+      dynamicCmdDisposers.push(ctx.command(`journal.dir.${d.id}`, () => handleDirectionKey(d.id)));
+      if (d.key && ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
         ctx.hotkeys.register({
           id: `journal.dir.${d.id}`,
           label: `Journal: ${d.label}`,
@@ -199,7 +204,8 @@ export default function apply(ctx) {
       }
     }
     for (const st of schema.setups) {
-      if (st.key) {
+      dynamicCmdDisposers.push(ctx.command(`journal.setup.${st.id}`, () => handleSetupKey(st)));
+      if (st.key && ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
         ctx.hotkeys.register({
           id: `journal.setup.${st.id}`,
           label: `Journal: ${st.label} (${st.mode})`,
@@ -210,7 +216,8 @@ export default function apply(ctx) {
       }
     }
     for (const o of schema.outcomes) {
-      if (o.key) {
+      dynamicCmdDisposers.push(ctx.command(`journal.res.${o.id}`, () => handleOutcomeKey(o.id)));
+      if (o.key && ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
         ctx.hotkeys.register({
           id: `journal.res.${o.id}`,
           label: `Journal: ${o.label}`,
@@ -220,13 +227,29 @@ export default function apply(ctx) {
         });
       }
     }
-    ctx.hotkeys.register({
-      id: "journal.save",
-      label: "Journal: Commit / Save Trade",
-      group: "Quick Journal",
-      defaultKey: "Enter",
-      allowInCollapsed: true
-    });
+    if (ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
+      ctx.hotkeys.register({
+        id: "journal.save",
+        label: "Journal: Commit / Save Trade",
+        group: "Quick Journal",
+        defaultKey: "Enter",
+        allowInCollapsed: true
+      });
+      ctx.hotkeys.register({
+        id: "journal.cancel",
+        label: "Journal: Cancel / Reset Draft",
+        group: "Quick Journal",
+        defaultKey: "Escape",
+        allowInCollapsed: true
+      });
+      ctx.hotkeys.register({
+        id: "journal.undo",
+        label: "Journal: Undo Last Trade",
+        group: "Quick Journal",
+        defaultKey: "Ctrl+Z",
+        allowInCollapsed: true
+      });
+    }
   };
 
   // Strict Blind Mode live view: zero win-rate, counts, streaks, or equity fields!
@@ -267,14 +290,8 @@ export default function apply(ctx) {
   };
 
   const renderToggle = () => {
-    const dt = getReplayDate();
-    ctx.ui.render("journal-toggle", {
-      kind: "badge",
-      id: "journal-date-pill",
-      text: dt === "---- -- --" ? "-- --" : dt.slice(5, 10),
-      title: `Active replay date: ${dt} (stamped on every logged trade)`,
-      tone: "neutral"
-    });
+    // Date is now displayed directly beside the replay clock on the top row of FocusBar
+    // (no duplicate bottom-row date pill).
   };
 
   const renderSettings = () => {
@@ -594,12 +611,22 @@ export default function apply(ctx) {
     }
   });
 
-  ctx.command("journal.dir.sell", () => handleDirectionKey(schema.directions[0].id));
-  ctx.command("journal.dir.buy", () => handleDirectionKey(schema.directions[1].id));
-  ctx.command("journal.res.tp", () => handleOutcomeKey(schema.outcomes[0].id));
-  ctx.command("journal.res.sl", () => handleOutcomeKey(schema.outcomes[1].id));
-  ctx.command("journal.res.be", () => handleOutcomeKey(schema.outcomes[2].id));
-  ctx.command("journal.cancel", () => resetDraft("command-cancel"));
+  const handleKeyEvent = (evt) => {
+    if (!evt) return false;
+    const k = normKey(evt.key);
+    if (evt.ctrl && k === "Z") { undoLast(); return true; }
+    if (k === "ESCAPE" || k === "ESC") { resetDraft("hotkey-esc"); pushLiveView(); return true; }
+    if (k === "ENTER" || k === "RETURN") { handleEnterCommit(); return true; }
+    const d = schema.directions.find((x) => x.key === k);
+    if (d) { handleDirectionKey(d.id); return true; }
+    const st = schema.setups.find((x) => x.key === k);
+    if (st) { handleSetupKey(st); return true; }
+    const o = schema.outcomes.find((x) => x.key === k);
+    if (o) { handleOutcomeKey(o.id); return true; }
+    return false;
+  };
+
+  ctx.command("journal.cancel", () => { resetDraft("command-cancel"); pushLiveView(); });
   ctx.command("journal.save", (args) => {
     if (args && typeof args === "object" && args.direction) {
       addTrade(args);
@@ -612,21 +639,13 @@ export default function apply(ctx) {
   ctx.command("journal.undo", undoLast);
 
   ctx.on("hotkey.pressed", (evt) => {
-    if (!evt) return;
-    const k = normKey(evt.key);
-    if (k === "ESCAPE" || k === "ESC") { resetDraft("hotkey-esc"); return; }
-    if (k === "ENTER" || k === "RETURN") { handleEnterCommit(); return; }
-    const d = schema.directions.find((x) => x.key === k);
-    if (d) { handleDirectionKey(d.id); return; }
-    const st = schema.setups.find((x) => x.key === k);
-    if (st) { handleSetupKey(st); return; }
-    const o = schema.outcomes.find((x) => x.key === k);
-    if (o) { handleOutcomeKey(o.id); }
+    handleKeyEvent(evt);
   });
 
   ctx.ui.onMessage("journal-drawer", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "ready" || msg.type === "refresh") pushLiveView();
+    else if (msg.type === "hotkey") handleKeyEvent(msg);
     else if (msg.type === "addTrade") addTrade(msg.payload || {});
     else if (msg.type === "editTrade") editTrade(msg.payload || {});
     else if (msg.type === "deleteTrade") deleteTrade(msg.id);
@@ -717,6 +736,10 @@ export default function apply(ctx) {
     renderRail();
     renderSettings();
     return () => {
+      for (const d of dynamicCmdDisposers) {
+        try { d(); } catch (_e) { /* ignore */ }
+      }
+      dynamicCmdDisposers = [];
       if (undoTimer !== null) {
         ctx.clearTimeout(undoTimer);
         undoTimer = null;

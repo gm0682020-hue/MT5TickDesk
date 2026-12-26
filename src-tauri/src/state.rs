@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::capslock_hook::CapsLockGuardState;
+use crate::win32_anchor::SmartZOrderState;
 use crate::host_api::AppHostApi;
 use crate::trace::EventTracer;
 use crate::windows_mgr::SiblingWindowManager;
@@ -207,7 +208,7 @@ impl Default for WindowPrefs {
             collapsed: false,
             drawer_layout: DrawerLayout::Stacked,
             anchored: false,
-            topmost: true,
+            topmost: false,
             focus_x: None,
             focus_y: None,
         }
@@ -373,7 +374,7 @@ impl Default for AppSettings {
             last_warmup_days: 7,
             journal_x: None,
             journal_y: None,
-            journal_topmost: true,
+            journal_topmost: false,
             workspace_root: None,
             auto_save_interval_sec: default_auto_save_sec(),
             keep_backups: default_keep_backups(),
@@ -431,6 +432,7 @@ pub struct AppShared {
     pub workspace: Mutex<WorkspaceManager>,
     pub windows_mgr: Arc<SiblingWindowManager>,
     pub capslock_guard: CapsLockGuardState,
+    pub smart_z_order: SmartZOrderState,
     pub dynamic_hotkeys: Mutex<HashMap<String, DynamicHotkeyEntry>>,
     pub app_handle: Mutex<Option<tauri::AppHandle>>,
     pub icon_cache_dir: PathBuf,
@@ -479,6 +481,7 @@ impl AppShared {
         ws.set_auto_save(settings.auto_save_interval_sec, settings.keep_backups);
         let windows_mgr = Arc::new(SiblingWindowManager::new());
         let capslock_guard = CapsLockGuardState::default();
+        let smart_z_order = SmartZOrderState::default();
         let disabled_plugins = load_disabled_set(&config_dir);
         let fs_tokens = FsAskTokenRegistry::new();
         load_fs_grants(&config_dir, &fs_tokens);
@@ -519,6 +522,7 @@ impl AppShared {
             workspace: Mutex::new(ws),
             windows_mgr,
             capslock_guard,
+            smart_z_order,
             dynamic_hotkeys: Mutex::new(HashMap::new()),
             app_handle: Mutex::new(None),
             icon_cache_dir,
@@ -1005,6 +1009,76 @@ impl AppShared {
         self.sync_hotkeys_for_plugins(&active_ids)
     }
 
+    /// Unified single-dispatch hotkey router used by MT5 `CleanReplayHelper`,
+    /// Windows `CapsLock` hook, and local desktop `keydown`.
+    /// Calls `kernel.dispatch_command` first; ONLY emits `hotkey.pressed` if
+    /// no command handler handled the keystroke (eliminates double-fire toggling!).
+    pub fn dispatch_hotkey_event(
+        &self,
+        kernel: &PluginKernel,
+        raw_key: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        explicit_command_id: &str,
+    ) -> bool {
+        let key_norm = {
+            let t = raw_key.trim();
+            if t == " " || t.eq_ignore_ascii_case("space") {
+                "Space".to_string()
+            } else if t.eq_ignore_ascii_case("esc") || t.eq_ignore_ascii_case("escape") {
+                "Escape".to_string()
+            } else if t.eq_ignore_ascii_case("return") || t.eq_ignore_ascii_case("enter") {
+                "Enter".to_string()
+            } else if t.len() == 1 {
+                t.to_ascii_uppercase()
+            } else {
+                t.to_string()
+            }
+        };
+
+        let mut cmd_id = explicit_command_id.trim().to_string();
+        if cmd_id.is_empty() {
+            let cache = self.hotkeys_cache.lock().unwrap();
+            if let Some(found) = cache.iter().find(|b| {
+                let bk = b.key.trim();
+                let bk_norm = if bk == " " || bk.eq_ignore_ascii_case("space") {
+                    "Space".to_string()
+                } else if bk.eq_ignore_ascii_case("esc") || bk.eq_ignore_ascii_case("escape") {
+                    "Escape".to_string()
+                } else if bk.eq_ignore_ascii_case("return") || bk.eq_ignore_ascii_case("enter") {
+                    "Enter".to_string()
+                } else if bk.len() == 1 {
+                    bk.to_ascii_uppercase()
+                } else {
+                    bk.to_string()
+                };
+                bk_norm.eq_ignore_ascii_case(&key_norm)
+                    && b.ctrl == ctrl
+                    && b.shift == shift
+                    && b.alt == alt
+            }) {
+                cmd_id = found.command_id.clone();
+            }
+        }
+
+        if !cmd_id.is_empty() && kernel.dispatch_command(&cmd_id, Value::Null).is_ok() {
+            return true;
+        }
+
+        kernel.emit_action(
+            "hotkey.pressed",
+            &json!({
+                "commandId": cmd_id,
+                "key": key_norm,
+                "ctrl": ctrl,
+                "shift": shift,
+                "alt": alt,
+            }),
+        );
+        !cmd_id.is_empty()
+    }
+
     pub fn find_widget_slot(&self, plugin_id: &str, widget_id: &str) -> Option<String> {
         let manifests = self.manifests.lock().unwrap();
         manifests.get(plugin_id).and_then(|m| {
@@ -1037,7 +1111,8 @@ impl AppState {
         }
     }
 
-    /// Seeds bundled `default_news.crnews` into `news-calendar` storage if absent/empty.
+    /// Seeds bundled `default_news.crnews` into `news-calendar` storage if absent/empty
+    /// or still on the pre-v2.1.1 inverted-impact cache.
     pub fn seed_default_news_cache(&self) {
         let Ok(dst) = self
             .shared
@@ -1045,7 +1120,15 @@ impl AppState {
         else {
             return;
         };
-        if dst.is_file() && fs::metadata(&dst).map(|m| m.len() >= 16).unwrap_or(false) {
+        let marker = self
+            .shared
+            .storage_dir
+            .join("news-calendar")
+            .join(".impact_v2_fixed");
+        let existing_len = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+        let is_missing = !dst.is_file() || existing_len < 16;
+        let needs_impact_fix = !marker.is_file() && existing_len == 2_403_222;
+        if !is_missing && !needs_impact_fix {
             return;
         }
         let mut candidates = vec![self
@@ -1078,6 +1161,7 @@ impl AppState {
             if let Ok(bytes) = fs::read(&src) {
                 if bytes.len() >= 16 {
                     let _ = cleanreplay_core::seams::atomic_write_path(&dst, &bytes);
+                    let _ = cleanreplay_core::seams::atomic_write_path(&marker, b"v2");
                 }
             }
         }
@@ -1361,19 +1445,14 @@ impl AppState {
         }
 
         for hk in hotkeys {
-            self.kernel.emit_action(
-                "hotkey.pressed",
-                &json!({
-                    "commandId": hk.command_id,
-                    "key": hk.key,
-                    "ctrl": hk.ctrl,
-                    "shift": hk.shift,
-                    "alt": hk.alt,
-                }),
+            self.shared.dispatch_hotkey_event(
+                &self.kernel,
+                &hk.key,
+                hk.ctrl,
+                hk.shift,
+                hk.alt,
+                &hk.command_id,
             );
-            if !hk.command_id.is_empty() {
-                let _ = self.kernel.dispatch_command(&hk.command_id, Value::Null);
-            }
         }
 
         for err in errors {
@@ -1496,11 +1575,24 @@ impl AppState {
                 .last_desktop_hb_ms
                 .store(elapsed.max(1), Ordering::Relaxed);
             self.write_desktop_heartbeat();
-            let mt5_hwnd = crate::win32_anchor::find_mt5_main_hwnd().unwrap_or(0);
+            let (mt5_hwnd, mt5_pid) =
+                crate::win32_anchor::find_mt5_main_window().unwrap_or((0, 0));
             self.shared
                 .capslock_guard
                 .mt5_hwnd
                 .store(mt5_hwnd, Ordering::Relaxed);
+            self.shared
+                .capslock_guard
+                .mt5_pid
+                .store(mt5_pid, Ordering::Relaxed);
+            self.shared
+                .smart_z_order
+                .mt5_hwnd
+                .store(mt5_hwnd, Ordering::Relaxed);
+            self.shared
+                .smart_z_order
+                .mt5_pid
+                .store(mt5_pid, Ordering::Relaxed);
             self.shared.logger.update_replay_context(
                 Some(i64::from(snapshot_after.utc_sec)),
                 None,

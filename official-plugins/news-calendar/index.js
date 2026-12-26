@@ -40,6 +40,15 @@ function packCcy(ccyStr) {
   );
 }
 
+function normFfBinImpact(raw) {
+  // Forex Factory simulator_ff_events.bin stores 1=High, 2=Medium, 3=Low, 0=None/Holiday
+  if (raw <= 0) return IMPACT.none;
+  if (raw === 1) return IMPACT.high;
+  if (raw === 2) return IMPACT.medium;
+  if (raw === 3) return IMPACT.low;
+  return IMPACT.low;
+}
+
 function normImpact(raw, isMt5Importance) {
   if (typeof raw === "number") {
     if (isMt5Importance) {
@@ -622,13 +631,22 @@ export default function apply(ctx) {
   };
 
   const renderPill = (upcoming) => {
+    const shortTitle = upcoming
+      ? upcoming.title
+          .replace(/\bEmployment Change\b/i, "NFP")
+          .replace(/\bUnemployment Rate\b/i, "Unemp")
+          .replace(/\bGoods Trade Balance\b/i, "Trade")
+          .replace(/\bFederal Funds Rate\b/i, "FOMC Rate")
+          .slice(0, 12)
+          .trim()
+      : "";
     ctx.ui.render("news-pill", {
       kind: "button",
       id: "news-next-pill",
       label: upcoming
-        ? `${upcoming.currency} ${upcoming.title.slice(0, 10).trim()} ${upcoming.chart_hms}`
+        ? `${upcoming.currency} ${shortTitle} ${upcoming.chart_hms}`
         : index
-          ? `News (${index.count.toLocaleString()})`
+          ? "News"
           : "News",
       title: upcoming
         ? `Upcoming news: ${upcoming.currency} ${upcoming.title} at ${upcoming.chart_hms} — click to open News schedule`
@@ -808,7 +826,7 @@ export default function apply(ctx) {
             tsUtc,
             PRECISION.exact,
             ccyRes.str,
-            normImpact(impactRaw, false),
+            normFfBinImpact(impactRaw),
             cleanStr(nameRes.str) || "Event",
             cleanStr(actRes.str),
             cleanStr(fcRes.str),

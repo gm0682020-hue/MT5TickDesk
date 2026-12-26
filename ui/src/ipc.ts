@@ -517,6 +517,10 @@ export const ipc = {
   }) => tauriInvoke<PluginInspectorSnapshot>('plugin_install_remote', params),
   pluginIconDataUrl: (pluginId: string) =>
     tauriInvoke<string | null>('plugin_icon_data_url', { pluginId }),
+  pluginAssetDataUrl: (pluginId: string, relPath: string) =>
+    tauriInvoke<string | null>('plugin_asset_data_url', { pluginId, relPath }),
+  hotkeyDispatchLocal: (key: string, ctrl: boolean, shift: boolean, alt: boolean) =>
+    tauriInvoke<boolean>('hotkey_dispatch_local', { key, ctrl, shift, alt }),
   pluginUninstall: (pluginId: string) =>
     tauriInvoke<null>('plugin_uninstall', { pluginId }),
   pluginInspector: (pluginId?: string) =>

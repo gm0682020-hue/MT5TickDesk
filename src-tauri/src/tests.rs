@@ -818,6 +818,111 @@ fn test_set_hotkeys_sync_on_startup_reload_and_rebind() {
 }
 
 #[test]
+fn test_single_dispatch_hotkey_fsm_and_v20_migration() {
+    let tmp = TempDir::new("hk_fsm");
+    let app_data = tmp.path.join("appdata");
+    let plugins_dir = tmp.path.join("plugins");
+    let common_files = tmp.path.join("common_files");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::create_dir_all(&common_files).unwrap();
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    copy_dir_all(
+        &repo_root.join("official-plugins").join("hotkey-profiles"),
+        &plugins_dir.join("hotkey-profiles"),
+    );
+    copy_dir_all(
+        &repo_root.join("official-plugins").join("quick-journal"),
+        &plugins_dir.join("quick-journal"),
+    );
+    copy_dir_all(
+        &repo_root.join("official-plugins").join("timezone-presets"),
+        &plugins_dir.join("timezone-presets"),
+    );
+
+    let state = AppState::new(plugins_dir, app_data);
+    state.shared.set_common_path(&common_files).unwrap();
+    // Seed stale v2.0 hotkey-profiles bindings to prove automatic migration
+    let bindings_path = state
+        .shared
+        .plugin_storage_path("hotkey-profiles", "bindings", "json")
+        .unwrap();
+    fs::create_dir_all(bindings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &bindings_path,
+        serde_json::to_vec(&json!({ "buy": "1", "sell": "2", "tp": "T", "be": "B", "sl": "S" })).unwrap(),
+    )
+    .unwrap();
+    state.initialize_plugins().expect("init plugins");
+
+    let hotkeys_path = common_files.join("CleanReplay").join("hotkeys.json");
+    let cfg: HotkeysConfig =
+        serde_json::from_slice(&fs::read(&hotkeys_path).unwrap()).expect("parse hotkeys.json");
+    assert!(cfg.bindings.iter().any(|b| b.command_id == "journal.dir.sell" && b.key == "1"));
+    assert!(cfg.bindings.iter().any(|b| b.command_id == "journal.res.tp" && b.key == "A"));
+    assert!(cfg.bindings.iter().any(|b| b.command_id == "journal.setup.setup-a" && b.key == "Q"));
+
+    let read_rail = || -> serde_json::Value {
+        let w = state.shared.widgets.lock().unwrap();
+        let text = w
+            .get(&("quick-journal".to_string(), "journal-rail".to_string()))
+            .and_then(|v| v.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}");
+        serde_json::from_str(text).unwrap_or(json!({}))
+    };
+
+    // 1 -> Sell (L1, must NOT double-toggle back to 0!)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 1);
+    assert_eq!(read_rail()["directionLabel"], "Sell");
+
+    // In-level edit: 2 -> Buy (stays L1!)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "2", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 1);
+    assert_eq!(read_rail()["directionLabel"], "Buy");
+
+    // Q (multi) -> Setup A (L2)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "Q", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 2);
+    assert_eq!(read_rail()["setupSegments"].as_array().unwrap().len(), 1);
+
+    // W (multi) -> Setup A + Setup B (L2)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "W", false, false, false, ""));
+    assert_eq!(read_rail()["setupSegments"].as_array().unwrap().len(), 2);
+
+    // E (exclusive) -> Last Decision Wins (only Setup C!)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "E", false, false, false, ""));
+    assert_eq!(read_rail()["setupSegments"].as_array().unwrap().len(), 1);
+    assert_eq!(read_rail()["setupSegments"][0]["label"], "Setup C");
+
+    // A -> TP (L3)
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "A", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 3);
+    assert_eq!(read_rail()["resultLabel"], "TP");
+
+    // Backward step: 1 while at L3 -> resets cleanly to L0
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 0);
+
+    // Skip step: 1 (L1) -> A (skipped setup) -> resets cleanly to L0
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 1);
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "A", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 0);
+
+    // Enter while incomplete resets to L0
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 1);
+    assert!(state.shared.dispatch_hotkey_event(&state.kernel, "Enter", false, false, false, ""));
+    assert_eq!(read_rail()["level"], 0);
+}
+
+#[test]
 fn test_default_off_seeding_preserves_empty_and_respects_existing_config() {
     let tmp = TempDir::new("default_off_seed");
     let app_data = tmp.path.join("appdata");

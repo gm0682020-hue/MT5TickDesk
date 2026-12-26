@@ -5,14 +5,10 @@ import {
   ChevronDown,
   ChevronUp,
   FastForward,
-  FolderOpen,
-  HelpCircle,
   Home,
-  LayoutGrid,
   Maximize2,
   Minimize2,
   Minus,
-  PanelBottom,
   Pause,
   Play,
   Plus,
@@ -103,7 +99,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   plugins,
   themeVersion,
   collapsed,
-  drawerOpen,
+  drawerOpen: _drawerOpen,
   isDock = false,
   anchored,
   topmost,
@@ -111,7 +107,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   helpMenuOpen,
   onSpeedMenuOpenChange,
   onHelpMenuOpenChange,
-  onTooltipMenuOpenChange,
+  onTooltipMenuOpenChange: _onTooltipMenuOpenChange,
   sessionSavedPulse,
   toastText = null,
   onDismissToast,
@@ -120,11 +116,11 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   newsEdgeItems = [],
   showMiniNext = true,
   onMiniNext,
-  onOpenPluginSettings,
+  onOpenPluginSettings: _onOpenPluginSettings,
   onPlayPause,
   onStep,
   onSetSpeedMode,
-  onOpenCtf,
+  onOpenCtf: _onOpenCtf,
   onOpenHome,
   onToggleCollapse,
   onToggleDrawer,
@@ -150,26 +146,6 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [speedMenuOpen, helpMenuOpen, onSpeedMenuOpenChange, onHelpMenuOpenChange]);
 
-  useEffect(() => {
-    const ids = ['cr-mini-tooltip-popover', 'cr-full-tooltip-popover'];
-    const listeners: Array<[HTMLElement, (e: Event) => void]> = [];
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      const handler = (e: Event) => {
-        const te = e as Event & { newState?: string };
-        onTooltipMenuOpenChange?.(te.newState === 'open');
-      };
-      el.addEventListener('toggle', handler);
-      listeners.push([el, handler]);
-    }
-    return () => {
-      for (const [el, handler] of listeners) {
-        el.removeEventListener('toggle', handler);
-      }
-    };
-  }, [collapsed, isDock, onTooltipMenuOpenChange]);
-
   const isPlaying = snapshot.state === 'Playing';
   const hasSource = Boolean(snapshot.symbol);
   const isBridgeStale = hasSource && bridgeStatus.status !== 'Connected';
@@ -178,6 +154,12 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   const clockText = hasSource && rawClockText === '--:--:--' ? 'Ready' : rawClockText;
   const fullIso = formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec);
   const shortDate = fullIso.length >= 10 && /^\d{4}-/.test(fullIso) ? fullIso.slice(5, 10) : '';
+  const dateClockText =
+    hasSource && rawClockText === '--:--:--'
+      ? 'Ready'
+      : shortDate
+        ? `${shortDate} ${clockText}`
+        : clockText;
 
   const nudgeSlider = (delta: number) => {
     const pos = speedToSlider(speedValue, speedMode);
@@ -194,8 +176,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
       }}
       aria-expanded={speedMenuOpen}
       aria-controls="cr-speed-tray"
-      title="Playback speed slider (switch between Real Time and Ticks/sec)"
-      className={`h-6 px-1.5 rounded-md border text-[11px] font-mono font-medium tabular-nums inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors ${
+      title="Playback speed slider (Real Time vs Ticks/sec)"
+      className={`h-8 px-2.5 rounded-lg border text-xs font-mono font-semibold tabular-nums inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
         speedMenuOpen
           ? 'border-[var(--cr-ink)] bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)]'
           : 'border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-[var(--cr-ink)]'
@@ -203,9 +185,9 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     >
       <span>{formatSpeed(speedValue, speedMode)}</span>
       {speedMenuOpen ? (
-        <ChevronUp size={10} className="text-[var(--cr-muted)]" />
+        <ChevronUp size={12} className="text-[var(--cr-muted)]" />
       ) : (
-        <ChevronDown size={10} className="text-[var(--cr-muted)]" />
+        <ChevronDown size={12} className="text-[var(--cr-muted)]" />
       )}
     </button>
   );
@@ -378,14 +360,14 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   };
 
   const renderJournalRail = () => {
-    const thickness = Math.max(3, Math.min(8, dockPreset?.railThicknessPx ?? 4));
+    const thickness = Math.max(4, Math.min(8, dockPreset?.railThicknessPx ?? 5));
     const dirColor = journalRail?.directionColor || null;
     const setupSegs = journalRail?.setupSegments ?? [];
     const resColor = journalRail?.resultColor || null;
     return (
       <div
         aria-label="Journal selection progress"
-        className="w-full flex items-stretch gap-1 px-1.5 pb-0.5 pt-0.5 bg-[var(--cr-surface)] rounded-b-xl shrink-0"
+        className="w-full flex items-stretch gap-1 px-2 pb-1 pt-0.5 bg-[var(--cr-surface)] rounded-b-xl shrink-0"
       >
         <div
           title={journalRail?.directionLabel ? `Direction: ${journalRail.directionLabel}` : 'Direction (1=Sell, 2=Buy)'}
@@ -418,74 +400,9 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     );
   };
 
-  const tooltipPlugins = plugins.filter(
-    (p) =>
-      p.enabled &&
-      p.contributes.ui.some(
-        (u) =>
-          u.slot === 'dock.tooltip' ||
-          u.slot === 'dock.mini' ||
-          u.slot === 'settings.tabs' ||
-          u.slot === 'drawer.tabs'
-      )
-  );
-
-  const renderTooltipPopover = (popoverId: string) => (
-    <div id={popoverId} popover="auto" className="cr-tooltip-popover">
-      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)] border-b border-[var(--cr-border-soft)] mb-1">
-        Active Plugins
-      </div>
-      {tooltipPlugins.length === 0 ? (
-        <div className="px-2 py-3 text-xs text-[var(--cr-muted)] text-center">
-          No active plugins.
-        </div>
-      ) : (
-        <div className="space-y-0.5">
-          {tooltipPlugins.map((p) => {
-            const settingsUi = p.contributes.ui.find((u) => u.slot === 'settings.tabs');
-            const statusText =
-              p.widgets['news-pill'] && typeof (p.widgets['news-pill'] as { label?: string }).label === 'string'
-                ? (p.widgets['news-pill'] as { label: string }).label
-                : p.widgets['journal-toggle'] &&
-                    typeof (p.widgets['journal-toggle'] as { text?: string }).text === 'string'
-                  ? (p.widgets['journal-toggle'] as { text: string }).text
-                  : p.state;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  const pop = document.getElementById(popoverId) as HTMLElement & { hidePopover?: () => void };
-                  pop?.hidePopover?.();
-                  onTooltipMenuOpenChange?.(false);
-                  if (settingsUi && onOpenPluginSettings) {
-                    onOpenPluginSettings(p.id, settingsUi.id);
-                  } else {
-                    onOpenStudio('plugins');
-                  }
-                }}
-                className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--cr-surface-subtle)] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--cr-ink)] truncate">
-                    {p.name}
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--cr-muted)] truncate">
-                    {statusText}
-                  </div>
-                </div>
-                <span className="text-[10px] text-[var(--cr-muted)] shrink-0">Open</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-
   if (collapsed) {
     const iconSz = dockPreset?.iconSizePx ?? 16;
-    const minH = Math.max(42, dockPreset?.heightPx ?? 46);
+    const minH = Math.max(44, dockPreset?.heightPx ?? 48);
     const radius = dockPreset?.radiusPx ?? 12;
     return (
       <div
@@ -523,7 +440,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                   isBridgeStale ? 'text-[var(--cr-muted)] italic' : 'text-[var(--cr-ink)]'
                 }`}
               >
-                {clockText}
+                {dateClockText}
               </span>
             </div>
 
@@ -554,19 +471,9 @@ export const FocusBar: React.FC<FocusBarProps> = ({
 
               <button
                 type="button"
-                {...({ popovertarget: 'cr-mini-tooltip-popover' } as Record<string, string>)}
-                aria-label="Plugin actions list"
-                title="Quick plugin tooltip & actions"
-                className="h-8 w-8 rounded-lg text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-              >
-                <LayoutGrid size={iconSz - 1} />
-              </button>
-
-              <button
-                type="button"
                 onClick={onToggleCollapse}
                 aria-label="Expand Focus Bar"
-                title="Expand full Focus Bar"
+                title="Expand Focus Bar"
                 className="h-8 w-8 rounded-lg text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
               >
                 <Maximize2 size={iconSz - 2} />
@@ -586,7 +493,6 @@ export const FocusBar: React.FC<FocusBarProps> = ({
           {renderNewsEdgeStripe()}
         </div>
         {renderJournalRail()}
-        {renderTooltipPopover('cr-mini-tooltip-popover')}
       </div>
     );
   }
@@ -695,238 +601,143 @@ export const FocusBar: React.FC<FocusBarProps> = ({
       className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-xl select-none shrink-0 overflow-hidden shadow-sm"
     >
       <div className="w-full flex items-stretch">
-      <div className="flex-1 min-w-0 flex flex-col">
-      {/* Row 1: Crisp Core Replay Strip (40px) */}
-      <div className="h-10 w-full px-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1 shrink-0">
-          <div
-            data-tauri-drag-region
-            className="w-1 h-4 rounded-sm bg-[var(--cr-border)] cursor-grab shrink-0"
-            title="Drag Focus Bar anywhere on screen"
-          />
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Row 1: Minimal, Readable Core Replay Strip matching mini dock (48px) */}
+          <div className="h-12 w-full px-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div
+                data-tauri-drag-region
+                className="w-1.5 h-5 rounded-sm bg-[var(--cr-border)] hover:bg-[var(--cr-border-hover)] cursor-grab shrink-0"
+                title="Drag Focus Bar anywhere on screen"
+              />
 
-          <button
-            type="button"
-            onClick={onPlayPause}
-            disabled={!hasSource}
-            aria-label={isPlaying ? 'Pause replay' : 'Play replay'}
-            title={isPlaying ? 'Pause replay (Space)' : 'Play replay (Space)'}
-            className="h-6 w-6 rounded-md bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
-          >
-            {isPlaying ? <Pause size={12} /> : <Play size={12} />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onStep(
-                activeStep.bars > 0
-                  ? { bars: activeStep.bars, tfSeconds: activeStep.tfSeconds }
-                  : { ticks: activeStep.ticks }
-              )
-            }
-            disabled={!hasSource || isPlaying}
-            title={`Step forward ${activeStep.label} (shortcut: .) — change unit inside speed menu`}
-            className="h-6 px-1.5 rounded-md border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-[11px] font-mono font-medium text-[var(--cr-ink)] tabular-nums inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-40 shrink-0"
-          >
-            <StepForward size={10} className="text-[var(--cr-muted)] shrink-0" />
-            <span>{activeStep.label}</span>
-          </button>
-
-          {renderSpeedTrigger()}
-        </div>
-
-        {/* Center Symbol, Date & Clock */}
-        <div
-          title={fullIso}
-          className="flex items-center gap-1.5 px-2 h-6 rounded-md bg-[var(--cr-surface-subtle)] min-w-0"
-        >
-          {snapshot.symbol && (
-            <span className="text-[11px] font-semibold text-[var(--cr-ink-secondary)] tracking-tight truncate max-w-[72px]">
-              {snapshot.symbol}
-            </span>
-          )}
-          {shortDate && (
-            <span className="font-mono text-[10px] text-[var(--cr-muted)] tabular-nums shrink-0 hidden sm:inline">
-              {shortDate}
-            </span>
-          )}
-          <span
-            className={`font-mono text-[11px] font-medium tabular-nums shrink-0 ${
-              isBridgeStale ? 'text-[var(--cr-muted)] italic' : 'text-[var(--cr-ink)]'
-            }`}
-          >
-            {clockText}
-          </span>
-          {sessionSavedPulse && (
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--cr-tp)] shrink-0" title="Session saved" />
-          )}
-          {isBridgeStale && !toastText && (
-            <button
-              type="button"
-              onClick={() => onOpenStudio('session')}
-              title="MT5 Bridge disconnected — click to inspect Settings & Logs"
-              className="text-[10px] font-medium text-[var(--cr-be)] hover:underline cursor-pointer shrink-0"
-            >
-              Offline
-            </button>
-          )}
-        </div>
-
-        {/* Right Crisp Icon Utilities (clear tooltips) */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenHome}
-            aria-label="Home"
-            title="Home — pick symbol, date, or timezone"
-            className="h-6 w-6 rounded-md text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <Home size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenCtf}
-            aria-label="Open file"
-            title="Open another .ctf historical file"
-            className="h-6 w-6 rounded-md text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <FolderOpen size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleCornerJournal}
-            aria-label="Quick Journal"
-            title="Open / hide Quick Journal corner window"
-            className="h-7 px-2 rounded-md text-xs font-medium text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <BookOpen size={13} />
-            <span className="hidden md:inline">Journal</span>
-          </button>
-
-          <button
-            type="button"
-            {...({ popovertarget: 'cr-full-tooltip-popover' } as Record<string, string>)}
-            aria-label="Plugin actions list"
-            title="Quick plugin tooltip & actions"
-            className="h-7 w-7 rounded-md text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <LayoutGrid size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleDrawer}
-            aria-label="Toggle Drawer"
-            aria-pressed={drawerOpen}
-            title="Toggle News & Journal drawer below bar"
-            className={`h-6 w-6 rounded-md inline-flex items-center justify-center cursor-pointer ${
-              drawerOpen
-                ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)]'
-                : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)]'
-            }`}
-          >
-            <PanelBottom size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSpeedMenuOpenChange(false);
-              onHelpMenuOpenChange(!helpMenuOpen);
-            }}
-            aria-label="Button guide"
-            aria-expanded={helpMenuOpen}
-            title="Button guide & keyboard shortcuts"
-            className={`h-6 w-6 rounded-md inline-flex items-center justify-center cursor-pointer ${
-              helpMenuOpen
-                ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)]'
-                : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)]'
-            }`}
-          >
-            <HelpCircle size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label="Shrink bar"
-            title="Shrink to minimal Play + Clock strip"
-            className="h-6 w-6 rounded-md text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <Minimize2 size={12} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleAnchor}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              onToggleTopmost();
-            }}
-            aria-label="Pin to MT5"
-            aria-pressed={anchored || topmost}
-            title={
-              anchored
-                ? 'Pinned over MT5 window (click to unpin, right-click for Always on Top)'
-                : topmost
-                  ? 'Always on Top (click to pin strictly to MT5)'
-                  : 'Pin over MT5 window (right-click for Always on Top)'
-            }
-            className={`h-6 w-6 rounded-md inline-flex items-center justify-center cursor-pointer ${
-              anchored || topmost
-                ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] border border-[var(--cr-border)]'
-                : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)]'
-            }`}
-          >
-            <Anchor size={12} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenStudio('session')}
-            aria-label="Settings & Plugins"
-            title="Settings, Timezone, Plugins & Diagnostic Logs"
-            className="h-6 w-6 rounded-md text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <SlidersHorizontal size={13} />
-          </button>
-        </div>
-      </div>
-
-      {/* Row 2: Single Slim Plugin Strip (only when plugins mount bar widgets) */}
-      {(hasBarPluginWidgets || toastText) && (
-        <div className="h-9 px-1.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-2 overflow-hidden">
-          <div className="flex items-center gap-1 min-w-0 shrink-0">
-            <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} compact />
-            <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} compact />
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            {toastText && (
               <button
                 type="button"
-                onClick={onDismissToast}
-                title={toastText}
-                className="px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[10px] font-medium text-[var(--cr-ink-secondary)] truncate max-w-[140px] cursor-pointer"
+                onClick={onPlayPause}
+                disabled={!hasSource}
+                aria-label={isPlaying ? 'Pause replay' : 'Play replay'}
+                title={isPlaying ? 'Pause replay (Space)' : 'Play replay (Space)'}
+                className="h-8 w-8 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
               >
-                {toastText}
+                {isPlaying ? <Pause size={15} /> : <Play size={15} />}
               </button>
-            )}
-            <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} compact />
-            <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} compact />
-          </div>
-        </div>
-      )}
 
-      {renderSpeedTray()}
-      {renderHelpTray()}
-      </div>
-      {renderNewsEdgeStripe()}
+              <button
+                type="button"
+                onClick={() =>
+                  onStep(
+                    activeStep.bars > 0
+                      ? { bars: activeStep.bars, tfSeconds: activeStep.tfSeconds }
+                      : { ticks: activeStep.ticks }
+                  )
+                }
+                disabled={!hasSource || isPlaying}
+                title={`Step forward ${activeStep.label} (shortcut: .)`}
+                className="h-8 px-2 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-mono font-semibold text-[var(--cr-ink)] tabular-nums inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                <StepForward size={12} className="text-[var(--cr-muted)] shrink-0" />
+                <span>{activeStep.label}</span>
+              </button>
+
+              {renderSpeedTrigger()}
+            </div>
+
+            {/* Center Symbol + Date + Clock together */}
+            <div
+              title={fullIso}
+              className="flex items-center gap-2 px-2.5 h-8 rounded-lg bg-[var(--cr-surface-subtle)] min-w-0 shrink-0"
+            >
+              {snapshot.symbol && (
+                <span className="text-xs font-bold text-[var(--cr-ink-secondary)] tracking-tight whitespace-nowrap">
+                  {snapshot.symbol}
+                </span>
+              )}
+              <span
+                className={`font-mono text-[13px] font-semibold tabular-nums whitespace-nowrap ${
+                  isBridgeStale ? 'text-[var(--cr-muted)] italic' : 'text-[var(--cr-ink)]'
+                }`}
+              >
+                {dateClockText}
+              </span>
+              {sessionSavedPulse && (
+                <span className="w-2 h-2 rounded-full bg-[var(--cr-tp)] shrink-0" title="Session saved" />
+              )}
+              {isBridgeStale && !toastText && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStudio('session')}
+                  title="MT5 Bridge disconnected — click to inspect Settings & Logs"
+                  className="text-[11px] font-semibold text-[var(--cr-be)] hover:underline cursor-pointer shrink-0"
+                >
+                  Offline
+                </button>
+              )}
+            </div>
+
+            {/* Right Minimal Controls (no Home/Open/Help/Drawer/LayoutGrid clutter) */}
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleCornerJournal}
+                aria-label="Quick Journal"
+                title="Open / hide Quick Journal corner window"
+                className="h-8 w-8 rounded-lg text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <BookOpen size={15} />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                aria-label="Shrink bar"
+                title="Shrink to minimal Play + Clock dock"
+                className="h-8 w-8 rounded-lg text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <Minimize2 size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenStudio('plugins')}
+                aria-label="Settings & Plugins"
+                title="Settings, Plugins, Home, Timezone & Event Trace"
+                className="h-8 w-8 rounded-lg text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <SlidersHorizontal size={15} />
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Ultra-clean Action Strip (only active backtest actions: Next / Save / Snap / News) */}
+          {(hasBarPluginWidgets || toastText) && (
+            <div className="h-9 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-2 overflow-hidden">
+              <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} compact />
+                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} compact />
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {toastText && (
+                  <button
+                    type="button"
+                    onClick={onDismissToast}
+                    title={toastText}
+                    className="px-2 py-0.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] truncate max-w-[160px] cursor-pointer"
+                  >
+                    {toastText}
+                  </button>
+                )}
+                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} compact />
+                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} compact />
+              </div>
+            </div>
+          )}
+
+          {renderSpeedTray()}
+          {renderHelpTray()}
+        </div>
+        {renderNewsEdgeStripe()}
       </div>
       {renderJournalRail()}
-      {renderTooltipPopover('cr-full-tooltip-popover')}
     </div>
   );
 };

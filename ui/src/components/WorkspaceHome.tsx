@@ -452,7 +452,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
       {/* Quiet Footer */}
       <footer className="border-t border-[var(--cr-border)] bg-[var(--cr-surface)] px-8 py-3 flex items-center justify-between text-xs text-[var(--cr-muted)] shrink-0">
-        <span>MT5TickDesk v2.1.0</span>
+        <span>MT5TickDesk v2.1.1</span>
         <div className="flex items-center gap-4">
           <button
             type="button"

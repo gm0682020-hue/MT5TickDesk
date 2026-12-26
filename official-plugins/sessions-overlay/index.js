@@ -27,22 +27,8 @@ export default function apply(ctx) {
 
   const updateAt = (utcSec) => {
     if (!utcSec || utcSec <= 0) {
-      ctx.ui.render("sessions-pill", { kind: "text", text: "Sessions: --", muted: true });
       return;
     }
-    const active = activeSessionsAt(ctx, utcSec);
-    const label =
-      active.length === 0
-        ? "Off-Hours"
-        : active.map((s) => `${s.name} ${Math.floor(s.remMin / 60)}h${String(s.remMin % 60).padStart(2, "0")}m`).join(" · ");
-
-    ctx.ui.render("sessions-pill", {
-      kind: "badge",
-      id: "sess-badge",
-      text: label,
-      tone: "neutral"
-    });
-
     const cur = projectUtc(utcSec);
     if (drawLines && cur.date_iso !== lastDayKey) {
       lastDayKey = cur.date_iso;

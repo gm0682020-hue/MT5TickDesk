@@ -5,10 +5,21 @@
   "apiVersion": "2.0",
   "description": "Minimal starter template demonstrating Cordis DI, LIFO effects, declarative UI, and session hooks.",
   "author": "CleanReplay",
-  "permissions": ["data:read", "storage:own", "ui:slots"],
-  "activation": ["onSessionOpen", "onSlot:bar.right"],
-  "provides": ["example.counter@1"],
-  "inject": ["time.projector?"],
+  "permissions": [
+    "data:read",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onSessionOpen",
+    "onSlot:bar.right"
+  ],
+  "provides": [
+    "example.counter@1"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
   "main": "index.js",
   "theme": "style.css",
   "limits": {
@@ -27,8 +38,13 @@
     "settingsSchema": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean", "default": true }
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
       }
     }
-  }
+  },
+  "icon": "assets/icon.svg",
+  "cover": "assets/preview.png"
 }

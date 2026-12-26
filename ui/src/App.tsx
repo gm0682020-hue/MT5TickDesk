@@ -527,7 +527,7 @@ export const App: React.FC = () => {
     }
   }, [topmost, showToast]);
 
-  // Basic FocusBar keyboard shortcuts (Space = Play/Pause, '.' = +1t)
+  // Global FocusBar / mini dock keyboard shortcuts routed through the unified backend hotkey table
   useEffect(() => {
     if (mode !== 'FocusBar' && mode !== 'FocusBarWithDrawer') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -536,17 +536,35 @@ export const App: React.FC = () => {
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
+      if (e.repeat) return;
+      if (e.key === 'Escape' && (speedMenuOpen || helpMenuOpen)) {
+        setSpeedMenuOpen(false);
+        setHelpMenuOpen(false);
+        return;
+      }
       if (e.key === ' ' && snapshot.symbol) {
         e.preventDefault();
         void handlePlayPause();
-      } else if (e.key === '.' && snapshot.symbol && snapshot.state !== 'Playing') {
+        return;
+      }
+      if (e.key === '.' && !e.shiftKey && !e.ctrlKey && !e.altKey && snapshot.symbol && snapshot.state !== 'Playing') {
         e.preventDefault();
         void handleStep({ ticks: 1 });
+        return;
       }
+      const isModifierOnly =
+        e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock';
+      if (isModifierOnly) return;
+
+      const normalized = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      if (normalized === 'Enter' || (e.ctrlKey && normalized === 'Z')) {
+        e.preventDefault();
+      }
+      void ipc.hotkeyDispatchLocal(normalized, e.ctrlKey, e.shiftKey, e.altKey).catch(() => {});
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, snapshot.symbol, snapshot.state, handlePlayPause, handleStep]);
+  }, [mode, snapshot.symbol, snapshot.state, speedMenuOpen, helpMenuOpen, handlePlayPause, handleStep]);
 
   const openStudio = useCallback(
     (tab: StudioTabId = 'plugins') => {

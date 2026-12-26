@@ -77,19 +77,7 @@ export default function apply(ctx) {
   };
 
   const renderAll = () => {
-    const preset = findPreset(mode);
-    const pillText =
-      mode === "CUSTOM_OFFSET"
-        ? `UTC${customOffsetMinutes >= 0 ? "+" : ""}${Math.round(customOffsetMinutes / 60)}`
-        : preset.shortLabel;
-    ctx.ui.render("tz-pill", {
-      kind: "button",
-      id: "tz-cycle-btn",
-      label: `TZ: ${pillText}`,
-      title: `Chart timezone (${preset.label}) — click to cycle preset`,
-      variant: "ghost",
-      action: "cycle"
-    });
+    // Timezone selector lives in Home & Settings -> Timezones (removed from Focus Bar dock).
     ctx.ui.render("tz-settings", {
       kind: "stack",
       direction: "column",

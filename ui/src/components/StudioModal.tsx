@@ -515,7 +515,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 <div>
                   <div className="font-medium text-[var(--cr-ink)]">Drawer Dock Layout</div>
                   <div className="text-[var(--cr-muted)]">
-                    Choose stacked panel (620x398 / 860x434 with plugin bar) or compact side dock (256x420).
+                    Choose stacked panel (560x400 / 560x438 with action row) or compact side dock (256x420).
                   </div>
                 </div>
                 <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
@@ -543,6 +543,32 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   </button>
                 </div>
               </div>
+            </section>
+
+            {/* Licensing & Official Distribution */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                  License &amp; Official Source
+                </h2>
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-surface-subtle)] text-[var(--cr-ink-secondary)]">
+                  Core: PolyForm NC 1.0.0 + Addendum · Plugins: MIT
+                </span>
+              </div>
+              <p className="text-[var(--cr-muted)] leading-relaxed">
+                Personal, noncommercial use only for the core engine. Brokers, prop firms, companies,
+                educators, and influencers may <strong>not</strong> use MT5TickDesk for advertising,
+                promotion, bundling, white-labeling, or re-hosting. The sole permitted way to share
+                this tool is a direct link to the official GitHub repository:
+              </p>
+              <a
+                href="https://github.com/gm0682020-hue/MT5TickDesk"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block font-mono text-xs text-[var(--cr-ink)] underline"
+              >
+                https://github.com/gm0682020-hue/MT5TickDesk
+              </a>
             </section>
           </div>
         )}

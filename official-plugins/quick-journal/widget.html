@@ -281,31 +281,19 @@
     window.addEventListener("keydown", (ev) => {
       if (document.getElementById("editDlg").open) return;
       const tag = (ev.target && ev.target.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
         ev.preventDefault();
         post({ type: "undo" });
-      } else if (ev.key === "1" && view && view.schema.directions[0]) {
-        draft.direction = view.schema.directions[0]; render();
-      } else if (ev.key === "2" && view && view.schema.directions[1]) {
-        draft.direction = view.schema.directions[1]; render();
-      } else if (ev.key.toLowerCase() === "q" && view && view.schema.setupGroups[0]?.items[0]) {
-        const it = view.schema.setupGroups[0].items[0];
-        draft.setups = draft.setups.includes(it) ? draft.setups.filter((x) => x !== it) : [...draft.setups, it];
-        render();
-      } else if (ev.key.toLowerCase() === "w" && view && view.schema.setupGroups[0]?.items[1]) {
-        const it = view.schema.setupGroups[0].items[1];
-        draft.setups = draft.setups.includes(it) ? draft.setups.filter((x) => x !== it) : [...draft.setups, it];
-        render();
-      } else if (ev.key.toLowerCase() === "t" && view && view.schema.outcomes.includes("TP")) {
-        draft.result = "TP"; render();
-      } else if (ev.key.toLowerCase() === "s" && view && view.schema.outcomes.includes("SL")) {
-        draft.result = "SL"; render();
-      } else if (ev.key.toLowerCase() === "b" && view && view.schema.outcomes.includes("BE")) {
-        draft.result = "BE"; render();
-      } else if (ev.key === "Enter") {
+        return;
+      }
+      if (ev.key === "Enter" || ev.key === "Escape") {
         ev.preventDefault();
-        submitDraft();
+        post({ type: "hotkey", key: ev.key, ctrl: ev.ctrlKey, shift: ev.shiftKey, alt: ev.altKey });
+        return;
+      }
+      if (!ev.ctrlKey && !ev.altKey && ev.key.length === 1) {
+        post({ type: "hotkey", key: ev.key, ctrl: false, shift: ev.shiftKey, alt: false });
       }
     });
 
@@ -318,6 +306,14 @@
         }
       } else if (msg.type === "state") {
         view = msg.view;
+        // Mirror live keyboard FSM draft into corner journal controls immediately!
+        if (view && view.draft && view.draft.level > 0) {
+          if (view.draft.directionLabel) draft.direction = view.draft.directionLabel;
+          if (Array.isArray(view.draft.setupSegments)) {
+            draft.setups = view.draft.setupSegments.map((s) => s.label);
+          }
+          if (view.draft.resultLabel) draft.result = view.draft.resultLabel;
+        }
         render();
       } else if (msg.type === "requestSave") {
         submitDraft();

@@ -55,18 +55,16 @@ Var cr_SelPlg12
 Var cr_SelPlg13
 
 !macro CR_COPY_PLUGIN_IF_ABSENT PLUGIN_ID
-  ${IfNot} ${FileExists} "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}\manifest.json"
-    ${If} ${FileExists} "$INSTDIR\official-plugins\${PLUGIN_ID}\manifest.json"
-      CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
-      CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
-    ${EndIf}
+  ; Always refresh official plugin code & assets on install/upgrade.
+  ; User data & settings live separately in %APPDATA%\CleanReplay\plugin-storage\ and are NEVER touched!
+  ${If} ${FileExists} "$INSTDIR\official-plugins\${PLUGIN_ID}\manifest.json"
+    CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
+    CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
   ${EndIf}
   ${If} "${PLUGIN_ID}" == "news-calendar"
-    ${IfNot} ${FileExists} "$APPDATA\CleanReplay\plugins\news-calendar\data\default_news.crnews"
-      ${If} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
-        CreateDirectory "$APPDATA\CleanReplay\plugins\news-calendar\data"
-        CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data\default_news.crnews"
-      ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
+      CreateDirectory "$APPDATA\CleanReplay\plugins\news-calendar\data"
+      CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data\default_news.crnews"
     ${EndIf}
   ${EndIf}
 !macroend

@@ -539,31 +539,25 @@ pub fn window_set_mode(
     let extra_bar = has_bar_plugins.unwrap_or(false) && !prefs.collapsed;
     let speed_tray = speed_popover_open.unwrap_or(false) && !prefs.collapsed;
     let help_tray = help_popover_open.unwrap_or(false) && !prefs.collapsed;
-    let tooltip_tray = tooltip_popover_open.unwrap_or(false);
+    let _tooltip_tray = tooltip_popover_open.unwrap_or(false);
     let (width, height) = match mode {
         WindowMode::WorkspaceHome => (920, 620),
         WindowMode::StudioModal => (1080, 720),
         WindowMode::FocusBar => {
             if prefs.collapsed {
-                if tooltip_tray {
-                    (420, 316)
-                } else {
-                    (420, 54)
-                }
-            } else if tooltip_tray {
-                (if extra_bar { 860 } else { 620 }, if extra_bar { 352 } else { 316 })
+                (448, 60)
             } else if help_tray {
-                (if extra_bar { 860 } else { 620 }, if extra_bar { 228 } else { 190 })
+                (560, if extra_bar { 236 } else { 200 })
             } else if speed_tray {
-                (if extra_bar { 860 } else { 620 }, if extra_bar { 226 } else { 188 })
+                (560, if extra_bar { 240 } else { 202 })
             } else if extra_bar {
-                (860, 88)
+                (560, 96)
             } else {
-                (620, 50)
+                (520, 60)
             }
         }
         WindowMode::FocusBarWithDrawer => match prefs.drawer_layout {
-            DrawerLayout::Stacked => (if extra_bar { 860 } else { 620 }, if extra_bar { 434 } else { 398 }),
+            DrawerLayout::Stacked => (560, if extra_bar { 438 } else { 400 }),
             DrawerLayout::Dock => (256, 420),
         },
     };
@@ -602,16 +596,33 @@ pub fn window_set_mode(
         let _ = window.set_decorations(false);
         let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
         let _ = window.set_position(LogicalPosition::new(cx as f64, cy as f64));
-        let _ = window.set_always_on_top(prefs.topmost);
 
-        let anch = if prefs.anchored {
-            apply_window_anchor(&window, true).anchored
-        } else {
-            apply_window_anchor(&window, false);
-            false
-        };
+        // Activate smart Z-order (topmost above MT5, visible on MT5 minimize, behind other apps!)
+        state
+            .shared
+            .smart_z_order
+            .manual_override_topmost
+            .store(prefs.topmost, std::sync::atomic::Ordering::Release);
+        state
+            .shared
+            .smart_z_order
+            .active
+            .store(true, std::sync::atomic::Ordering::Release);
+        state.shared.smart_z_order.reset_cache();
+        let anch = apply_window_anchor(&window, prefs.anchored).anchored;
         (cx, cy, anch)
     } else {
+        state
+            .shared
+            .smart_z_order
+            .active
+            .store(false, std::sync::atomic::Ordering::Release);
+        state
+            .shared
+            .smart_z_order
+            .manual_override_topmost
+            .store(false, std::sync::atomic::Ordering::Release);
+        state.shared.smart_z_order.reset_cache();
         let _ = apply_window_anchor(&window, false);
         let _ = window.set_always_on_top(false);
         let _ = window.set_resizable(true);
@@ -662,6 +673,12 @@ pub fn window_set_topmost(
 ) -> Result<TopmostResult, String> {
     let mut prefs = state.window_prefs.lock().unwrap();
     prefs.topmost = enabled;
+    state
+        .shared
+        .smart_z_order
+        .manual_override_topmost
+        .store(enabled, std::sync::atomic::Ordering::Release);
+    state.shared.smart_z_order.reset_cache();
     window
         .set_always_on_top(enabled)
         .map_err(|e| e.to_string())?;
@@ -1034,7 +1051,7 @@ pub fn trace_export_diagnostic_zip(
     let bridge = state.shared.bridge_status_dto();
     let ws = state.shared.workspace.lock().unwrap().status();
     let meta = json!({
-        "appVersion": "2.1.0",
+        "appVersion": "2.1.1",
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "bridge": bridge,
@@ -1090,6 +1107,19 @@ pub fn hotkey_list_dynamic(state: State<'_, AppState>) -> Vec<crate::state::Dyna
     let mut list: Vec<crate::state::DynamicHotkeyEntry> = hk.values().cloned().collect();
     list.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.action_id.cmp(&b.action_id)));
     list
+}
+
+#[tauri::command]
+pub fn hotkey_dispatch_local(
+    state: State<'_, AppState>,
+    key: String,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> bool {
+    state
+        .shared
+        .dispatch_hotkey_event(&state.kernel, &key, ctrl, shift, alt, "")
 }
 
 #[tauri::command]
@@ -1524,6 +1554,48 @@ pub fn plugin_icon_data_url(
 }
 
 #[tauri::command]
+pub fn plugin_asset_data_url(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    rel_path: String,
+) -> Option<String> {
+    let pdir = state
+        .shared
+        .plugin_dirs
+        .lock()
+        .unwrap()
+        .get(&plugin_id)
+        .cloned()?;
+    let safe_path = safe_join_relative(&pdir, &rel_path).ok()?;
+    let bytes = fs::read(&safe_path).ok()?;
+    let ext = safe_path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let trip = (b0 << 16) | (b1 << 8) | b2;
+        b64.push(TABLE[((trip >> 18) & 0x3F) as usize] as char);
+        b64.push(TABLE[((trip >> 12) & 0x3F) as usize] as char);
+        b64.push(if chunk.len() > 1 { TABLE[((trip >> 6) & 0x3F) as usize] as char } else { '=' });
+        b64.push(if chunk.len() > 2 { TABLE[(trip & 0x3F) as usize] as char } else { '=' });
+    }
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+#[tauri::command]
 pub fn journal_commit_trade_hook(
     state: State<'_, AppState>,
     tokens: Vec<Value>,
@@ -1620,7 +1692,8 @@ pub async fn journal_window_toggle(
     .min_inner_size(204.0, 220.0)
     .decorations(false)
     .resizable(true)
-    .always_on_top(topmost);
+    .always_on_top(false);
+    let _ = topmost;
 
     if let (Some(x), Some(y)) = (saved_x, saved_y) {
         builder = builder.position(x as f64, y as f64);
@@ -1654,6 +1727,7 @@ pub async fn journal_window_toggle(
             let _ = win_clone.hide();
         }
     });
+    state.shared.smart_z_order.reset_cache();
     state.shared.logger.info("window", "Journal corner window created");
     Ok(true)
 }
@@ -1670,8 +1744,14 @@ pub fn journal_window_set_topmost(
         s.journal_topmost = enabled;
     }
     state.shared.save_app_settings();
+    state
+        .shared
+        .smart_z_order
+        .manual_override_topmost
+        .store(enabled, std::sync::atomic::Ordering::Release);
+    state.shared.smart_z_order.reset_cache();
     if let Some(win) = app.get_webview_window("journal") {
-        win.set_always_on_top(enabled).map_err(|e| e.to_string())?;
+        let _ = win.set_always_on_top(enabled);
     }
     Ok(enabled)
 }

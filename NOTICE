@@ -25,11 +25,12 @@
 
 ## Summary of Terms
 
-### Core Engine (`PolyForm Noncommercial License 1.0.0`)
-- **Source-available** *(not strict OSI open source)*: anyone may read, study, fork, modify, and use the core software for **noncommercial purposes** (personal research, testing, learning, amateur backtesting, noncommercial organizations).
-- **Attribution required:** keep the `Required Notice` line from `LICENSE` intact in copies and derivatives.
+### Core Engine (`PolyForm Noncommercial License 1.0.0` + Brand & Anti-Promotion Addendum)
+- **Source-available** *(not strict OSI open source)*: anyone may read, study, and use the core software personally/noncommercially with attribution.
+- **No Broker / Company / Influencer Promotion:** No broker, prop firm, company, educator, signal service, affiliate marketer, influencer, or third party may use MT5TickDesk (code, binaries, UI, screenshots, name, or logo) for advertising, marketing, sponsorships, referral funnels, giveaways, white-labeling, bundling, or re-hosting/mirroring.
+- **Official-Link-Only Sharing:** The **sole permitted way** to introduce or share MT5TickDesk is a direct, unmodified link to `https://github.com/gm0682020-hue/MT5TickDesk`.
 - **Commercial use prohibited** without prior written permission from the author.
-- See [LICENSE](./LICENSE) for the full text.
+- See [LICENSE](./LICENSE) (full text + Additional Terms Addendum) and [LICENSE-POLYFORM-NC.txt](./LICENSE-POLYFORM-NC.txt) (verbatim PolyForm NC 1.0.0).
 
 ### Plugin System & All Plugins (`MIT License`)
 - **Permissive open source:** free to use, copy, modify, merge, publish, distribute, sublicense, and use commercially — provided copyright & permission notices are preserved.

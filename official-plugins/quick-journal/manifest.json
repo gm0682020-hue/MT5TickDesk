@@ -1,112 +1,113 @@
 {
-    "id":  "quick-journal",
-    "name":  "Blind Quick-Journal",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Blind quick-log trade journal with strict keyboard FSM (1=Sell, 2=Buy, Q/W/E/R mixed multi/exclusive setups, A=TP, S=SL, D=BE, Enter=Save), 3-segment dock rail, and 5s Ctrl+Z undo.",
-    "summary":  "Keyboard-first blind journal stamped with replay date only (zero stats/win-rate during replay).",
-    "usageGuide":  "Press 1 (Sell) or 2 (Buy) -\u003e setup key(s) Q/W/E/R (in-level edits allowed) -\u003e A (TP), S (SL), or D (BE) -\u003e Enter to save. Any skipped or backward step resets to empty. Esc cancels. Mixed multi + exclusive setups follow Last Decision Wins.",
-    "author":  "MT5TickDesk Official",
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/quick-journal",
-    "icon":  "assets/icon.svg",
-    "permissions":  [
-                        "data:read",
-                        "time:read",
-                        "storage:own",
-                        "hotkey:register",
-                        "ui:slots",
-                        "window:create"
-                    ],
-    "activation":  [
-                       "onStartup",
-                       "onSessionOpen",
-                       "onCommand:journal.save",
-                       "onSlot:drawer.tabs",
-                       "onSlot:bar.right",
-                       "onSlot:dock.rail",
-                       "onSlot:settings.tabs"
-                   ],
-    "provides":  [
-                     "journal@1"
-                 ],
-    "inject":  [
-                   "time.projector?"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  250
-               },
-    "contributes":  {
-                        "commands":  [
-                                         {
-                                             "id":  "journal.dir.sell",
-                                             "title":  "Journal: Direction Sell",
-                                             "defaultHotkey":  "1"
-                                         },
-                                         {
-                                             "id":  "journal.dir.buy",
-                                             "title":  "Journal: Direction Buy",
-                                             "defaultHotkey":  "2"
-                                         },
-                                         {
-                                             "id":  "journal.res.tp",
-                                             "title":  "Journal: Result TP",
-                                             "defaultHotkey":  "A"
-                                         },
-                                         {
-                                             "id":  "journal.res.sl",
-                                             "title":  "Journal: Result SL",
-                                             "defaultHotkey":  "S"
-                                         },
-                                         {
-                                             "id":  "journal.res.be",
-                                             "title":  "Journal: Result BE",
-                                             "defaultHotkey":  "D"
-                                         },
-                                         {
-                                             "id":  "journal.save",
-                                             "title":  "Journal: Save Trade",
-                                             "defaultHotkey":  "Enter"
-                                         },
-                                         {
-                                             "id":  "journal.cancel",
-                                             "title":  "Journal: Cancel / Reset Draft",
-                                             "defaultHotkey":  "Escape"
-                                         },
-                                         {
-                                             "id":  "journal.undo",
-                                             "title":  "Journal: Undo Last Action",
-                                             "defaultHotkey":  "Ctrl+Z"
-                                         }
-                                     ],
-                        "ui":  [
-                                   {
-                                       "id":  "journal-drawer",
-                                       "slot":  "drawer.tabs",
-                                       "mode":  "iframe",
-                                       "entry":  "widget.html",
-                                       "title":  "Journal"
-                                   },
-                                   {
-                                       "id":  "journal-toggle",
-                                       "slot":  "bar.right",
-                                       "mode":  "declarative",
-                                       "title":  "Journal"
-                                   },
-                                   {
-                                       "id":  "journal-rail",
-                                       "slot":  "dock.rail",
-                                       "mode":  "declarative",
-                                       "title":  "Journal Rail"
-                                   },
-                                   {
-                                       "id":  "journal-schema",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "declarative",
-                                       "title":  "Journal Schema"
-                                   }
-                               ]
-                    }
+  "id": "quick-journal",
+  "name": "Blind Quick-Journal",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Blind quick-log trade journal with strict keyboard FSM (1=Sell, 2=Buy, Q/W/E/R mixed multi/exclusive setups, A=TP, S=SL, D=BE, Enter=Save), 3-segment dock rail, and 5s Ctrl+Z undo.",
+  "summary": "Keyboard-first blind journal stamped with replay date only (zero stats/win-rate during replay).",
+  "usageGuide": "Press 1 (Sell) or 2 (Buy) -> setup key(s) Q/W/E/R (in-level edits allowed) -> A (TP), S (SL), or D (BE) -> Enter to save. Any skipped or backward step resets to empty. Esc cancels. Mixed multi + exclusive setups follow Last Decision Wins.",
+  "author": "MT5TickDesk Official",
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/quick-journal",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    "data:read",
+    "time:read",
+    "storage:own",
+    "hotkey:register",
+    "ui:slots",
+    "window:create"
+  ],
+  "activation": [
+    "onStartup",
+    "onSessionOpen",
+    "onCommand:journal.save",
+    "onSlot:drawer.tabs",
+    "onSlot:bar.right",
+    "onSlot:dock.rail",
+    "onSlot:settings.tabs"
+  ],
+  "provides": [
+    "journal@1"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "journal.dir.sell",
+        "title": "Journal: Direction Sell",
+        "defaultHotkey": "1"
+      },
+      {
+        "id": "journal.dir.buy",
+        "title": "Journal: Direction Buy",
+        "defaultHotkey": "2"
+      },
+      {
+        "id": "journal.res.tp",
+        "title": "Journal: Result TP",
+        "defaultHotkey": "A"
+      },
+      {
+        "id": "journal.res.sl",
+        "title": "Journal: Result SL",
+        "defaultHotkey": "S"
+      },
+      {
+        "id": "journal.res.be",
+        "title": "Journal: Result BE",
+        "defaultHotkey": "D"
+      },
+      {
+        "id": "journal.save",
+        "title": "Journal: Save Trade",
+        "defaultHotkey": "Enter"
+      },
+      {
+        "id": "journal.cancel",
+        "title": "Journal: Cancel / Reset Draft",
+        "defaultHotkey": "Escape"
+      },
+      {
+        "id": "journal.undo",
+        "title": "Journal: Undo Last Action",
+        "defaultHotkey": "Ctrl+Z"
+      }
+    ],
+    "ui": [
+      {
+        "id": "journal-drawer",
+        "slot": "drawer.tabs",
+        "mode": "iframe",
+        "entry": "widget.html",
+        "title": "Journal"
+      },
+      {
+        "id": "journal-toggle",
+        "slot": "bar.right",
+        "mode": "declarative",
+        "title": "Journal"
+      },
+      {
+        "id": "journal-rail",
+        "slot": "dock.rail",
+        "mode": "declarative",
+        "title": "Journal Rail"
+      },
+      {
+        "id": "journal-schema",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Journal Schema"
+      }
+    ]
+  },
+  "cover": "assets/preview.png"
 }

@@ -1,6 +1,6 @@
 [package]
 name = "cleanreplay-tauri"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "CleanReplay v2.0-microkernel minimal Tauri v2 desktop shell"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"

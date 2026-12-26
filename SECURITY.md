@@ -10,5 +10,9 @@
 - **Focus-scoped `CapsLock` hook:** On Windows 10/11, `WH_KEYBOARD_LL` intercepts `CapsLock` only when bound, MT5TickDesk or attached MT5 is focused (not minimized), and no text input is focused.
 - **XSS safety & theme sanitizer:** `export-center` HTML-escapes all user fields before emitting standalone HTML reports; theme CSS sanitizer strips `@import`, external `url(...)`, and non-`--cr-*` declarations.
 
+## Official Distribution & Anti-Impersonation
+- The **only official distribution channel** for MT5TickDesk installers and releases is **`https://github.com/gm0682020-hue/MT5TickDesk`**.
+- Under the `LICENSE` Additional Terms Addendum, no broker, prop firm, company, or influencer is authorized to bundle, mirror, re-host, or advertise MT5TickDesk. Verify `SHA256SUMS.txt` on every release and never run installers distributed through third-party portals, Telegram packs, or broker links.
+
 ## Reporting a Vulnerability
 Please report security issues privately via **GitHub Security Advisories** (`https://github.com/gm0682020-hue/MT5TickDesk/security/advisories/new`) or by opening a minimal non-exploiting issue without sensitive broker data. Never post account numbers, API tokens, or credentials in public issues.

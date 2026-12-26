@@ -246,7 +246,7 @@ impl SiblingWindowManager {
             .inner_size(340.0, 52.0)
             .decorations(false)
             .transparent(true)
-            .always_on_top(true)
+            .always_on_top(false)
             .skip_taskbar(true)
             .focused(false)
             .resizable(false)

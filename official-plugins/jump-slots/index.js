@@ -184,32 +184,18 @@ export default function apply(ctx) {
 
   const renderBar = () => {
     const nextLabel = computeNextLabel();
-    if (slots.length === 0 && !nextLabel) {
+    if (!nextLabel) {
       ctx.ui.render("jump-bar", { kind: "stack", id: "jump-track", direction: "row", gap: 0, children: [] });
       return;
     }
-    const children = [
-      { kind: "text", text: "Jump", muted: true, title: "Quick session teleport buttons (0..N configurable)" },
-      ...slots.map((s, idx) => ({
-        kind: "button",
-        id: `jump-${s.id || idx}`,
-        label: s.label || s.time,
-        title: `Jump to ${s.time} (${s.rule === "always_next_day" ? "next day" : "same day if ahead, else next day"})`,
-        variant: "ghost",
-        action: `jump:${idx}`
-      }))
-    ];
-    if (nextLabel) {
-      children.push({
-        kind: "button",
-        id: "jump-next",
-        label: nextLabel,
-        title: "Advance to next configured session time (+1 means next day)",
-        variant: "secondary",
-        action: "jump-next"
-      });
-    }
-    ctx.ui.render("jump-bar", { kind: "stack", id: "jump-track", direction: "row", gap: 3, children });
+    ctx.ui.render("jump-bar", {
+      kind: "button",
+      id: "jump-next",
+      label: nextLabel,
+      title: "Advance to next configured session time (+1 means next day)",
+      variant: "secondary",
+      action: "jump-next"
+    });
   };
 
   const renderSettings = () => {

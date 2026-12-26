@@ -125,7 +125,7 @@ See detailed bilingual diagrams in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md
 | Core Engine & Shell (`crates/core/`, `crates/bridge/`, `src-tauri/`, `ui/`, `mt5/`, `packaging/`, core `scripts/`) | **[PolyForm Noncommercial 1.0.0](./LICENSE)** | No (written permission required) |
 | Plugin Kernel, SDK, Schemas, Templates & All 13 Plugins (`crates/plugins/`, `mt5tickdesk-sdk.d.ts`, `schema/`, `official-plugins/*`, `template-plugin/`, `scripts/pack-plugins.*`, `docs/plugins/`) | **[MIT License](./crates/plugins/LICENSE)** | Yes |
 
-`PolyForm Noncommercial 1.0.0` is **source-available** *(not strict OSI open source)*: anyone can read, study, fork, and use the core noncommercially with attribution. Every plugin component and official plugin is permissive **MIT**. See [NOTICE](./NOTICE) for the full directory-by-directory map.
+`PolyForm Noncommercial 1.0.0` + **Additional Terms (Brand, Anti-Promotion & Official-Link-Only Addendum)** governs the core engine: it is **source-available** *(not strict OSI open source)* for personal/noncommercial use with attribution. **No broker, prop firm, company, educator, affiliate marketer, influencer, or third party** may use MT5TickDesk (code, binaries, UI, screenshots, name, or logo) for advertising, promotion, sponsorship, bundling, white-labeling, or re-hosting/mirroring. The **sole permitted way** to introduce or share MT5TickDesk is a **direct, unmodified link** to `https://github.com/gm0682020-hue/MT5TickDesk`. Every plugin component and official plugin remains permissive **MIT**. See [LICENSE](./LICENSE), [LICENSE-POLYFORM-NC.txt](./LICENSE-POLYFORM-NC.txt), and [NOTICE](./NOTICE).
 
 ---
 

@@ -43,6 +43,8 @@ const DEFAULT_PROFILES = {
   }
 };
 
+const SCHEMA_VERSION = 2;
+
 const COMMAND_IDS = {
   playPause: "hotkeys.play-pause",
   stepTick: "hotkeys.step-tick",
@@ -112,11 +114,18 @@ function normalizeCombo(comboStr) {
 
 export default function apply(ctx) {
   let activeProfile = ctx.storage.get("activeProfile") || "standard";
+  const storedVersion = Number(ctx.storage.get("schemaVersion") || 0);
   const savedBindings = ctx.storage.get("bindings");
+  const isLegacyV20 =
+    storedVersion < SCHEMA_VERSION &&
+    savedBindings &&
+    savedBindings.buy === "1" &&
+    savedBindings.sell === "2" &&
+    (savedBindings.tp === "T" || savedBindings.be === "B");
   let bindings =
-    savedBindings && typeof savedBindings === "object"
+    savedBindings && typeof savedBindings === "object" && !isLegacyV20
       ? { ...DEFAULT_PROFILES.standard.bindings, ...savedBindings }
-      : { ...DEFAULT_PROFILES.standard.bindings };
+      : { ...DEFAULT_PROFILES[activeProfile]?.bindings || DEFAULT_PROFILES.standard.bindings };
   let selectedAction = null;
   let pendingCombo = "";
   let commandDisposers = [];
@@ -167,6 +176,7 @@ export default function apply(ctx) {
 
   const syncHotkeys = () => {
     const bridgeBindings = buildBridgeBindings();
+    ctx.storage.set("schemaVersion", SCHEMA_VERSION);
     ctx.storage.set("activeProfile", activeProfile);
     ctx.storage.set("bindings", bindings);
     ctx.storage.set("bridgeBindings", bridgeBindings);
@@ -242,23 +252,6 @@ export default function apply(ctx) {
       children
     });
   };
-
-  ctx.on("hotkey.pressed", (evt) => {
-    if (!evt) return;
-    const combo = formatCombo(evt).toLowerCase();
-    const cmdId = String(evt.commandId || "");
-    if (cmdId === "hotkeys.play-pause" || combo === String(bindings.playPause).toLowerCase()) {
-      togglePlayPause();
-    } else if (cmdId === "hotkeys.step-tick" || combo === String(bindings.stepTick).toLowerCase()) {
-      ctx.replay.step(1);
-    } else if (cmdId === "hotkeys.step-bar" || combo === String(bindings.stepBar).toLowerCase()) {
-      ctx.replay.stepBars(1, 300);
-    } else if (cmdId === "hotkeys.speed-up" || combo === String(bindings.speedUp).toLowerCase()) {
-      stepSpeed(2);
-    } else if (cmdId === "hotkeys.speed-down" || combo === String(bindings.speedDown).toLowerCase()) {
-      stepSpeed(0.5);
-    }
-  });
 
   const applyRebind = (targetKey, rawCombo) => {
     if (!targetKey || !Object.prototype.hasOwnProperty.call(bindings, targetKey)) return false;

@@ -1,48 +1,49 @@
 {
-    "id":  "sessions-overlay",
-    "name":  "Market Sessions Overlay",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Quiet Asia / London / New York session status pill with optional MT5 chart hairlines.",
-    "author":  "MT5TickDesk Official",
-    "permissions":  [
-                        "data:read",
-                        "time:read",
-                        "chart:draw",
-                        "storage:own",
-                        "ui:slots"
-                    ],
-    "activation":  [
-                       "onSessionOpen",
-                       "onSlot:status.pills",
-                       "onSlot:settings.tabs"
-                   ],
-    "inject":  [
-                   "time.projector?"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  250
-               },
-    "contributes":  {
-                        "ui":  [
-                                   {
-                                       "id":  "sessions-pill",
-                                       "slot":  "status.pills",
-                                       "mode":  "declarative",
-                                       "title":  "Sessions"
-                                   },
-                                   {
-                                       "id":  "sessions-settings",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "declarative",
-                                       "title":  "Sessions Overlay"
-                                   }
-                               ]
-                    },
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/sessions-overlay",
-    "icon":  "assets/icon.svg",
-    "usageGuide":  "Draws subtle London/NY/Asia session windows on the MT5 chart using your selected timezone."
+  "id": "sessions-overlay",
+  "name": "Market Sessions Overlay",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Quiet Asia / London / New York session status pill with optional MT5 chart hairlines.",
+  "author": "MT5TickDesk Official",
+  "permissions": [
+    "data:read",
+    "time:read",
+    "chart:draw",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onSessionOpen",
+    "onSlot:status.pills",
+    "onSlot:settings.tabs"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "sessions-pill",
+        "slot": "status.pills",
+        "mode": "declarative",
+        "title": "Sessions"
+      },
+      {
+        "id": "sessions-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Sessions Overlay"
+      }
+    ]
+  },
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/sessions-overlay",
+  "icon": "assets/icon.svg",
+  "usageGuide": "Draws subtle London/NY/Asia session windows on the MT5 chart using your selected timezone.",
+  "cover": "assets/preview.png"
 }

@@ -73,7 +73,6 @@ export default function apply(ctx) {
         ctx.chart.deleteObject(ctx.pluginId, id);
       }
       activeVlines.clear();
-      ctx.ui.render("marker-pill", { kind: "text", text: "" });
       return;
     }
 
@@ -133,18 +132,8 @@ export default function apply(ctx) {
       }
     }
 
-    if (visibleBadges.length === 0) {
-      ctx.ui.render("marker-pill", { kind: "text", text: "" });
-    } else if (visibleBadges.length === 1) {
-      ctx.ui.render("marker-pill", visibleBadges[0]);
-    } else {
-      ctx.ui.render("marker-pill", {
-        kind: "stack",
-        direction: "row",
-        gap: 4,
-        children: visibleBadges
-      });
-    }
+    // Target markers draw directly on MT5 chart and configure inside Settings (no dock clutter).
+    void visibleBadges;
   };
 
   const renderSettings = () => {

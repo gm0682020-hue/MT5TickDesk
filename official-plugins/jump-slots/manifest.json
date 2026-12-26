@@ -1,72 +1,73 @@
 {
-    "id":  "jump-slots",
-    "name":  "Smart Jump Slots",
-    "version":  "2.1.0",
-    "apiVersion":  "2.1",
-    "description":  "Flexible 0..N time-of-day teleport slots (+ Next) respecting chart timezone, skipping empty/gap days, and emitting before.jump/after.jump hooks.",
-    "summary":  "Add 0, 1, 2, 3, or 4+ session times and jump directly with one click or hotkey.",
-    "usageGuide":  "Configure any number of HH:MM slots in Settings -\u003e Jump Slots. Remove all slots to hide Next (or enable \u0027+1 day same time\u0027 fallback). Plugins like chart-snap listen to before.jump.",
-    "author":  "MT5TickDesk Official",
-    "license":  "MIT",
-    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/jump-slots",
-    "icon":  "assets/icon.svg",
-    "permissions":  [
-                        "data:read",
-                        "replay:control",
-                        "time:read",
-                        "hotkey:register",
-                        "storage:own",
-                        "ui:slots"
-                    ],
-    "activation":  [
-                       "onStartup",
-                       "onSessionOpen",
-                       "onSlot:bar.center",
-                       "onSlot:settings.tabs",
-                       "onCommand:jump.next"
-                   ],
-    "inject":  [
-                   "time.projector?"
-               ],
-    "main":  "index.js",
-    "limits":  {
-                   "maxMemoryMb":  32,
-                   "maxExecMs":  250
-               },
-    "contributes":  {
-                        "commands":  [
-                                         {
-                                             "id":  "jump.next",
-                                             "title":  "Jump to Next Slot",
-                                             "defaultHotkey":  "N"
-                                         }
-                                     ],
-                        "ui":  [
-                                   {
-                                       "id":  "jump-bar",
-                                       "slot":  "bar.center",
-                                       "mode":  "declarative",
-                                       "title":  "Jump Slots"
-                                   },
-                                   {
-                                       "id":  "jump-settings",
-                                       "slot":  "settings.tabs",
-                                       "mode":  "declarative",
-                                       "title":  "Jump Slots"
-                                   }
-                               ],
-                        "settingsSchema":  {
-                                               "type":  "object",
-                                               "properties":  {
-                                                                  "autoPauseOnJump":  {
-                                                                                          "type":  "boolean",
-                                                                                          "default":  true
-                                                                                      },
-                                                                  "nextDayFallbackWhenEmpty":  {
-                                                                                                   "type":  "boolean",
-                                                                                                   "default":  false
-                                                                                               }
-                                                              }
-                                           }
-                    }
+  "id": "jump-slots",
+  "name": "Smart Jump Slots",
+  "version": "2.1.0",
+  "apiVersion": "2.1",
+  "description": "Flexible 0..N time-of-day teleport slots (+ Next) respecting chart timezone, skipping empty/gap days, and emitting before.jump/after.jump hooks.",
+  "summary": "Add 0, 1, 2, 3, or 4+ session times and jump directly with one click or hotkey.",
+  "usageGuide": "Configure any number of HH:MM slots in Settings -> Jump Slots. Remove all slots to hide Next (or enable '+1 day same time' fallback). Plugins like chart-snap listen to before.jump.",
+  "author": "MT5TickDesk Official",
+  "license": "MIT",
+  "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/jump-slots",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    "data:read",
+    "replay:control",
+    "time:read",
+    "hotkey:register",
+    "storage:own",
+    "ui:slots"
+  ],
+  "activation": [
+    "onStartup",
+    "onSessionOpen",
+    "onSlot:bar.center",
+    "onSlot:settings.tabs",
+    "onCommand:jump.next"
+  ],
+  "inject": [
+    "time.projector?"
+  ],
+  "main": "index.js",
+  "limits": {
+    "maxMemoryMb": 32,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "jump.next",
+        "title": "Jump to Next Slot",
+        "defaultHotkey": "N"
+      }
+    ],
+    "ui": [
+      {
+        "id": "jump-bar",
+        "slot": "bar.center",
+        "mode": "declarative",
+        "title": "Jump Slots"
+      },
+      {
+        "id": "jump-settings",
+        "slot": "settings.tabs",
+        "mode": "declarative",
+        "title": "Jump Slots"
+      }
+    ],
+    "settingsSchema": {
+      "type": "object",
+      "properties": {
+        "autoPauseOnJump": {
+          "type": "boolean",
+          "default": true
+        },
+        "nextDayFallbackWhenEmpty": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  "cover": "assets/preview.png"
 }

@@ -21,6 +21,10 @@ import {
 } from '../types';
 import { formatBytesMb } from '../utils/time';
 
+// Module-level asset caches prevent icon/cover flicker when switching Studio tabs
+const iconDataCache = new Map<string, string>();
+const coverDataCache = new Map<string, string>();
+
 interface PluginManagerProps {
   plugins: PluginSummaryDto[];
   onRefreshPlugins: () => Promise<void>;
@@ -40,7 +44,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
   const [clearedLogTs, setClearedLogTs] = useState<Record<string, number>>({});
   const [governor, setGovernor] = useState<MemoryGovernorSnapshot | null>(null);
   const [saveCfg, setSaveCfg] = useState<SavePluginsConfig | null>(null);
-  const [icons, setIcons] = useState<Record<string, string>>({});
+  const [icons, setIcons] = useState<Record<string, string>>(() =>
+    Object.fromEntries(iconDataCache.entries())
+  );
+  const [covers, setCovers] = useState<Record<string, string>>(() =>
+    Object.fromEntries(coverDataCache.entries())
+  );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // GitHub URL / .mtdplug remote installer modal state
@@ -78,9 +87,20 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
   useEffect(() => {
     void fetchInspector();
     for (const p of plugins) {
-      if (p.icon && !icons[p.id]) {
+      if (p.icon && !iconDataCache.has(p.id)) {
         void ipc.pluginIconDataUrl(p.id).then((dataUrl) => {
-          if (dataUrl) setIcons((prev) => ({ ...prev, [p.id]: dataUrl }));
+          if (dataUrl) {
+            iconDataCache.set(p.id, dataUrl);
+            setIcons((prev) => ({ ...prev, [p.id]: dataUrl }));
+          }
+        }).catch(() => {});
+      }
+      if (p.cover && !coverDataCache.has(p.id)) {
+        void ipc.pluginAssetDataUrl(p.id, p.cover).then((dataUrl) => {
+          if (dataUrl) {
+            coverDataCache.set(p.id, dataUrl);
+            setCovers((prev) => ({ ...prev, [p.id]: dataUrl }));
+          }
         }).catch(() => {});
       }
     }
@@ -392,37 +412,48 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedId(plugin.id)}
-                    className="flex-1 min-w-0 text-start cursor-pointer"
+                    className="flex-1 min-w-0 text-start cursor-pointer flex items-center gap-2.5"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[var(--cr-ink)] truncate">
-                        {plugin.name}
-                      </span>
-                      <span className="text-[11px] font-mono text-[var(--cr-muted)] tabular-nums">
-                        {plugin.version}
-                      </span>
-                      {riskyCount > 0 && (
-                        <ShieldAlert
-                          size={13}
-                          className="text-[var(--cr-be)] shrink-0"
-                          aria-label={`${riskyCount} elevated capabilities`}
-                        />
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[var(--cr-muted)]">
-                      <span className="font-mono">{plugin.id}</span>
-                      <span>·</span>
-                      <span
-                        className={
-                          plugin.state === 'Faulted'
-                            ? 'text-[var(--cr-sl)] font-medium'
-                            : plugin.state === 'Active'
-                              ? 'text-[var(--cr-tp)] font-medium'
-                              : ''
-                        }
-                      >
-                        {plugin.cssOnly ? 'CSS-Only' : plugin.state}
-                      </span>
+                    {icons[plugin.id] ? (
+                      <img
+                        src={icons[plugin.id]}
+                        alt=""
+                        className="w-8 h-8 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] p-0.5 shrink-0 object-contain"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-[var(--cr-ink)] truncate">
+                          {plugin.name}
+                        </span>
+                        <span className="text-[11px] font-mono text-[var(--cr-muted)] tabular-nums">
+                          {plugin.version}
+                        </span>
+                        {riskyCount > 0 && (
+                          <ShieldAlert
+                            size={13}
+                            className="text-[var(--cr-be)] shrink-0"
+                            aria-label={`${riskyCount} elevated capabilities`}
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[var(--cr-muted)]">
+                        <span className="font-mono truncate">{plugin.id}</span>
+                        <span>·</span>
+                        <span
+                          className={
+                            plugin.state === 'Faulted'
+                              ? 'text-[var(--cr-sl)] font-medium'
+                              : plugin.state === 'Active'
+                                ? 'text-[var(--cr-tp)] font-medium'
+                                : ''
+                          }
+                        >
+                          {plugin.cssOnly ? 'CSS-Only' : plugin.state}
+                        </span>
+                      </div>
                     </div>
                   </button>
 
@@ -459,17 +490,24 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             {selectedPlugin ? (
               <>
                     <div className="flex flex-col gap-2.5 pb-3 border-b border-[var(--cr-border-soft)]">
+                      {covers[selectedPlugin.id] && (
+                        <div className="w-full rounded-xl overflow-hidden border border-[var(--cr-border-soft)] bg-[var(--cr-bg)] flex items-center justify-center">
+                          <img
+                            src={covers[selectedPlugin.id]}
+                            alt={`${selectedPlugin.name} preview`}
+                            className="w-full max-h-44 object-contain block"
+                          />
+                        </div>
+                      )}
                       <div className="flex items-start gap-3">
                         {icons[selectedPlugin.id] ? (
                           <img
                             src={icons[selectedPlugin.id]}
                             alt=""
-                            className="w-9 h-9 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] p-1.5 shrink-0 object-contain"
+                            className="w-10 h-10 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] p-1 shrink-0 object-contain"
                           />
                         ) : (
-                          <div className="w-9 h-9 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-center text-xs font-bold text-[var(--cr-ink-secondary)] shrink-0">
-                            {selectedPlugin.name.slice(0, 2).toUpperCase()}
-                          </div>
+                          <div className="w-10 h-10 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] shrink-0" />
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
