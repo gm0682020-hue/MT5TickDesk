@@ -173,5 +173,4 @@ Yes, the desktop shell builds for Linux (`WebKitGTK`) alongside Windows 10/11 (`
 - **Journal FSM, Dock & Sibling Toast:** [EN](./docs/JOURNAL_FSM_AND_DOCK.md) · [FA](./docs/JOURNAL_FSM_AND_DOCK.fa.md)
 - **Event Trace & Diagnostic Zip:** [EN](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md) · [FA](./docs/EVENT_TRACE_AND_DIAGNOSTICS.fa.md)
 - **Persian Quick Start:** [docs/QUICKSTART_FA.md](./docs/QUICKSTART_FA.md)
-- **SEO & Discoverability Guide:** [docs/SOCIAL_PREVIEW_AND_SEO.md](./docs/SOCIAL_PREVIEW_AND_SEO.md)
 - **Security Policy:** [SECURITY.md](./SECURITY.md) · **Changelog:** [CHANGELOG.md](./CHANGELOG.md) · **License Notice:** [NOTICE](./NOTICE)
