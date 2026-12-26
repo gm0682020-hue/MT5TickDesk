@@ -129,3 +129,36 @@ cargo test --workspace
 - **Core, MT5 bridge, UI & packaging:** [PolyForm Noncommercial 1.0.0](./LICENSE) + Brand / Anti-Promotion / Official-Link-Only Addendum ([NOTICE](./NOTICE) · verbatim: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). Only link directly to `https://github.com/gm0682020-hue/MT5TickDesk`.
 - **Plugin kernel, SDK, schemas & all 15 official plugins:** [MIT License](./crates/plugins/LICENSE).
 - **Technical docs:** [Architecture](./docs/ARCHITECTURE.md) · [Bidirectional Sockets](./docs/SOCKETS.md) · [Plugins Technical Guide](./docs/PLUGINS_TECHNICAL_GUIDE.md) · [Packaging & Updates](./docs/PLUGIN_PACKAGING_AND_UPDATES.md) · [Journal FSM & Dock](./docs/JOURNAL_FSM_AND_DOCK.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+
+---
+
+## Codebase Breakdown (Files & Lines of Code)
+
+<sub>Measured directly via `git ls-files` at commit `43a390c`, excluding lockfiles (`Cargo.lock`, `package-lock.json`), binaries (`.ex5`, `.mtdplug`, `.png`, `.woff2`, `.bin`), and `dist/`.</sub>
+
+### Table 1: By Architecture Segment & Primary Language
+
+| Segment (Primary Language) | Description | Files | Code & Config | Docs | Total Lines | Share |
+|---|---|---:|---:|---:|---:|---:|
+| **Desktop Shell & Host Services** (`mainly in Rust`) | `src-tauri/` — Tauri v2 host, Event Trace, sibling windows, `CapsLock` hook, Workspace, ARGB renderer & NSIS hooks | `23` | `17,995` | `0` | **`17,995`** | `28.6%` |
+| **Plugin Kernel & Sandbox** (`mainly in Rust`) | `crates/plugins/` — `rquickjs` runtime, manifest validator, DAG, LIFO effects, permissions & Inspector | `11` | `9,733` | `0` | **`9,733`** | `15.5%` |
+| **15 Official Plugins** (`mainly in JavaScript / JSON / HTML`) | `official-plugins/` — journal, paper trader, catalog, news calendar, jump slots, snapshots, theme, etc. | `92` | `8,384` | `794` | **`9,178`** | `14.6%` |
+| **Desktop UI** (`mainly in TypeScript / React`) | `ui/` — home screen, wizard, Focus Bar, corner journal, plugin manager & FA/EN i18n | `26` | `8,617` | `0` | **`8,617`** | `13.7%` |
+| **Core Replay Engine** (`mainly in Rust`) | `crates/core/` — `.ctf` reader, lossless tick replay, fast seek & `5310` clock guard | `7` | `4,373` | `0` | **`4,373`** | `6.9%` |
+| **MetaTrader 5 Bridge** (`MQL5`) | `mt5/` — `MT5TickDesk.mq5` (`OrderSend = 0`), helper indicator & IPC library | `3` | `3,716` | `0` | **`3,716`** | `5.9%` |
+| **Wire Protocol & Mailbox** (`mainly in Rust`) | `crates/bridge/` — 60-byte `MqlTick` codec, `CRTB` CRC-32 framing & atomic mailbox | `5` | `2,565` | `0` | **`2,565`** | `4.1%` |
+| **Core Documentation** (`Markdown`) | `docs/` & root docs — architecture, `SOCKETS`, EN/FA guides, `SECURITY`, `CHANGELOG` | `34` | `0` | `2,523` | **`2,523`** | `4.0%` |
+| **Plugin Documentation** (`Markdown`) | `docs/plugins/` & technical/packaging guides (bilingual across all 15 plugins) | `35` | `0` | `2,030` | **`2,030`** | `3.2%` |
+| **SDK, Schemas & Template** (`TypeScript / JSON / Shell`) | `mt5tickdesk-sdk.d.ts`, `schema/`, `template-plugin/` & `pack-plugins.*` | `13` | `1,184` | `12` | **`1,196`** | `1.9%` |
+| **Packaging & CI/CD** (`Shell / Python / YAML / PS1`) | `packaging/`, `.github/`, `Cargo.toml`, Linux helpers, checksums & asset scripts | `12` | `987` | `48` | **`1,035`** | `1.6%` |
+| **Total** | **All tracked text files in repository** | **`261`** | **`57,554`** | **`5,407`** | **`62,961`** | **`100.0%`** |
+
+<sub>Transparency note: `src-tauri/` includes `4,934` lines of auto-generated Tauri JSON schemas under `src-tauri/gen/schemas/` (handwritten code inside `src-tauri/` is `13,061` lines, including `12,213` Rust and `703` NSIS). The entire MetaTrader 5 side (`mt5/`) is only **`3,716` lines** (`5.9%` of total).</sub>
+
+### Table 2: By License Boundary
+
+| License | Included Components | Files (Code / Docs) | Code & Config | Docs | Total Lines | Share |
+|---|---|---:|---:|---:|---:|---:|
+| **`PolyForm NC 1.0.0` + Brand Addendum** | `crates/core`, `crates/bridge`, `src-tauri`, `ui`, `mt5`, packaging/CI & core docs | `110` (`74` / `36`) | `38,253` | `2,571` | **`40,824`** | `64.8%` |
+| **`MIT License`** *(permissive)* | `crates/plugins`, all 15 `official-plugins/`, `template-plugin/`, `schema/`, `mt5tickdesk-sdk.d.ts`, `scripts/pack-plugins.*` & plugin docs | `151` (`85` / `66`) | `19,301` | `2,836` | **`22,137`** | `35.2%` |
+| **Total** | **Matches [NOTICE](./NOTICE) directory map** | **`261`** (`159` / `102`) | **`57,554`** | **`5,407`** | **`62,961`** | **`100.0%`** |
