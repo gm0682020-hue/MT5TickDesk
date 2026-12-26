@@ -793,6 +793,15 @@ pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamEr
     if rel_path.is_empty() || rel_path.contains('\0') {
         return Err(SeamError::PathTraversal(rel_path.to_string()));
     }
+    // Reject absolute/UNC/drive-prefixed paths identically on Windows and POSIX
+    // (std::path::Path on Linux does not classify `C:/...` or `C:\...` as absolute).
+    let bytes = rel_path.as_bytes();
+    if bytes[0] == b'/'
+        || bytes[0] == b'\\'
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
+        return Err(SeamError::PathTraversal(rel_path.to_string()));
+    }
     let normalized = rel_path.replace('\\', "/");
     let candidate = Path::new(&normalized);
     if candidate.is_absolute() {
@@ -977,6 +986,30 @@ mod tests {
         ));
         assert!(matches!(
             reg.read_in_dir(&dtok, "C:\\Windows\\win.ini"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "C:/Windows/win.ini"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "c:relative.txt"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "\\\\server\\share\\file.txt"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "//server/share/file.txt"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "/etc/passwd"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "sub\\..\\..\\escape.txt"),
             Err(SeamError::PathTraversal(_))
         ));
         assert!(matches!(
