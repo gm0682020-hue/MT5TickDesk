@@ -17,8 +17,8 @@
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);
 #import
 
-input bool   EnableAutoLaunch = true;  // Auto-launch MT5TickDesk when EA starts (requires Allow DLL imports)
-input string InpAppExePath    = "";    // Optional explicit path to MT5TickDesk (overrides install_path.txt)
+input bool   EnableAutoLaunch = false; // Opt-in auto-launch using ONLY explicit InpAppExePath (requires Allow DLL imports)
+input string InpAppExePath    = "";    // Explicit local path to cleanreplay.exe (UNC paths rejected; install_path.txt is ignored)
 
 struct CrManagedChart
 {
@@ -1004,6 +1004,32 @@ string CrParentDir(const string fullPath)
    return StringSubstr(fullPath, 0, p1);
 }
 
+bool CrIsSafeLocalDesktopExe(const string exePath)
+{
+   int n = StringLen(exePath);
+   if(n < 16) return false;
+   // Reject UNC paths (\\server\share or //server/share) and traversal segments
+   ushort c0 = StringGetCharacter(exePath, 0);
+   ushort c1 = StringGetCharacter(exePath, 1);
+   ushort c2 = StringGetCharacter(exePath, 2);
+   if(c0 == '\\' || c0 == '/') return false;
+   bool isAlpha = (c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z');
+   if(!isAlpha || c1 != ':' || (c2 != '\\' && c2 != '/')) return false;
+   if(StringFind(exePath, "..") >= 0) return false;
+   int lastSep = -1;
+   for(int i = n - 1; i >= 0; i--)
+   {
+      ushort ch = StringGetCharacter(exePath, i);
+      if(ch == '\\' || ch == '/') { lastSep = i; break; }
+   }
+   if(lastSep < 2) return false;
+   string base = StringSubstr(exePath, lastSep + 1);
+   StringToLower(base);
+   // NOTE: Checking basename alone is NOT a full trust boundary if another process
+   // controls InpAppExePath or the directory; EnableAutoLaunch defaults to false.
+   return (base == "cleanreplay.exe");
+}
+
 void CrMaybeAutoLaunchDesktop()
 {
    if(!EnableAutoLaunch)
@@ -1016,13 +1042,12 @@ void CrMaybeAutoLaunchDesktop()
    string exePath = CrTrimExePath(InpAppExePath);
    if(StringLen(exePath) == 0)
    {
-      string stored = "";
-      if(CrReadFileUtf8("CleanReplay\\install_path.txt", stored))
-         exePath = CrTrimExePath(stored);
+      Print("MT5TickDesk: EnableAutoLaunch is ON, but InpAppExePath is empty. Set InpAppExePath to your local cleanreplay.exe path (install_path.txt is disabled for security).");
+      return;
    }
-   if(StringLen(exePath) == 0)
+   if(!CrIsSafeLocalDesktopExe(exePath))
    {
-      Print("MT5TickDesk: install_path.txt not found yet. Run the CleanReplay installer or set InpAppExePath.");
+      Print("MT5TickDesk: Auto-launch rejected unsafe path (must be a local drive path ending in cleanreplay.exe, no UNC or '..'): ", exePath);
       return;
    }
    if(!MQLInfoInteger(MQL_DLLS_ALLOWED))
