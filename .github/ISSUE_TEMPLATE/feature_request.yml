@@ -1,0 +1,29 @@
+name: Feature Request
+description: Propose a core primitive improvement or a new official plugin idea.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Target Layer
+      options:
+        - "New Plugin (SDK v2)"
+        - "Existing Official Plugin"
+        - "Core Microkernel / Bridge Primitive"
+        - "UI / Design System"
+        - "Packaging / Linux"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Workflow Goal
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+    validations:
+      required: true

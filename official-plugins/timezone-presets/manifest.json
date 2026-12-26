@@ -1,0 +1,71 @@
+{
+    "id":  "timezone-presets",
+    "name":  "Timezone Presets",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Projects UTC replay ticks into NY Close (UTC+2/+3), New York, London, Tokyo, UTC, or custom offset.",
+    "author":  "MT5TickDesk Official",
+    "permissions":  [
+                        "kernel:time-projector",
+                        "time:read",
+                        "storage:own",
+                        "ui:slots"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSessionOpen",
+                       "onSlot:bar.right",
+                       "onSlot:settings.tabs"
+                   ],
+    "provides":  [
+                     "time.projector@1"
+                 ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  32,
+                   "maxExecMs":  250
+               },
+    "contributes":  {
+                        "ui":  [
+                                   {
+                                       "id":  "tz-pill",
+                                       "slot":  "bar.right",
+                                       "mode":  "declarative",
+                                       "title":  "Timezone"
+                                   },
+                                   {
+                                       "id":  "tz-settings",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "declarative",
+                                       "title":  "Timezones"
+                                   }
+                               ],
+                        "settingsSchema":  {
+                                               "type":  "object",
+                                               "properties":  {
+                                                                  "mode":  {
+                                                                               "type":  "string",
+                                                                               "enum":  [
+                                                                                            "NY_CLOSE_EET",
+                                                                                            "AMERICA_NEW_YORK",
+                                                                                            "EUROPE_LONDON",
+                                                                                            "ASIA_TOKYO",
+                                                                                            "UTC",
+                                                                                            "CUSTOM_OFFSET"
+                                                                                        ],
+                                                                               "default":  "NY_CLOSE_EET"
+                                                                           },
+                                                                  "customOffsetMinutes":  {
+                                                                                              "type":  "integer",
+                                                                                              "minimum":  -720,
+                                                                                              "maximum":  840,
+                                                                                              "default":  0
+                                                                                          }
+                                                              }
+                                           }
+                    },
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/timezone-presets",
+    "icon":  "assets/icon.svg",
+    "usageGuide":  "Switch chart clock presets (NY-Close, New York, London, Tokyo, UTC, custom offset) with full DST handling."
+}

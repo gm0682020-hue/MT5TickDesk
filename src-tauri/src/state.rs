@@ -1,0 +1,1687 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use cleanreplay_bridge::{
+    discover_common_files_path, BridgeStatus, HotkeyBinding as BridgeHotkeyBinding, HotkeysConfig,
+    InitSymbolPayload, IpcAction, IpcCommand, IpcEventKind, LoadBatchPayload, Mailbox,
+    RawMqlTickWire, ResetSymbolPayload,
+};
+use cleanreplay_core::seams::FsGrantEntry;
+use cleanreplay_core::{
+    DataProvider, FsAskTokenRegistry, ReplayEngine, ReplaySnapshot, ReplayState,
+    SingleFileDataProvider, TickBatch, TzMode,
+};
+use cleanreplay_core::seams::{
+    IanaTimeProjector, TimeProjector, TzModeTimeProjector, UtcTimeProjector,
+};
+use cleanreplay_plugins::manifest::{ActivationTrigger, Contributes, PluginManifest};
+use cleanreplay_plugins::PluginKernel;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::capslock_hook::CapsLockGuardState;
+use crate::host_api::AppHostApi;
+use crate::trace::EventTracer;
+use crate::windows_mgr::SiblingWindowManager;
+use crate::workspace::{default_workspace_root, WorkspaceManager};
+
+pub const SNAPSHOT_THROTTLE_MS: u64 = 66; // <= 15 Hz
+pub const DEFAULT_DISABLED_PLUGINS: [&str; 3] = [
+    "sessions-overlay",
+    "chart-snap",
+    "theme-calm-dark",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFilterSpec {
+    pub name: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+pub trait EventEmitter: Send + Sync {
+    fn emit_json(&self, event: &str, payload: Value);
+}
+
+#[derive(Default)]
+pub struct NoopEmitter;
+
+impl EventEmitter for NoopEmitter {
+    fn emit_json(&self, _event: &str, _payload: Value) {}
+}
+
+pub struct TauriEventEmitter {
+    app: tauri::AppHandle,
+}
+
+impl TauriEventEmitter {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl EventEmitter for TauriEventEmitter {
+    fn emit_json(&self, event: &str, payload: Value) {
+        use tauri::Emitter;
+        let _ = self.app.emit(event, payload);
+    }
+}
+
+pub trait DialogProvider: Send + Sync {
+    fn pick_open(&self, title: Option<&str>, filters: &[FileFilterSpec]) -> Option<PathBuf>;
+    fn pick_save(
+        &self,
+        title: Option<&str>,
+        default_name: Option<&str>,
+        filters: &[FileFilterSpec],
+    ) -> Option<PathBuf>;
+    fn pick_folder(&self, title: Option<&str>) -> Option<PathBuf>;
+}
+
+#[derive(Default)]
+pub struct NullDialogProvider;
+
+impl DialogProvider for NullDialogProvider {
+    fn pick_open(&self, _title: Option<&str>, _filters: &[FileFilterSpec]) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_save(
+        &self,
+        _title: Option<&str>,
+        _default_name: Option<&str>,
+        _filters: &[FileFilterSpec],
+    ) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_folder(&self, _title: Option<&str>) -> Option<PathBuf> {
+        None
+    }
+}
+
+pub struct TauriDialogProvider {
+    app: tauri::AppHandle,
+}
+
+impl TauriDialogProvider {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl DialogProvider for TauriDialogProvider {
+    fn pick_open(&self, title: Option<&str>, filters: &[FileFilterSpec]) -> Option<PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        let mut builder = self.app.dialog().file();
+        if let Some(t) = title {
+            builder = builder.set_title(t);
+        }
+        for f in filters {
+            let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+            if !exts.is_empty() {
+                builder = builder.add_filter(&f.name, &exts);
+            }
+        }
+        builder.blocking_pick_file().and_then(|p| p.into_path().ok())
+    }
+
+    fn pick_save(
+        &self,
+        title: Option<&str>,
+        default_name: Option<&str>,
+        filters: &[FileFilterSpec],
+    ) -> Option<PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        let mut builder = self.app.dialog().file();
+        if let Some(t) = title {
+            builder = builder.set_title(t);
+        }
+        if let Some(name) = default_name {
+            builder = builder.set_file_name(name);
+        }
+        for f in filters {
+            let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+            if !exts.is_empty() {
+                builder = builder.add_filter(&f.name, &exts);
+            }
+        }
+        builder.blocking_save_file().and_then(|p| p.into_path().ok())
+    }
+
+    fn pick_folder(&self, title: Option<&str>) -> Option<PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        let mut builder = self.app.dialog().file();
+        if let Some(t) = title {
+            builder = builder.set_title(t);
+        }
+        builder
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowMode {
+    WorkspaceHome,
+    FocusBar,
+    FocusBarWithDrawer,
+    StudioModal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawerLayout {
+    Stacked,
+    Dock,
+}
+
+impl Default for DrawerLayout {
+    fn default() -> Self {
+        Self::Stacked
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowPrefs {
+    pub mode: WindowMode,
+    pub collapsed: bool,
+    pub drawer_layout: DrawerLayout,
+    pub anchored: bool,
+    pub topmost: bool,
+    pub focus_x: Option<i32>,
+    pub focus_y: Option<i32>,
+}
+
+impl Default for WindowPrefs {
+    fn default() -> Self {
+        Self {
+            mode: WindowMode::WorkspaceHome,
+            collapsed: false,
+            drawer_layout: DrawerLayout::Stacked,
+            anchored: false,
+            topmost: true,
+            focus_x: None,
+            focus_y: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeStatusDto {
+    pub status: String,
+    pub common_path: Option<String>,
+    pub symbol: Option<String>,
+    pub chart_ids: Vec<i64>,
+    pub m1_bars: Option<u64>,
+    pub active_timer_ms: Option<u32>,
+    pub last_heartbeat_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    pub usage_guide: Option<String>,
+    pub author: Option<String>,
+    pub license: Option<String>,
+    pub repository: Option<String>,
+    pub homepage: Option<String>,
+    pub icon: Option<String>,
+    pub cover: Option<String>,
+    pub variants: Option<HashMap<String, Vec<String>>>,
+    pub enabled: bool,
+    pub state: String,
+    pub css_only: bool,
+    pub provides: Vec<String>,
+    pub inject: Vec<String>,
+    pub permissions: Vec<String>,
+    pub activation: Vec<String>,
+    pub contributes: Contributes,
+    pub theme_css: Option<String>,
+    pub widgets: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedPathDto {
+    pub token: String,
+    pub path: String,
+    pub name: String,
+}
+
+pub fn now_utc_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn default_app_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            if !appdata.is_empty() {
+                return PathBuf::from(appdata).join("CleanReplay");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("CleanReplay");
+            }
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("CleanReplay");
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("CleanReplay");
+            }
+        }
+    }
+    std::env::temp_dir().join("CleanReplay")
+}
+
+/// Strictly resolves the runtime plugin directory (`<AppData>/CleanReplay/plugins/` or explicit `--plugins-dir`).
+/// NEVER falls back to `official-plugins/` when empty!
+pub fn resolve_plugins_dir(args: &[String], app_data_dir: &Path) -> PathBuf {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--plugins-dir" {
+            if let Some(val) = iter.next() {
+                if !val.trim().is_empty() {
+                    return PathBuf::from(val);
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--plugins-dir=") {
+            if !val.trim().is_empty() {
+                return PathBuf::from(val);
+            }
+        }
+    }
+    app_data_dir.join("plugins")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub tz_mode: String,
+    pub custom_tz_offset_minutes: i16,
+    pub last_ctf_path: Option<String>,
+    pub last_timeframe: String,
+    pub last_warmup_days: u32,
+    pub journal_x: Option<i32>,
+    pub journal_y: Option<i32>,
+    pub journal_topmost: bool,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default = "default_auto_save_sec")]
+    pub auto_save_interval_sec: u64,
+    #[serde(default = "default_keep_backups")]
+    pub keep_backups: usize,
+    #[serde(default)]
+    pub record_full_trace: bool,
+    #[serde(default = "default_dock_style_id")]
+    pub dock_style_id: String,
+}
+
+fn default_auto_save_sec() -> u64 {
+    60
+}
+
+fn default_keep_backups() -> usize {
+    10
+}
+
+fn default_dock_style_id() -> String {
+    "swiss-crisp".to_string()
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            tz_mode: "NY_CLOSE_EET".to_string(),
+            custom_tz_offset_minutes: 0,
+            last_ctf_path: None,
+            last_timeframe: "M5".to_string(),
+            last_warmup_days: 7,
+            journal_x: None,
+            journal_y: None,
+            journal_topmost: true,
+            workspace_root: None,
+            auto_save_interval_sec: default_auto_save_sec(),
+            keep_backups: default_keep_backups(),
+            record_full_trace: false,
+            dock_style_id: default_dock_style_id(),
+        }
+    }
+}
+
+pub fn build_time_projector(mode_id: &str, custom_offset_minutes: i16) -> Result<Arc<dyn TimeProjector>, String> {
+    match mode_id {
+        "NY_CLOSE_EET" => Ok(Arc::new(
+            TzModeTimeProjector::new(TzMode::NyCloseEet).map_err(|e| e.to_string())?,
+        )),
+        "AMERICA_NEW_YORK" => Ok(Arc::new(
+            TzModeTimeProjector::new(TzMode::AmericaNewYork).map_err(|e| e.to_string())?,
+        )),
+        "EUROPE_LONDON" => Ok(Arc::new(
+            TzModeTimeProjector::new(TzMode::EuropeLondon).map_err(|e| e.to_string())?,
+        )),
+        "ASIA_TOKYO" => Ok(Arc::new(
+            TzModeTimeProjector::new(TzMode::AsiaTokyo).map_err(|e| e.to_string())?,
+        )),
+        "UTC" => Ok(Arc::new(UtcTimeProjector)),
+        "CUSTOM_OFFSET" => {
+            let clamped = custom_offset_minutes.clamp(-720, 840);
+            Ok(Arc::new(
+                TzModeTimeProjector::new(TzMode::CustomOffset(clamped)).map_err(|e| e.to_string())?,
+            ))
+        }
+        other => Ok(Arc::new(
+            IanaTimeProjector::new(other, Some(other), 0).map_err(|e| e.to_string())?,
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicHotkeyEntry {
+    pub plugin_id: String,
+    pub action_id: String,
+    pub label: String,
+    pub group: String,
+    pub key: String,
+    #[serde(default)]
+    pub allow_in_collapsed: bool,
+}
+
+pub struct AppShared {
+    pub replay: Mutex<ReplayEngine>,
+    pub mailbox: Mutex<Option<Mailbox>>,
+    pub common_path: Mutex<Option<PathBuf>>,
+    pub logger: Arc<EventTracer>,
+    pub settings: Mutex<AppSettings>,
+    pub workspace: Mutex<WorkspaceManager>,
+    pub windows_mgr: Arc<SiblingWindowManager>,
+    pub capslock_guard: CapsLockGuardState,
+    pub dynamic_hotkeys: Mutex<HashMap<String, DynamicHotkeyEntry>>,
+    pub app_handle: Mutex<Option<tauri::AppHandle>>,
+    pub icon_cache_dir: PathBuf,
+    pub last_auto_save_ms: AtomicU64,
+    pub last_dispatched_ms: AtomicI64,
+    pub plugin_sync_dirty: AtomicBool,
+    pub fs_tokens: FsAskTokenRegistry,
+    pub plugins_dir: PathBuf,
+    pub storage_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub emitter: Mutex<Arc<dyn EventEmitter>>,
+    pub dialog: Mutex<Arc<dyn DialogProvider>>,
+    pub manifests: Mutex<HashMap<String, PluginManifest>>,
+    pub plugin_dirs: Mutex<HashMap<String, PathBuf>>,
+    pub disabled_plugins: Mutex<HashSet<String>>,
+    pub active_plugins: Mutex<HashSet<String>>,
+    pub suppress_hotkey_sync: AtomicBool,
+    pub widgets: Mutex<HashMap<(String, String), Value>>,
+    pub registered_commands: Mutex<HashMap<String, String>>,
+    pub next_handle: AtomicU64,
+    pub active_provider_handle: Mutex<Option<u64>>,
+    pub active_projector_handle: Mutex<Option<u64>>,
+    pub last_bridge_status: Mutex<BridgeStatus>,
+    pub last_replay_state: Mutex<ReplayState>,
+    pub last_snapshot_emit_ms: AtomicU64,
+    pub last_desktop_hb_ms: AtomicU64,
+    pub start_instant: Instant,
+    pub hotkeys_cache: Mutex<Vec<BridgeHotkeyBinding>>,
+}
+
+impl AppShared {
+    pub fn new(plugins_dir: PathBuf, app_data_dir: PathBuf) -> Self {
+        let storage_dir = app_data_dir.join("plugin-storage");
+        let icon_cache_dir = app_data_dir.join("icon-cache");
+        let config_dir = app_data_dir.clone();
+        let logger = EventTracer::new(&app_data_dir);
+        let settings = load_app_settings(&config_dir);
+        logger.set_record_full_trace(settings.record_full_trace);
+        let ws_root = settings
+            .workspace_root
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(default_workspace_root);
+        let mut ws = WorkspaceManager::new(ws_root);
+        ws.set_auto_save(settings.auto_save_interval_sec, settings.keep_backups);
+        let windows_mgr = Arc::new(SiblingWindowManager::new());
+        let capslock_guard = CapsLockGuardState::default();
+        let disabled_plugins = load_disabled_set(&config_dir);
+        let fs_tokens = FsAskTokenRegistry::new();
+        load_fs_grants(&config_dir, &fs_tokens);
+
+        let mut replay = ReplayEngine::new();
+        if let Ok(proj) = build_time_projector(&settings.tz_mode, settings.custom_tz_offset_minutes) {
+            replay.set_time_projector(proj);
+        }
+
+        let mut mailbox = None;
+        let mut common_path = None;
+        if let Some(found) = discover_common_files_path(None) {
+            if let Ok(mut mb) = Mailbox::open(&found) {
+                mb.sync_for_new_desktop_session();
+                logger.log(
+                    "INFO",
+                    "bridge",
+                    format!("Mailbox connected at {}", found.display()),
+                    Some(json!({ "next_cmd_seq": mb.next_cmd_seq() })),
+                );
+                common_path = Some(found);
+                mailbox = Some(mb);
+            }
+        }
+        logger.log(
+            "INFO",
+            "app",
+            format!("MT5TickDesk initialized (tz={})", settings.tz_mode),
+            Some(json!({ "plugins_dir": plugins_dir.display().to_string() })),
+        );
+
+        Self {
+            replay: Mutex::new(replay),
+            mailbox: Mutex::new(mailbox),
+            common_path: Mutex::new(common_path),
+            logger,
+            settings: Mutex::new(settings),
+            workspace: Mutex::new(ws),
+            windows_mgr,
+            capslock_guard,
+            dynamic_hotkeys: Mutex::new(HashMap::new()),
+            app_handle: Mutex::new(None),
+            icon_cache_dir,
+            last_auto_save_ms: AtomicU64::new(0),
+            last_dispatched_ms: AtomicI64::new(0),
+            plugin_sync_dirty: AtomicBool::new(false),
+            fs_tokens,
+            plugins_dir,
+            storage_dir,
+            config_dir,
+            emitter: Mutex::new(Arc::new(NoopEmitter)),
+            dialog: Mutex::new(Arc::new(NullDialogProvider)),
+            manifests: Mutex::new(HashMap::new()),
+            plugin_dirs: Mutex::new(HashMap::new()),
+            disabled_plugins: Mutex::new(disabled_plugins),
+            active_plugins: Mutex::new(HashSet::new()),
+            suppress_hotkey_sync: AtomicBool::new(false),
+            widgets: Mutex::new(HashMap::new()),
+            registered_commands: Mutex::new(HashMap::new()),
+            next_handle: AtomicU64::new(1),
+            active_provider_handle: Mutex::new(None),
+            active_projector_handle: Mutex::new(None),
+            last_bridge_status: Mutex::new(BridgeStatus::Disconnected),
+            last_replay_state: Mutex::new(ReplayState::Idle),
+            last_snapshot_emit_ms: AtomicU64::new(0),
+            last_desktop_hb_ms: AtomicU64::new(0),
+            start_instant: Instant::now(),
+            hotkeys_cache: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.start_instant.elapsed().as_millis() as u64
+    }
+
+    pub fn emit_json(&self, event: &str, payload: Value) {
+        let emitter = self.emitter.lock().unwrap().clone();
+        emitter.emit_json(event, payload);
+    }
+
+    pub fn set_emitter(&self, emitter: Arc<dyn EventEmitter>) {
+        *self.emitter.lock().unwrap() = emitter;
+    }
+
+    pub fn set_dialog_provider(&self, dialog: Arc<dyn DialogProvider>) {
+        *self.dialog.lock().unwrap() = dialog;
+    }
+
+    pub fn save_app_settings(&self) {
+        let s = self.settings.lock().unwrap().clone();
+        let path = self.config_dir.join("settings.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
+            let _ = cleanreplay_core::seams::atomic_write_path(&path, &bytes);
+        }
+    }
+
+    pub fn mt5_bridge_log_path(&self) -> Option<PathBuf> {
+        let common = self.common_path.lock().unwrap().clone()?;
+        Some(common.join("CleanReplay").join("mt5_bridge.log"))
+    }
+
+    pub fn apply_timezone(&self, mode: &str, custom_offset_minutes: i16) -> Result<AppSettings, String> {
+        let clean_mode = match mode.trim() {
+            "NY_CLOSE_EET" | "AMERICA_NEW_YORK" | "EUROPE_LONDON" | "ASIA_TOKYO" | "UTC" | "CUSTOM_OFFSET" => mode.trim().to_string(),
+            other if !other.is_empty() => other.to_string(),
+            _ => "NY_CLOSE_EET".to_string(),
+        };
+        let clamped_off = custom_offset_minutes.clamp(-720, 840);
+        let proj = build_time_projector(&clean_mode, clamped_off)?;
+        {
+            let mut r = self.replay.lock().unwrap();
+            r.set_time_projector(proj);
+        }
+        let updated = {
+            let mut s = self.settings.lock().unwrap();
+            s.tz_mode = clean_mode.clone();
+            s.custom_tz_offset_minutes = clamped_off;
+            s.clone()
+        };
+        self.save_app_settings();
+        self.logger.log(
+            "INFO",
+            "tz",
+            format!("Timezone set to {} (offset={}m)", updated.tz_mode, updated.custom_tz_offset_minutes),
+            None,
+        );
+        self.emit_json("settings:changed", json!(updated));
+        self.emit_snapshot_if_due(true);
+        Ok(updated)
+    }
+
+    pub fn save_disabled_set(&self) {
+        let set = self.disabled_plugins.lock().unwrap().clone();
+        let mut sorted: Vec<String> = set.into_iter().collect();
+        sorted.sort();
+        let path = self.config_dir.join("disabled-plugins.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&sorted) {
+            let _ = cleanreplay_core::seams::atomic_write_path(&path, &bytes);
+        }
+    }
+
+    pub fn save_fs_grants(&self) {
+        let grants = self.fs_tokens.export_grants();
+        let path = self.config_dir.join("fs-grants.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&grants) {
+            let _ = cleanreplay_core::seams::atomic_write_path(&path, &bytes);
+        }
+    }
+
+    pub fn plugin_storage_path(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        ext: &str,
+    ) -> Result<PathBuf, String> {
+        if plugin_id.is_empty()
+            || !plugin_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!("invalid plugin_id for storage: '{plugin_id}'"));
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(key.as_bytes());
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        Ok(self.storage_dir.join(plugin_id).join(format!("{hex}.{ext}")))
+    }
+
+    pub fn read_plugin_storage_json(&self, plugin_id: &str, key: &str) -> Option<Value> {
+        let path = self.plugin_storage_path(plugin_id, key, "json").ok()?;
+        let bytes = fs::read(&path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn set_common_path(&self, path: &Path) -> Result<BridgeStatusDto, String> {
+        let mut mb = Mailbox::open(path).map_err(|e| e.to_string())?;
+        mb.sync_for_new_desktop_session();
+        *self.common_path.lock().unwrap() = Some(path.to_path_buf());
+        *self.mailbox.lock().unwrap() = Some(mb);
+        Ok(self.bridge_status_dto())
+    }
+
+    pub fn bridge_status_dto(&self) -> BridgeStatusDto {
+        let common_path = self
+            .common_path
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.display().to_string());
+        let mb_guard = self.mailbox.lock().unwrap();
+        match mb_guard.as_ref() {
+            None => BridgeStatusDto {
+                status: "Disconnected".to_string(),
+                common_path,
+                symbol: None,
+                chart_ids: Vec::new(),
+                m1_bars: None,
+                active_timer_ms: None,
+                last_heartbeat_ms: None,
+            },
+            Some(mb) => {
+                let st = mb.watchdog_status(now_utc_ms());
+                let status_str = match st {
+                    BridgeStatus::Connected => "Connected",
+                    BridgeStatus::Reconnecting => "Reconnecting",
+                    BridgeStatus::Disconnected => "Disconnected",
+                };
+                let hb = mb.last_heartbeat();
+                BridgeStatusDto {
+                    status: status_str.to_string(),
+                    common_path,
+                    symbol: hb.and_then(|h| h.symbol.clone()),
+                    chart_ids: hb.map(|h| h.chart_ids.clone()).unwrap_or_default(),
+                    m1_bars: hb.map(|h| h.m1_bars),
+                    active_timer_ms: hb.map(|h| h.active_timer_ms),
+                    last_heartbeat_ms: hb.map(|h| h.ts_utc_ms),
+                }
+            }
+        }
+    }
+
+    pub fn send_ipc_command<T: Serialize>(&self, action: IpcAction, payload: &T) -> Result<u64, String> {
+        let mut guard = self.mailbox.lock().unwrap();
+        let Some(mb) = guard.as_mut() else {
+            return Ok(0);
+        };
+        let cmd = IpcCommand::with_typed_payload(0, now_utc_ms(), action, payload)
+            .map_err(|e| e.to_string())?;
+        mb.write_command(cmd).map_err(|e| e.to_string())
+    }
+
+    pub fn notify_mt5_init_symbol(&self, symbol: &str, digits: u8) -> Result<(), String> {
+        let mt5_sym = mt5_symbol_name(symbol);
+        let point = 10f64.powi(-(digits as i32));
+        let payload = InitSymbolPayload {
+            symbol: mt5_sym.clone(),
+            digits: u32::from(digits),
+            point,
+            tick_size: point,
+            spread_mode: Some("float".to_string()),
+            group: Some("MT5TickDesk".to_string()),
+        };
+        let _ = self.send_ipc_command(IpcAction::InitSymbol, &payload)?;
+        let _ = self.send_ipc_command(IpcAction::ResetSymbol, &ResetSymbolPayload { symbol: mt5_sym.clone() })?;
+        self.last_dispatched_ms.store(0, Ordering::SeqCst);
+        self.logger.log(
+            "INFO",
+            "bridge",
+            format!("init_symbol + reset_symbol -> {mt5_sym} (digits={digits})"),
+            None,
+        );
+        Ok(())
+    }
+
+    pub fn dispatch_batches(&self, batches: &[TickBatch]) -> Result<(), String> {
+        if batches.is_empty() {
+            return Ok(());
+        }
+
+        let symbol = {
+            let r = self.replay.lock().unwrap();
+            r.snapshot().symbol.unwrap_or_else(|| "SYMBOL".to_string())
+        };
+        let mt5_sym = mt5_symbol_name(&symbol);
+
+        let mut mb_guard = self.mailbox.lock().unwrap();
+        match mb_guard.as_mut() {
+            Some(mb) => {
+                for batch in batches {
+                    let wire: Vec<RawMqlTickWire> = batch
+                        .ticks
+                        .iter()
+                        .map(|t| {
+                            // MT5 requires MqlTick.time to match MqlTick.time_msc / 1000;
+                            // passing utc_sec alongside projected chart_ms splits bar timestamps!
+                            RawMqlTickWire::new(
+                                t.chart_ms.div_euclid(1000),
+                                t.bid,
+                                t.ask,
+                                0.0,
+                                0,
+                                t.chart_ms,
+                                u32::from(t.flags),
+                                0.0,
+                            )
+                        })
+                        .collect();
+                    let first_ms = wire.first().map(|t| t.time_msc).unwrap_or(0);
+                    let last_ms = wire.last().map(|t| t.time_msc).unwrap_or(0);
+                    let prev_ms = self.last_dispatched_ms.load(Ordering::Relaxed);
+                    if prev_ms > 0 && first_ms > 0 && first_ms < prev_ms {
+                        self.logger.log(
+                            "WARN",
+                            "bridge",
+                            format!(
+                                "Out-of-order batch detected before dispatch: seq={} bulk={} first_ms={} < prev_ms={}",
+                                batch.batch_seq, batch.bulk, first_ms, prev_ms
+                            ),
+                            Some(json!({ "symbol": mt5_sym, "count": wire.len() })),
+                        );
+                    }
+                    if last_ms > prev_ms {
+                        self.last_dispatched_ms.store(last_ms, Ordering::Relaxed);
+                    }
+                    let rel_file = mb
+                        .write_batch(batch.batch_seq, &wire)
+                        .map_err(|e| e.to_string())?;
+                    let cmd = IpcCommand::with_typed_payload(
+                        0,
+                        now_utc_ms(),
+                        IpcAction::LoadBatch,
+                        &LoadBatchPayload {
+                            symbol: mt5_sym.clone(),
+                            batch_file: rel_file,
+                            seq: batch.batch_seq,
+                            bulk: batch.bulk,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    mb.write_command(cmd).map_err(|e| e.to_string())?;
+                }
+            }
+            None => {
+                // Headless / no MT5 mailbox attached: ack immediately so backpressure never stalls
+                drop(mb_guard);
+                let mut r = self.replay.lock().unwrap();
+                for batch in batches {
+                    r.ack_batch(batch.batch_seq);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open_ctf_file(&self, path: &Path) -> Result<ReplaySnapshot, String> {
+        let provider = SingleFileDataProvider::open(path).map_err(|e| e.to_string())?;
+        let sym = provider.symbol().to_string();
+        let digits = provider.digits();
+        let provider_arc: Arc<dyn DataProvider> = Arc::new(provider);
+
+        let snap = {
+            let mut r = self.replay.lock().unwrap();
+            r.open_source(provider_arc).map_err(|e| e.to_string())?;
+            r.snapshot()
+        };
+        let _ = self.notify_mt5_init_symbol(&sym, digits);
+        self.emit_snapshot_if_due(true);
+        Ok(snap)
+    }
+
+    /// Emits `replay:tick_snapshot` at `<= 15 Hz` (`>= 66 ms`), or immediately when `force == true`.
+    pub fn emit_snapshot_if_due(&self, force: bool) -> bool {
+        let now = self.elapsed_ms();
+        let last = self.last_snapshot_emit_ms.load(Ordering::Relaxed);
+        let (snap, throttled_batch) = {
+            let mut r = self.replay.lock().unwrap();
+            let s = r.snapshot();
+            let batch_snap = r.take_throttled_snapshot(now, force);
+            (s, batch_snap)
+        };
+
+        if !force && now.saturating_sub(last) < SNAPSHOT_THROTTLE_MS {
+            return false;
+        }
+        if !force && throttled_batch.is_none() && snap.state != ReplayState::Playing {
+            return false;
+        }
+
+        self.last_snapshot_emit_ms.store(now, Ordering::Relaxed);
+        let payload = if let Some(b) = throttled_batch {
+            json!({
+                "symbol": b.symbol,
+                "digits": b.digits,
+                "count": b.count,
+                "first_utc_sec": b.first_utc_sec,
+                "last_utc_sec": b.last_utc_sec,
+                "last_chart_ms": b.last_chart_ms,
+                "last_bid": b.last_bid,
+                "last_ask": b.last_ask,
+                "state": snap.state,
+                "speed": snap.speed,
+                "speed_mode": snap.speed_mode,
+                "speed_value": snap.speed_value,
+                "total_ticks_emitted": snap.total_ticks_emitted,
+                "clamped_5310_count": snap.clamped_5310_count,
+            })
+        } else {
+            json!({
+                "symbol": snap.symbol,
+                "digits": snap.digits,
+                "count": 0,
+                "first_utc_sec": snap.utc_sec,
+                "last_utc_sec": snap.utc_sec,
+                "last_chart_ms": snap.chart_ms,
+                "last_bid": snap.bid.unwrap_or(0.0),
+                "last_ask": snap.ask.unwrap_or(0.0),
+                "state": snap.state,
+                "speed": snap.speed,
+                "speed_mode": snap.speed_mode,
+                "speed_value": snap.speed_value,
+                "total_ticks_emitted": snap.total_ticks_emitted,
+                "clamped_5310_count": snap.clamped_5310_count,
+            })
+        };
+
+        self.emit_json("replay:tick_snapshot", payload);
+        true
+    }
+
+    pub fn set_hotkeys_sync(&self, bindings: Vec<BridgeHotkeyBinding>) -> Result<(), String> {
+        *self.hotkeys_cache.lock().unwrap() = bindings.clone();
+        let mut guard = self.mailbox.lock().unwrap();
+        let Some(mb) = guard.as_mut() else {
+            return Ok(());
+        };
+        let cfg = HotkeysConfig::new(now_utc_ms(), bindings.clone());
+        mb.write_hotkeys(&cfg).map_err(|e| e.to_string())?;
+        let cmd = IpcCommand::with_typed_payload(
+            0,
+            now_utc_ms(),
+            IpcAction::SetHotkeys,
+            &cleanreplay_bridge::SetHotkeysPayload { bindings },
+        )
+        .map_err(|e| e.to_string())?;
+        mb.write_command(cmd).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Builds merged MT5 hotkey bindings from active plugins' `contributes.commands`
+    /// (`defaultHotkey`) overlaid with any active plugin's `bridgeBindings` storage overrides.
+    pub fn build_hotkeys_for_plugins(&self, active_ids: &[String]) -> Vec<BridgeHotkeyBinding> {
+        let manifests = self.manifests.lock().unwrap();
+        let mut ordered_ids: Vec<String> = Vec::new();
+        let mut by_command: BTreeMap<String, BridgeHotkeyBinding> = BTreeMap::new();
+
+        // 1. Base bindings from active plugins' manifest `contributes.commands`
+        for pid in active_ids {
+            if let Some(m) = manifests.get(pid) {
+                for cmd in &m.contributes.commands {
+                    if let Some(ref hk) = cmd.default_hotkey {
+                        if let Some(binding) = parse_hotkey_combo(hk, &cmd.id) {
+                            if !by_command.contains_key(&binding.command_id) {
+                                ordered_ids.push(binding.command_id.clone());
+                            }
+                            by_command.insert(binding.command_id.clone(), binding);
+                        }
+                    }
+                }
+            }
+        }
+        drop(manifests);
+
+        // 2. Overlay dynamic plugin-registered hotkeys (`ctx.hotkeys.register`)
+        {
+            let dyn_hk = self.dynamic_hotkeys.lock().unwrap();
+            let mut dyn_entries: Vec<&DynamicHotkeyEntry> = dyn_hk.values().collect();
+            dyn_entries.sort_by(|a, b| a.action_id.cmp(&b.action_id));
+            for entry in dyn_entries {
+                if active_ids.contains(&entry.plugin_id) && !entry.key.trim().is_empty() {
+                    if let Some(binding) = parse_hotkey_combo(&entry.key, &entry.action_id) {
+                        if !by_command.contains_key(&binding.command_id) {
+                            ordered_ids.push(binding.command_id.clone());
+                        }
+                        by_command.insert(binding.command_id.clone(), binding);
+                    }
+                }
+            }
+        }
+
+        // 3. Overlay `bridgeBindings` from active plugins' storage (e.g., hotkey-profiles)
+        for pid in active_ids {
+            if let Some(Value::Array(arr)) = self.read_plugin_storage_json(pid, "bridgeBindings") {
+                for item in arr {
+                    if let Ok(binding) = serde_json::from_value::<BridgeHotkeyBinding>(item) {
+                        if !binding.key.trim().is_empty() && !binding.command_id.trim().is_empty() {
+                            if !by_command.contains_key(&binding.command_id) {
+                                ordered_ids.push(binding.command_id.clone());
+                            }
+                            by_command.insert(binding.command_id.clone(), binding);
+                        }
+                    }
+                }
+            }
+        }
+
+        let merged: Vec<BridgeHotkeyBinding> = ordered_ids
+            .into_iter()
+            .filter_map(|id| by_command.remove(&id))
+            .collect();
+
+        // Update focus-scoped CapsLock guard live (`true` ONLY if CapsLock is actively bound!)
+        let caps_bound = merged.iter().any(|b| {
+            let k = b.key.trim().to_ascii_lowercase();
+            k == "capslock" || k == "caps" || k == "capital"
+        });
+        self.capslock_guard
+            .capslock_bound
+            .store(caps_bound, Ordering::Release);
+
+        merged
+    }
+
+    pub fn sync_hotkeys_for_plugins(&self, active_ids: &[String]) -> Result<(), String> {
+        let bindings = self.build_hotkeys_for_plugins(active_ids);
+        self.set_hotkeys_sync(bindings)
+    }
+
+    pub fn sync_hotkeys_from_active_set(&self) -> Result<(), String> {
+        let mut active_ids: Vec<String> = {
+            let active = self.active_plugins.lock().unwrap();
+            let disabled = self.disabled_plugins.lock().unwrap();
+            active
+                .iter()
+                .filter(|id| !disabled.contains(*id))
+                .cloned()
+                .collect()
+        };
+        active_ids.sort();
+        self.sync_hotkeys_for_plugins(&active_ids)
+    }
+
+    pub fn find_widget_slot(&self, plugin_id: &str, widget_id: &str) -> Option<String> {
+        let manifests = self.manifests.lock().unwrap();
+        manifests.get(plugin_id).and_then(|m| {
+            m.contributes
+                .ui
+                .iter()
+                .find(|u| u.id == widget_id)
+                .map(|u| u.slot.as_str().to_string())
+        })
+    }
+}
+
+pub struct AppState {
+    pub shared: Arc<AppShared>,
+    pub kernel: Arc<PluginKernel>,
+    pub window_prefs: Mutex<WindowPrefs>,
+    pub pump_stop: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub fn new(plugins_dir: PathBuf, app_data_dir: PathBuf) -> Self {
+        let shared = Arc::new(AppShared::new(plugins_dir, app_data_dir));
+        let host = Arc::new(AppHostApi::new(shared.clone()));
+        let kernel = Arc::new(PluginKernel::new(host));
+        Self {
+            shared,
+            kernel,
+            window_prefs: Mutex::new(WindowPrefs::default()),
+            pump_stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Seeds bundled `default_news.crnews` into `news-calendar` storage if absent/empty.
+    pub fn seed_default_news_cache(&self) {
+        let Ok(dst) = self
+            .shared
+            .plugin_storage_path("news-calendar", "news_cache_v1", "bin")
+        else {
+            return;
+        };
+        if dst.is_file() && fs::metadata(&dst).map(|m| m.len() >= 16).unwrap_or(false) {
+            return;
+        }
+        let mut candidates = vec![self
+            .shared
+            .plugins_dir
+            .join("news-calendar")
+            .join("data")
+            .join("default_news.crnews")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(
+                    dir.join("official-plugins")
+                        .join("news-calendar")
+                        .join("data")
+                        .join("default_news.crnews"),
+                );
+                candidates.push(dir.join("data").join("news").join("default_news.crnews"));
+            }
+        }
+        if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+            candidates.push(
+                repo_root
+                    .join("official-plugins")
+                    .join("news-calendar")
+                    .join("data")
+                    .join("default_news.crnews"),
+            );
+        }
+        if let Some(src) = candidates.into_iter().find(|p| p.is_file()) {
+            if let Ok(bytes) = fs::read(&src) {
+                if bytes.len() >= 16 {
+                    let _ = cleanreplay_core::seams::atomic_write_path(&dst, &bytes);
+                }
+            }
+        }
+    }
+
+    /// Scans `self.shared.plugins_dir` strictly (0 fallback to `official-plugins/`)
+    /// and triggers `onStartup` for enabled plugins.
+    pub fn initialize_plugins(&self) -> Result<Vec<String>, String> {
+        let dir = self.shared.plugins_dir.clone();
+        self.scan_and_load_manifests(&dir)?;
+        self.seed_default_news_cache();
+        let order = self
+            .kernel
+            .load_from_directory(&dir)
+            .map_err(|e| e.to_string())?;
+
+        // Default-OFF seeding: if disabled-plugins.json does not exist yet and plugins exist,
+        // seed disabled-plugins.json with any of DEFAULT_DISABLED_PLUGINS present in plugins_dir.
+        let disabled_path = self.shared.config_dir.join("disabled-plugins.json");
+        if !disabled_path.exists() && !order.is_empty() {
+            {
+                let mut disabled = self.shared.disabled_plugins.lock().unwrap();
+                for default_off in DEFAULT_DISABLED_PLUGINS {
+                    if order.iter().any(|id| id == default_off) {
+                        disabled.insert(default_off.to_string());
+                    }
+                }
+            }
+            self.shared.save_disabled_set();
+        }
+
+        // Apply persisted disabled state before onStartup activation
+        let disabled: Vec<String> = self
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
+        for id in disabled {
+            let _ = self.kernel.disable_plugin(&id);
+        }
+
+        self.shared
+            .suppress_hotkey_sync
+            .store(true, Ordering::SeqCst);
+        let startup_res = self
+            .kernel
+            .trigger_activation(&ActivationTrigger::OnStartup)
+            .map_err(|e| e.to_string());
+        self.shared
+            .suppress_hotkey_sync
+            .store(false, Ordering::SeqCst);
+        startup_res?;
+
+        let _ = self.sync_hotkeys();
+        self.emit_plugins_changed();
+        Ok(order)
+    }
+
+    pub fn sync_hotkeys(&self) -> Result<(), String> {
+        let order = self.kernel.load_order();
+        let active_ids: Vec<String> = order
+            .into_iter()
+            .filter(|id| self.kernel.is_active(id))
+            .collect();
+        {
+            let mut active = self.shared.active_plugins.lock().unwrap();
+            *active = active_ids.iter().cloned().collect();
+        }
+        self.shared.sync_hotkeys_for_plugins(&active_ids)
+    }
+
+    pub fn scan_and_load_manifests(&self, dir: &Path) -> Result<(), String> {
+        let mut manifests_map = HashMap::new();
+        let mut dirs_map = HashMap::new();
+        if dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    let manifest_path = p.join("manifest.json");
+                    if !manifest_path.is_file() {
+                        continue;
+                    }
+                    if let Ok(raw) = fs::read_to_string(&manifest_path) {
+                        if let Ok(m) = PluginManifest::from_json_str(&raw) {
+                            dirs_map.insert(m.id.clone(), p);
+                            manifests_map.insert(m.id.clone(), m);
+                        }
+                    }
+                }
+            }
+        }
+        *self.shared.manifests.lock().unwrap() = manifests_map;
+        *self.shared.plugin_dirs.lock().unwrap() = dirs_map;
+        Ok(())
+    }
+
+    pub fn emit_plugins_changed(&self) {
+        let snapshots = self.kernel.inspect_all();
+        let disabled = self.shared.disabled_plugins.lock().unwrap();
+        let active_ids: Vec<String> = snapshots
+            .iter()
+            .filter(|s| format!("{:?}", s.state) == "Active")
+            .map(|s| s.id.clone())
+            .collect();
+        let mut themes = Vec::new();
+        for s in &snapshots {
+            if !disabled.contains(&s.id) {
+                if let Some(theme) = self.kernel.sanitized_theme_css(&s.id) {
+                    if !theme.css.is_empty() {
+                        themes.push(json!({ "pluginId": s.id, "css": theme.css }));
+                    }
+                }
+            }
+        }
+        self.shared.emit_json(
+            "plugins:changed",
+            json!({
+                "pluginsDir": self.shared.plugins_dir.display().to_string(),
+                "count": snapshots.len(),
+                "activeIds": active_ids,
+                "themes": themes,
+            }),
+        );
+    }
+
+    pub fn plugin_summaries(&self) -> Vec<PluginSummaryDto> {
+        let snapshots = self.kernel.inspect_all();
+        let manifests = self.shared.manifests.lock().unwrap();
+        let disabled = self.shared.disabled_plugins.lock().unwrap();
+        let widgets = self.shared.widgets.lock().unwrap();
+
+        snapshots
+            .into_iter()
+            .map(|snap| {
+                let m = manifests.get(&snap.id);
+                let is_enabled = !disabled.contains(&snap.id);
+                let theme_css = if is_enabled {
+                    self.kernel
+                        .sanitized_theme_css(&snap.id)
+                        .map(|t| t.css)
+                        .filter(|c| !c.is_empty())
+                } else {
+                    None
+                };
+
+                let mut plugin_widgets = HashMap::new();
+                for ((pid, wid), spec) in widgets.iter() {
+                    if pid == &snap.id {
+                        plugin_widgets.insert(wid.clone(), spec.clone());
+                    }
+                }
+
+                PluginSummaryDto {
+                    id: snap.id.clone(),
+                    name: snap.name,
+                    version: snap.version,
+                    description: m.and_then(|x| x.description.clone()),
+                    summary: m.and_then(|x| x.summary.clone()),
+                    usage_guide: m.and_then(|x| x.usage_guide.clone()),
+                    author: m.and_then(|x| x.author.clone()),
+                    license: m.and_then(|x| x.license.clone()),
+                    repository: m.and_then(|x| x.repository.clone()),
+                    homepage: m.and_then(|x| x.homepage.clone()),
+                    icon: m.and_then(|x| x.icon.clone()),
+                    cover: m.and_then(|x| x.cover.clone()),
+                    variants: m.and_then(|x| x.variants.clone()),
+                    enabled: is_enabled,
+                    state: snap.state.as_str().to_string(),
+                    css_only: snap.css_only,
+                    provides: snap.provides,
+                    inject: m.map(|x| x.inject.clone()).unwrap_or_default(),
+                    permissions: snap.permissions,
+                    activation: snap.activation,
+                    contributes: m.map(|x| x.contributes.clone()).unwrap_or_default(),
+                    theme_css,
+                    widgets: plugin_widgets,
+                }
+            })
+            .collect()
+    }
+
+    /// Ensures a lazy plugin (`onSlot:*` / `onCommand:*`) is activated if enabled.
+    pub fn ensure_plugin_active(&self, plugin_id: &str) -> Result<(), String> {
+        if self
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .contains(plugin_id)
+        {
+            return Err(format!("plugin '{plugin_id}' is disabled"));
+        }
+        if !self.kernel.is_active(plugin_id) {
+            self.kernel
+                .activate_plugin(plugin_id)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Single step of the background replay + mailbox + plugin timer loop.
+    pub fn tick_pump_step(&self, dt_real_sec: f64) {
+        // 1. Poll MT5 mailbox heartbeat & incoming events
+        let mut acked_seqs = Vec::new();
+        let mut hotkeys = Vec::new();
+        let mut errors = Vec::new();
+        let mut status_changed = None;
+        let mut ea_restarted = false;
+
+        {
+            let mut mb_guard = self.shared.mailbox.lock().unwrap();
+            if let Some(mb) = mb_guard.as_mut() {
+                let _ = mb.read_heartbeat();
+                if mb.take_ea_restarted() {
+                    ea_restarted = true;
+                }
+                let cur_status = mb.watchdog_status(now_utc_ms());
+                let mut last_st = self.shared.last_bridge_status.lock().unwrap();
+                if *last_st != cur_status {
+                    *last_st = cur_status;
+                    status_changed = Some(cur_status);
+                }
+
+                if let Ok(evts) = mb.poll_events() {
+                    if mb.take_ea_restarted() {
+                        ea_restarted = true;
+                    }
+                    for evt in evts {
+                        match evt.event {
+                            IpcEventKind::Ack => {
+                                if let Some(bseq) = evt
+                                    .payload
+                                    .get("batch_seq")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    acked_seqs.push(bseq);
+                                }
+                            }
+                            IpcEventKind::Hotkey => {
+                                if let Ok(Some(hk)) = evt.as_hotkey() {
+                                    hotkeys.push(hk);
+                                }
+                            }
+                            IpcEventKind::Error => {
+                                if let Ok(Some(err)) = evt.as_error() {
+                                    errors.push(err);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(st) = status_changed {
+            self.shared.logger.info("bridge", format!("Bridge status -> {st:?}"));
+            self.replay_handle_bridge_status(st);
+            self.shared
+                .emit_json("bridge:status", json!(self.shared.bridge_status_dto()));
+        }
+
+        if ea_restarted {
+            self.shared.logger.warn("bridge", "MT5 EA restart detected; cleared in-flight queue");
+            self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
+            let mut r = self.shared.replay.lock().unwrap();
+            r.clear_in_flight();
+        }
+
+        if !acked_seqs.is_empty() {
+            let mut r = self.shared.replay.lock().unwrap();
+            for seq in acked_seqs {
+                r.ack_batch(seq);
+            }
+        }
+
+        for hk in hotkeys {
+            self.kernel.emit_action(
+                "hotkey.pressed",
+                &json!({
+                    "commandId": hk.command_id,
+                    "key": hk.key,
+                    "ctrl": hk.ctrl,
+                    "shift": hk.shift,
+                    "alt": hk.alt,
+                }),
+            );
+            if !hk.command_id.is_empty() {
+                let _ = self.kernel.dispatch_command(&hk.command_id, Value::Null);
+            }
+        }
+
+        for err in errors {
+            self.shared.logger.log(
+                "ERROR",
+                "bridge",
+                format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
+                Some(json!({ "err_code": err.err_code, "action": err.action })),
+            );
+            self.shared.emit_json(
+                "toast:notice",
+                json!({
+                    "pluginId": null,
+                    "text": format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
+                }),
+            );
+        }
+
+        // 2. Advance replay engine if playing
+        let (batches, cur_state, snapshot_after) = {
+            let mut r = self.shared.replay.lock().unwrap();
+            let prev = r.state();
+            let batches = if prev == ReplayState::Playing {
+                r.advance(dt_real_sec).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let cur = r.state();
+            let snap = r.snapshot();
+            (batches, cur, snap)
+        };
+
+        if !batches.is_empty() {
+            let _ = self.shared.dispatch_batches(&batches);
+        }
+
+        // 3. Emit throttled replay:tick_snapshot & plugin hooks
+        let (prev_logged, state_changed) = {
+            let mut last = self.shared.last_replay_state.lock().unwrap();
+            let prev = *last;
+            let changed = prev != cur_state;
+            *last = cur_state;
+            (prev, changed)
+        };
+
+        if state_changed {
+            self.shared.logger.log(
+                "INFO",
+                "replay",
+                format!("State {:?} -> {:?}", prev_logged, cur_state),
+                Some(json!({ "utc_sec": snapshot_after.utc_sec, "chart_ms": snapshot_after.chart_ms, "symbol": snapshot_after.symbol })),
+            );
+            self.kernel.emit_action(
+                "replay.state",
+                &json!({
+                    "previous": prev_logged,
+                    "current": cur_state,
+                    "utc_sec": snapshot_after.utc_sec,
+                    "chart_ms": snapshot_after.chart_ms,
+                }),
+            );
+        }
+
+        let force_plugin_sync = self
+            .shared
+            .plugin_sync_dirty
+            .swap(false, Ordering::AcqRel);
+
+        if let Some(last_batch) = batches.last() {
+            if let (Some(first), Some(last)) = (last_batch.ticks.first(), last_batch.ticks.last()) {
+                let total_count: usize = batches.iter().map(|b| b.ticks.len()).sum();
+                // Throttle plugin tick.batch emission alongside 15Hz snapshot cadence
+                if self.shared.emit_snapshot_if_due(state_changed || force_plugin_sync) {
+                    self.kernel.emit_action(
+                        "tick.batch",
+                        &json!({
+                            "symbol": snapshot_after.symbol.clone().unwrap_or_default(),
+                            "digits": snapshot_after.digits,
+                            "count": total_count,
+                            "first_utc_sec": first.utc_sec,
+                            "last_utc_sec": last.utc_sec,
+                            "last_chart_ms": last.chart_ms,
+                            "last_bid": last.bid,
+                            "last_ask": last.ask,
+                            "state": snapshot_after.state,
+                        }),
+                    );
+                }
+            }
+        } else if force_plugin_sync {
+            // Non-play seek / jump / step / warm-up: notify plugins immediately (no re-entrancy!)
+            self.shared.emit_snapshot_if_due(true);
+            self.kernel.emit_action(
+                "tick.batch",
+                &json!({
+                    "symbol": snapshot_after.symbol.clone().unwrap_or_default(),
+                    "digits": snapshot_after.digits,
+                    "count": 0,
+                    "first_utc_sec": snapshot_after.utc_sec,
+                    "last_utc_sec": snapshot_after.utc_sec,
+                    "last_chart_ms": snapshot_after.chart_ms,
+                    "last_bid": snapshot_after.bid.unwrap_or(0.0),
+                    "last_ask": snapshot_after.ask.unwrap_or(0.0),
+                    "state": snapshot_after.state,
+                }),
+            );
+        } else if state_changed {
+            self.shared.emit_snapshot_if_due(true);
+        }
+
+        // 4. Pump plugin timers
+        self.kernel.pump_timers(self.shared.elapsed_ms());
+
+        // 5. Refresh desktop_state.json heartbeat every 1000 ms so MT5 EA auto-launch knows we are alive
+        //    + refresh live MT5 HWND for focus-scoped CapsLock intercept
+        let elapsed = self.shared.elapsed_ms();
+        let prev_hb = self.shared.last_desktop_hb_ms.load(Ordering::Relaxed);
+        if prev_hb == 0 || elapsed.saturating_sub(prev_hb) >= 1000 {
+            self.shared
+                .last_desktop_hb_ms
+                .store(elapsed.max(1), Ordering::Relaxed);
+            self.write_desktop_heartbeat();
+            let mt5_hwnd = crate::win32_anchor::find_mt5_main_hwnd().unwrap_or(0);
+            self.shared
+                .capslock_guard
+                .mt5_hwnd
+                .store(mt5_hwnd, Ordering::Relaxed);
+            self.shared.logger.update_replay_context(
+                Some(i64::from(snapshot_after.utc_sec)),
+                None,
+                snapshot_after.symbol.clone(),
+            );
+        }
+
+        // 6. Configurable auto-save verified checkpoint (`keep_backups = 10` default)
+        let (interval_sec, has_active_save) = {
+            let ws = self.shared.workspace.lock().unwrap();
+            (ws.auto_save_interval_sec, ws.active_save.is_some())
+        };
+        if interval_sec > 0 && has_active_save {
+            let prev_as = self.shared.last_auto_save_ms.load(Ordering::Relaxed);
+            if elapsed.saturating_sub(prev_as) >= interval_sec * 1000 {
+                self.shared.last_auto_save_ms.store(elapsed.max(1), Ordering::Relaxed);
+                let mut ws = self.shared.workspace.lock().unwrap();
+                match ws.create_checkpoint(true) {
+                    Ok(entry) => {
+                        self.shared.logger.span(
+                            "INFO",
+                            "workspace",
+                            None,
+                            "workspace.autoSave",
+                            None,
+                            None,
+                            None,
+                            Some(json!({ "backupId": entry.id, "files": entry.file_count })),
+                            None,
+                        );
+                        self.shared.emit_json("workspace:autosaved", json!(entry));
+                    }
+                    Err(err) => {
+                        self.shared.logger.warn("workspace", format!("Auto-save skipped: {err}"));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn write_desktop_install_path(&self) {
+        let Some(common) = self.shared.common_path.lock().unwrap().clone() else {
+            return;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let dir = common.join("CleanReplay");
+        let _ = fs::create_dir_all(&dir);
+        let path_str = exe.to_string_lossy().to_string();
+        let _ = cleanreplay_core::seams::atomic_write_path(
+            &dir.join("install_path.txt"),
+            path_str.as_bytes(),
+        );
+        self.write_desktop_heartbeat();
+    }
+
+    pub fn write_desktop_heartbeat(&self) {
+        let Some(common) = self.shared.common_path.lock().unwrap().clone() else {
+            return;
+        };
+        let dir = common.join("CleanReplay");
+        let _ = fs::create_dir_all(&dir);
+        let payload = json!({
+            "ts_utc_ms": now_utc_ms(),
+            "pid": std::process::id(),
+        });
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            let _ = cleanreplay_core::seams::atomic_write_path(
+                &dir.join("desktop_state.json"),
+                &bytes,
+            );
+        }
+    }
+
+    fn replay_handle_bridge_status(&self, st: BridgeStatus) {
+        let mut r = self.shared.replay.lock().unwrap();
+        r.on_bridge_heartbeat(st.is_connected());
+    }
+
+    /// Dispatches `onBeforeClose` hook cleanly to all active plugins and sends `Shutdown` to MT5.
+    pub fn handle_before_close(&self) {
+        let snap = self.shared.replay.lock().unwrap().snapshot();
+        self.kernel.emit_action(
+            "onBeforeClose",
+            &json!({
+                "ts_utc_ms": now_utc_ms(),
+                "state": snap.state,
+                "utc_sec": snap.utc_sec,
+            }),
+        );
+        let _ = self.shared.send_ipc_command(
+            IpcAction::Shutdown,
+            &cleanreplay_bridge::ShutdownPayload { close_charts: false },
+        );
+        if let Some(common) = self.shared.common_path.lock().unwrap().clone() {
+            let _ = fs::remove_file(common.join("CleanReplay").join("desktop_state.json"));
+        }
+    }
+}
+
+pub fn mt5_symbol_name(symbol: &str) -> String {
+    if symbol.starts_with("RPL_") {
+        symbol.to_string()
+    } else {
+        format!("RPL_{symbol}")
+    }
+}
+
+pub fn parse_hotkey_combo(combo: &str, command_id: &str) -> Option<BridgeHotkeyBinding> {
+    let raw = combo.trim();
+    if raw.is_empty() || command_id.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut key = String::new();
+
+    if raw == "+" {
+        key = "+".to_string();
+    } else {
+        let tokens: Vec<&str> = raw.split('+').collect();
+        for (i, tok_raw) in tokens.iter().enumerate() {
+            let tok = tok_raw.trim();
+            if tok.is_empty() && i == tokens.len() - 1 && tokens.len() >= 2 {
+                key = "+".to_string();
+                break;
+            }
+            if tok.is_empty() {
+                continue;
+            }
+            let low = tok.to_ascii_lowercase();
+            match low.as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "shift" => shift = true,
+                "alt" => alt = true,
+                "space" => key = "Space".to_string(),
+                "enter" | "return" => key = "Enter".to_string(),
+                "esc" | "escape" => key = "Escape".to_string(),
+                _ if tok.len() == 1 => key = tok.to_ascii_uppercase(),
+                _ => key = tok.to_string(),
+            }
+        }
+    }
+    if key.is_empty() {
+        return None;
+    }
+    Some(BridgeHotkeyBinding {
+        key,
+        ctrl,
+        shift,
+        alt,
+        command_id: command_id.to_string(),
+    })
+}
+
+fn load_disabled_set(config_dir: &Path) -> HashSet<String> {
+    let path = config_dir.join("disabled-plugins.json");
+    let Ok(bytes) = fs::read(path) else {
+        return HashSet::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn load_app_settings(config_dir: &Path) -> AppSettings {
+    let path = config_dir.join("settings.json");
+    let Ok(bytes) = fs::read(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_slice::<AppSettings>(&bytes).unwrap_or_default()
+}
+
+fn load_fs_grants(config_dir: &Path, registry: &FsAskTokenRegistry) {
+    let path = config_dir.join("fs-grants.json");
+    let Ok(bytes) = fs::read(path) else {
+        return;
+    };
+    if let Ok(grants) = serde_json::from_slice::<Vec<FsGrantEntry>>(&bytes) {
+        registry.import_grants(&grants);
+    }
+}

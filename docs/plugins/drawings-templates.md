@@ -1,0 +1,48 @@
+# Micro-Architecture Guide: Drawings & Templates (`drawings-templates`)
+
+**English** · [فارسی](./drawings-templates.fa.md) · **License:** `MIT` · **Source:** [official-plugins/drawings-templates/](../../official-plugins/drawings-templates/)
+
+## 1. Purpose
+Saves and restores user-drawn MT5 chart objects (lines, boxes, fibos) AND chart .tpl templates in strict .tpl-first -> drawings-second order.
+
+## 2. Architecture Flow
+
+```mermaid
+flowchart LR
+  Host["MT5TickDesk Host\n(Plugin Kernel v3)"]
+  Plugin["drawings-templates\n(v2.1.0 / MIT)"]
+  Storage["Scoped Storage\n(plugin-storage/drawings-templates/)"]
+  UI["UI Slots\n(declarative / iframe)"]
+
+  Host -- "events / commands" --> Plugin
+  Plugin -- "ctx.ui / ctx.chart / ctx.replay" --> Host
+  Plugin <--> Storage
+  Plugin --> UI
+```
+
+## 3. Manifest & Capability Contract
+- **ID:** `drawings-templates`
+- **API Version:** `2.1`
+- **Permissions:** "chart:drawings", "chart:template", "time:read", "storage:own", "ui:slots"
+- **Provides:** none
+- **Injects:** "time.projector?"
+- **Activation Triggers:** "onStartup", "onSessionOpen", "onSlot:settings.tabs"
+- **Memory Limit:** `32 MB`
+
+### UI Contributions
+- `drawings-settings` -> slot `settings.tabs` (`declarative`) — Drawings & Templates
+
+### Commands
+- None
+
+## 4. Building From Scratch
+1. Copy `template-plugin/` to a new folder named `drawings-templates`.
+2. Set `apiVersion: "2.1"`, `license: "MIT"`, and declare the exact permissions listed above in `manifest.json`.
+3. Implement `export default function apply(ctx) { ... }` in `index.js` using only the public SDK (`mt5tickdesk-sdk.d.ts`) — zero private APIs, zero raw `fs` or `fetch`.
+4. Register all timers, hooks, commands, and sibling windows inside `ctx.effect(() => { ... })` so LIFO teardown guarantees zero leaks on disable/reload.
+5. Add `assets/icon.svg`, `README.md`, `README.fa.md`, `LICENSE`, and `mt5tickdesk-plugin.json`, then pack with `.\scripts\pack-plugins.ps1`.
+
+## 5. Verification Checklist
+- Loads cleanly in isolation with zero errors.
+- Unloads/reloads cleanly with zero lingering chart objects, hotkeys, or windows.
+- Validated by `cargo test --workspace`.

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Economic News Calendar</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--cr-font-sans, "Plus Jakarta Sans", -apple-system, sans-serif);
+      background: var(--cr-bg, #F8F9FA);
+      color: var(--cr-ink, #111827);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; font-size: 12px; }
+    .card {
+      background: var(--cr-surface, #FFFFFF); border: 1px solid var(--cr-border, #E5E7EB);
+      border-radius: 12px; padding: 12px; margin-bottom: 10px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      height: 30px; padding: 0 10px; border-radius: 8px;
+      border: 1px solid var(--cr-border, #E5E7EB);
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
+      font-size: 12px; cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--cr-primary, #171717); color: var(--cr-primary-ink, #FFFFFF);
+      border-color: var(--cr-primary, #171717);
+    }
+    select {
+      height: 30px; border: 1px solid var(--cr-border, #E5E7EB); border-radius: 8px;
+      padding: 0 8px; background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827); font-size: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6); }
+    th { font-size: 11px; color: var(--cr-muted, #6B7280); }
+    .mono { font-family: var(--cr-font-mono, monospace); font-variant-numeric: tabular-nums; }
+    .imp-high { color: var(--cr-sl, #BE123C); font-weight: 600; }
+    .imp-medium { color: var(--cr-be, #B45309); font-weight: 600; }
+    .muted { color: var(--cr-muted, #6B7280); }
+    .err { color: var(--cr-sl, #BE123C); margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+      <strong>Offline News Importer (12 Formats)</strong>
+      <span class="mono muted" id="cacheCount">0 events</span>
+    </div>
+    <div class="row">
+      <select id="srcTz" title="Source Timezone for naive files">
+        <option value="UTC">Source TZ: UTC</option>
+        <option value="NY_CLOSE_EET">Source TZ: NY Close (UTC+2/+3)</option>
+        <option value="America/New_York">Source TZ: America/New_York</option>
+        <option value="Europe/London">Source TZ: Europe/London</option>
+      </select>
+      <button class="btn btn-primary" id="btnImport" type="button">Import File</button>
+      <button class="btn" id="btnClear" type="button">Clear</button>
+    </div>
+    <div class="muted" id="impProgress" style="margin-top:6px;"></div>
+    <div class="err" id="impErr" hidden></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px;">
+      <select id="fltCcy">
+        <option value="ALL">All Currencies</option>
+        <option value="USD">USD</option>
+        <option value="EUR">EUR</option>
+        <option value="GBP">GBP</option>
+        <option value="JPY">JPY</option>
+        <option value="CAD">CAD</option>
+        <option value="AUD">AUD</option>
+      </select>
+      <select id="fltImp">
+        <option value="3">Medium + High</option>
+        <option value="4">High Only</option>
+        <option value="0">All Impacts</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+        <input type="checkbox" id="chkLines" />
+        <span>Chart Lines</span>
+      </label>
+    </div>
+    <table>
+      <thead><tr><th>Time</th><th>CCY</th><th>Imp</th><th>Event</th><th>Act</th><th>Fcst</th><th>Prev</th></tr></thead>
+      <tbody id="evBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const post = (msg) => window.parent.postMessage(msg, "*");
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+    function render(state) {
+      document.getElementById("cacheCount").textContent = `${state.totalEvents || 0} cached`;
+      const st = state.importStatus || {};
+      const prog = document.getElementById("impProgress");
+      const err = document.getElementById("impErr");
+      if (st.state === "importing") {
+        prog.textContent = `Importing ${st.imported} / ${st.total}...`;
+      } else if (st.state === "done") {
+        prog.textContent = `Ready (${st.total} events indexed)`;
+      } else {
+        prog.textContent = "Supports .bin (92,502 FF), FF JSON/XML/CSV, MT5 CSV, Investing, TE JSON, JBlanked, .ics, JSONL.";
+      }
+      if (st.error) {
+        err.hidden = false;
+        err.textContent = st.error;
+      } else {
+        err.hidden = true;
+      }
+
+      if (state.filters) {
+        document.getElementById("fltCcy").value = state.filters.currency || "ALL";
+        document.getElementById("fltImp").value = String(state.filters.minImpact ?? 3);
+        document.getElementById("chkLines").checked = Boolean(state.filters.drawVlines);
+      }
+
+      const body = document.getElementById("evBody");
+      const list = Array.isArray(state.events) ? state.events : [];
+      if (list.length === 0) {
+        body.innerHTML = '<tr><td colspan="7" class="muted">No events in current replay window.</td></tr>';
+      } else {
+        body.innerHTML = list.map((ev) => `<tr>
+          <td class="mono">${esc(ev.chart_hms || "")}</td>
+          <td>${esc(ev.currency)}</td>
+          <td class="imp-${esc(ev.impact)}">${esc(ev.impact)}</td>
+          <td>${esc(ev.title)}</td>
+          <td class="mono">${ev.actual === null ? "<span class='muted'>--</span>" : esc(ev.actual)}</td>
+          <td class="mono">${esc(ev.forecast || "-")}</td>
+          <td class="mono">${esc(ev.previous || "-")}</td>
+        </tr>`).join("");
+      }
+    }
+
+    document.getElementById("btnImport").addEventListener("click", () => {
+      post({ type: "import", options: { sourceTz: document.getElementById("srcTz").value } });
+    });
+    document.getElementById("btnClear").addEventListener("click", () => post({ type: "clearCache" }));
+    const pushFilters = () => post({
+      type: "setFilters",
+      filters: {
+        currency: document.getElementById("fltCcy").value,
+        minImpact: Number(document.getElementById("fltImp").value),
+        drawVlines: document.getElementById("chkLines").checked
+      }
+    });
+    document.getElementById("fltCcy").addEventListener("change", pushFilters);
+    document.getElementById("fltImp").addEventListener("change", pushFilters);
+    document.getElementById("chkLines").addEventListener("change", pushFilters);
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "cr:theme" && msg.tokens) {
+        for (const [k, v] of Object.entries(msg.tokens)) {
+          if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
+        }
+      } else if (msg.type === "state") {
+        render(msg);
+      }
+    });
+
+    post({ type: "ready" });
+  </script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+name: Plugin Submission
+description: Share a community plugin built on MT5TickDesk Plugin SDK v2.
+title: "[Plugin]: "
+labels: ["plugin"]
+body:
+  - type: input
+    id: repo_url
+    attributes:
+      label: Plugin Repository URL
+      placeholder: "https://github.com/you/mt5tickdesk-plugin-example"
+    validations:
+      required: true
+  - type: textarea
+    id: permissions
+    attributes:
+      label: Declared Permissions & SDK Version
+      placeholder: "apiVersion: 2.0, permissions: ['data:read', 'ui:slots']"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What It Does
+    validations:
+      required: true

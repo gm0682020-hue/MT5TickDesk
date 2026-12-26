@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Plugin Widget Template</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--cr-font-sans, "Plus Jakarta Sans", sans-serif);
+      background: var(--cr-bg, #F8F9FA);
+      color: var(--cr-ink, #111827);
+    }
+    body { margin: 0; padding: 16px; font-size: 13px; }
+    .card {
+      background: var(--cr-surface, #FFFFFF);
+      border: 1px solid var(--cr-border, #E5E7EB);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    button {
+      background: var(--cr-primary, #171717);
+      color: var(--cr-primary-ink, #FFFFFF);
+      border: none;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="status">Ready</div>
+    <button id="ping" type="button">Ping Plugin</button>
+  </div>
+  <script>
+    const statusEl = document.getElementById("status");
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "cr:theme" && msg.tokens) {
+        for (const [k, v] of Object.entries(msg.tokens)) {
+          if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
+        }
+      }
+      if (msg.type === "state") {
+        statusEl.textContent = String(msg.text || "Ready");
+      }
+    });
+    document.getElementById("ping").addEventListener("click", () => {
+      window.parent.postMessage({ type: "ping", ts: Date.now() }, "*");
+    });
+  </script>
+</body>
+</html>

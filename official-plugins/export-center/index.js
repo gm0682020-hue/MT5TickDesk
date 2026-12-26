@@ -1,0 +1,408 @@
+function escHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;"
+  }[ch]));
+}
+
+function csvCell(v) {
+  const s = String(v == null ? "" : v);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, "\"\"")}"`;
+  }
+  return s;
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function weekdayFromDateIso(dateIso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateIso || ""));
+  if (!m) return "Unknown";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return WEEKDAYS[dt.getUTCDay()] || "Unknown";
+}
+
+function computeScorecard(trades) {
+  let tpCount = 0;
+  let slCount = 0;
+  let beCount = 0;
+  let missedCount = 0;
+  let buyCount = 0;
+  let sellCount = 0;
+  let totalR = 0;
+  let hasR = false;
+  let cumEq = 0;
+  const equity = [{ seq: 0, date: "", value: 0 }];
+  const bySetup = new Map();
+  const byDay = new Map();
+
+  for (const t of trades) {
+    const res = String(t.result || "").toUpperCase();
+    const missed = Boolean(t.extra && t.extra.missed);
+    if (missed) missedCount += 1;
+    if (res === "TP") tpCount += 1;
+    else if (res === "SL") slCount += 1;
+    else if (res === "BE") beCount += 1;
+
+    const dir = String(t.direction || "").toLowerCase();
+    if (dir === "buy" || dir === "long") buyCount += 1;
+    else if (dir === "sell" || dir === "short") sellCount += 1;
+
+    const rVal = t.extra && typeof t.extra.r_multiple === "number" && Number.isFinite(t.extra.r_multiple)
+      ? t.extra.r_multiple
+      : null;
+    if (rVal !== null) hasR = true;
+    const stepDelta = rVal !== null ? rVal : res === "TP" ? 1 : res === "SL" ? -1 : 0;
+    totalR += stepDelta;
+    cumEq += stepDelta;
+    equity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumEq * 100) / 100 });
+
+    const setups = Array.isArray(t.setups) && t.setups.length > 0 ? t.setups : ["Unspecified"];
+    for (const sName of setups) {
+      const sKey = String(sName);
+      if (!bySetup.has(sKey)) bySetup.set(sKey, { name: sKey, total: 0, tp: 0, sl: 0, be: 0 });
+      const b = bySetup.get(sKey);
+      b.total += 1;
+      if (res === "TP") b.tp += 1;
+      else if (res === "SL") b.sl += 1;
+      else if (res === "BE") b.be += 1;
+    }
+
+    const dow = weekdayFromDateIso(t.replay_date);
+    if (!byDay.has(dow)) byDay.set(dow, { day: dow, total: 0, tp: 0, sl: 0, be: 0 });
+    const dBucket = byDay.get(dow);
+    dBucket.total += 1;
+    if (res === "TP") dBucket.tp += 1;
+    else if (res === "SL") dBucket.sl += 1;
+    else if (res === "BE") dBucket.be += 1;
+  }
+
+  const decided = tpCount + slCount;
+  const winRate = decided > 0 ? Math.round((tpCount / decided) * 1000) / 10 : 0;
+
+  return {
+    totalTrades: trades.length,
+    decidedTrades: decided,
+    winRate,
+    tpCount,
+    slCount,
+    beCount,
+    missedCount,
+    buyCount,
+    sellCount,
+    hasR,
+    totalR: Math.round(totalR * 100) / 100,
+    expectancyR: trades.length > 0 ? Math.round((totalR / trades.length) * 100) / 100 : 0,
+    setupBreakdown: [...bySetup.values()],
+    dayBreakdown: [...byDay.values()],
+    equityCurve: equity
+  };
+}
+
+function buildEquitySvg(points) {
+  const w = 720;
+  const h = 180;
+  const pad = 16;
+  if (!points || points.length <= 1) {
+    return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="Equity curve"><line x1="${pad}" y1="${h / 2}" x2="${w - pad}" y2="${h / 2}" stroke="#E5E7EB" stroke-width="1"/></svg>`;
+  }
+  const vals = points.map((p) => p.value);
+  const minV = Math.min(0, ...vals);
+  const maxV = Math.max(1, ...vals);
+  const span = maxV - minV || 1;
+  const xStep = (w - pad * 2) / Math.max(1, points.length - 1);
+  const coords = points.map((p, i) => {
+    const x = pad + i * xStep;
+    const y = h - pad - ((p.value - minV) / span) * (h - pad * 2);
+    return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+  });
+  const linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c[0]} ${c[1]}`).join(" ");
+  const areaPath = `${linePath} L${coords[coords.length - 1][0]} ${h - pad} L${coords[0][0]} ${h - pad} Z`;
+  const zeroY = Math.round((h - pad - ((0 - minV) / span) * (h - pad * 2)) * 10) / 10;
+
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="Cumulative Equity Curve">
+    <defs>
+      <linearGradient id="crEqFill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#1A1A1A" stop-opacity="0.14"/>
+        <stop offset="100%" stop-color="#1A1A1A" stop-opacity="0.0"/>
+      </linearGradient>
+    </defs>
+    <line x1="${pad}" y1="${zeroY}" x2="${w - pad}" y2="${zeroY}" stroke="#E5E7EB" stroke-dasharray="3 3" stroke-width="1"/>
+    <path d="${areaPath}" fill="url(#crEqFill)"/>
+    <path d="${linePath}" fill="none" stroke="#1A1A1A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  </svg>`;
+}
+
+function renderHtmlReport(trades, sections, includeStats) {
+  const stats = includeStats ? computeScorecard(trades) : null;
+  const kpiHtml = stats
+    ? `<section class="grid">
+        <div class="kpi"><div class="k-lbl">Total Trades</div><div class="k-val">${stats.totalTrades}</div></div>
+        <div class="kpi"><div class="k-lbl">Win Rate</div><div class="k-val">${stats.winRate}%</div></div>
+        <div class="kpi"><div class="k-lbl">TP / SL / BE</div><div class="k-val">${stats.tpCount} / ${stats.slCount} / ${stats.beCount}</div></div>
+        <div class="kpi"><div class="k-lbl">${stats.hasR ? "Net R" : "Net Score"}</div><div class="k-val">${stats.totalR}</div></div>
+      </section>
+      <section class="card">
+        <div class="card-h">Cumulative Equity Curve</div>
+        ${buildEquitySvg(stats.equityCurve)}
+      </section>
+      <section class="split">
+        <div class="card">
+          <div class="card-h">Setup Breakdown</div>
+          <table><thead><tr><th>Setup</th><th>Trades</th><th>TP</th><th>SL</th><th>BE</th></tr></thead>
+          <tbody>${stats.setupBreakdown.map((s) => `<tr><td>${escHtml(s.name)}</td><td class="mono">${s.total}</td><td class="mono">${s.tp}</td><td class="mono">${s.sl}</td><td class="mono">${s.be}</td></tr>`).join("")}</tbody></table>
+        </div>
+        <div class="card">
+          <div class="card-h">Day of Week</div>
+          <table><thead><tr><th>Day</th><th>Trades</th><th>TP</th><th>SL</th><th>BE</th></tr></thead>
+          <tbody>${stats.dayBreakdown.map((d) => `<tr><td>${escHtml(d.day)}</td><td class="mono">${d.total}</td><td class="mono">${d.tp}</td><td class="mono">${d.sl}</td><td class="mono">${d.be}</td></tr>`).join("")}</tbody></table>
+        </div>
+      </section>`
+    : "";
+
+  const tradeRows = trades
+    .map(
+      (t) => `<tr data-res="${escHtml(t.result)}" data-setups="${escHtml((t.setups || []).join("|"))}">
+        <td class="mono">${escHtml(t.seq)}</td>
+        <td class="mono">${escHtml(t.replay_date)}</td>
+        <td>${escHtml(t.symbol)}</td>
+        <td>${escHtml(t.direction)}</td>
+        <td>${escHtml((t.setups || []).join(", "))}</td>
+        <td class="res-${escHtml(t.result)}">${escHtml(t.result)}</td>
+        <td class="mono">${t.extra && t.extra.r_multiple !== undefined ? escHtml(t.extra.r_multiple) : "-"}</td>
+        <td>${escHtml((t.extra && t.extra.note) || "")}</td>
+      </tr>`
+    )
+    .join("");
+
+  const extraSectionsHtml = (sections || [])
+    .filter((s) => s.pluginId !== "quick-journal")
+    .map((sec) => {
+      if (sec.kind === "cards" && Array.isArray(sec.data)) {
+        const cards = sec.data
+          .map((item) => {
+            const imgHtml =
+              item && typeof item.dataUri === "string" && item.dataUri.startsWith("data:image/")
+                ? `<img src="${escHtml(item.dataUri)}" alt="${escHtml(item.label || "Chart Snap")}" style="max-width:100%;border-radius:8px;border:1px solid #E5E7EB;"/>`
+                : "";
+            return `<div class="snap-card"><div class="mono" style="margin-bottom:6px;">${escHtml(item.replay_date || "")} · ${escHtml(item.symbol || "")} ${escHtml(item.tf || "")}</div>${imgHtml}</div>`;
+          })
+          .join("");
+        return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><div class="snap-grid">${cards}</div></section>`;
+      }
+      return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><pre class="mono" style="white-space:pre-wrap;margin:0;">${escHtml(JSON.stringify(sec.data, null, 2))}</pre></section>`;
+    })
+    .join("");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>MT5TickDesk Export Report</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #F8F9FA; color: #111827; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13px; }
+    header { height: 56px; background: #FFFFFF; border-bottom: 1px solid #E5E7EB; display: flex; align-items: center; justify-content: space-between; padding: 0 24px; }
+    .wordmark { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+    main { max-width: 1040px; margin: 24px auto; padding: 0 20px; display: flex; flex-direction: column; gap: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .kpi, .card { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px; }
+    .k-lbl { font-size: 12px; color: #6B7280; margin-bottom: 6px; }
+    .k-val { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .card-h { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #F3F4F6; }
+    th { font-size: 11px; color: #6B7280; text-transform: uppercase; letter-spacing: 0.03em; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+    .res-TP { color: #047857; font-weight: 600; }
+    .res-SL { color: #BE123C; font-weight: 600; }
+    .res-BE { color: #B45309; font-weight: 600; }
+    .filters { display: flex; gap: 6px; margin-bottom: 10px; }
+    .fbtn { border: 1px solid #E5E7EB; background: #FFFFFF; border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+    .fbtn.active { background: #171717; color: #FFFFFF; border-color: #171717; }
+    .snap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="wordmark">MT5TickDesk</span>
+    <span class="mono" style="color:#6B7280;">Offline Session Report</span>
+  </header>
+  <main>
+    ${kpiHtml}
+    <section class="card">
+      <div class="card-h">Chronological Trade Log (Replay Date Only)</div>
+      <div class="filters" id="fltBar">
+        <button class="fbtn active" data-res="ALL" type="button">All</button>
+        <button class="fbtn" data-res="TP" type="button">TP</button>
+        <button class="fbtn" data-res="SL" type="button">SL</button>
+        <button class="fbtn" data-res="BE" type="button">BE</button>
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>Replay Date</th><th>Symbol</th><th>Dir</th><th>Setups</th><th>Result</th><th>R</th><th>Note</th></tr></thead>
+        <tbody id="logBody">${tradeRows}</tbody>
+      </table>
+    </section>
+    ${extraSectionsHtml}
+  </main>
+  <script>
+    document.querySelectorAll("#fltBar .fbtn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#fltBar .fbtn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = btn.getAttribute("data-res");
+        document.querySelectorAll("#logBody tr").forEach((tr) => {
+          tr.style.display = target === "ALL" || tr.getAttribute("data-res") === target ? "" : "none";
+        });
+      });
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function renderCsvReport(trades) {
+  const header = ["Seq", "ReplayDate", "Symbol", "Direction", "Setups", "Result", "Missed", "RMultiple", "Note"].join(",");
+  const rows = trades.map((t) =>
+    [
+      csvCell(t.seq),
+      csvCell(t.replay_date),
+      csvCell(t.symbol),
+      csvCell(t.direction),
+      csvCell((t.setups || []).join("; ")),
+      csvCell(t.result),
+      csvCell(Boolean(t.extra && t.extra.missed)),
+      csvCell(t.extra && t.extra.r_multiple !== undefined ? t.extra.r_multiple : ""),
+      csvCell((t.extra && t.extra.note) || "")
+    ].join(",")
+  );
+  return `\uFEFF${header}\r\n${rows.join("\r\n")}\r\n`;
+}
+
+function renderMarkdownReport(trades, includeStats) {
+  const lines = ["# MT5TickDesk Export Report", ""];
+  if (includeStats) {
+    const s = computeScorecard(trades);
+    lines.push("## Summary", "");
+    lines.push(`- Total Trades: **${s.totalTrades}**`);
+    lines.push(`- Win Rate: **${s.winRate}%** (${s.tpCount} TP / ${s.slCount} SL / ${s.beCount} BE)`);
+    lines.push(`- Net ${s.hasR ? "R" : "Score"}: **${s.totalR}**`, "");
+  }
+  lines.push("## Trades", "", "| # | Replay Date | Symbol | Direction | Setups | Result |", "|---|---|---|---|---|---|");
+  for (const t of trades) {
+    lines.push(`| ${t.seq} | ${t.replay_date} | ${t.symbol} | ${t.direction} | ${(t.setups || []).join(", ")} | ${t.result} |`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export default function apply(ctx) {
+  let includeSummaryStats =
+    ctx.storage.get("includeSummaryStats") === null
+      ? true
+      : Boolean(ctx.storage.get("includeSummaryStats"));
+  let format = ctx.storage.get("format") || "html";
+  let lastExport = ctx.storage.get("lastExport") || null;
+
+  const collectExportData = () => {
+    const journal = ctx.has("journal@1") ? ctx.inject("journal@1") : null;
+    const baseTrades = journal && typeof journal.getAllTrades === "function" ? journal.getAllTrades() : [];
+    const collected = ctx.applyFilter("export.collect", {
+      sections: [],
+      trades: baseTrades
+    });
+    const trades = Array.isArray(collected.trades) && collected.trades.length > 0 ? collected.trades : baseTrades;
+    const sections = Array.isArray(collected.sections) ? collected.sections : [];
+    return { trades, sections };
+  };
+
+  const pushState = () => {
+    const { trades, sections } = collectExportData();
+    const previewStats = includeSummaryStats ? computeScorecard(trades) : null;
+    ctx.ui.post("export-panel", {
+      type: "state",
+      format,
+      includeSummaryStats,
+      tradeCount: trades.length,
+      sectionCount: sections.length,
+      previewStats,
+      lastExport
+    });
+    ctx.ui.render("export-summary", {
+      kind: "stack",
+      direction: "row",
+      gap: 8,
+      children: [
+        { kind: "text", text: `${trades.length} trade(s) ready for export`, mono: true },
+        { kind: "button", id: "exp-now", label: `Export ${format.toUpperCase()}`, variant: "primary", action: "export-now" }
+      ]
+    });
+  };
+
+  const runExport = (fmt, withStats) => {
+    const { trades, sections } = collectExportData();
+    const chosenFmt = fmt || format || "html";
+    const useStats = withStats !== undefined ? Boolean(withStats) : includeSummaryStats;
+    const extMap = { html: "html", csv: "csv", md: "md", json: "json" };
+    const ext = extMap[chosenFmt] || "html";
+    const tok = ctx.fs.pickSave(`mt5tickdesk_export.${ext}`, [
+      { name: `${ext.toUpperCase()} Report`, extensions: [ext] }
+    ]);
+    if (!tok) return;
+
+    let content = "";
+    if (ext === "html") {
+      content = renderHtmlReport(trades, sections, useStats);
+    } else if (ext === "csv") {
+      content = renderCsvReport(trades);
+    } else if (ext === "md") {
+      content = renderMarkdownReport(trades, useStats);
+    } else {
+      content = JSON.stringify(
+        {
+          schemaVersion: 1,
+          exportedAtUtc: Math.floor(Date.now() / 1000),
+          summary: useStats ? computeScorecard(trades) : null,
+          trades,
+          sections
+        },
+        null,
+        2
+      );
+    }
+
+    const bytes = new TextEncoder().encode(content);
+    ctx.fs.writeAtomic(tok, bytes);
+    lastExport = { format: ext, bytes: bytes.length, tradeCount: trades.length };
+    ctx.storage.set("lastExport", lastExport);
+    ctx.notice(`Exported ${trades.length} trade(s) to ${ext.toUpperCase()}`);
+    pushState();
+  };
+
+  ctx.ui.onMessage("export-summary", (msg) => {
+    if (msg && msg.action === "export-now") {
+      runExport(format, includeSummaryStats);
+    }
+  });
+
+  ctx.ui.onMessage("export-panel", (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "ready" || msg.type === "refresh") {
+      pushState();
+    } else if (msg.type === "setOptions") {
+      if (msg.format) format = String(msg.format);
+      if (msg.includeSummaryStats !== undefined) includeSummaryStats = Boolean(msg.includeSummaryStats);
+      ctx.storage.set("format", format);
+      ctx.storage.set("includeSummaryStats", includeSummaryStats);
+      pushState();
+    } else if (msg.type === "export") {
+      runExport(msg.format || format, msg.includeSummaryStats);
+    }
+  });
+
+  ctx.on("journal.changed", pushState);
+  pushState();
+}

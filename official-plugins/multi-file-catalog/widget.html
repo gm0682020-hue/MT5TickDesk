@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Multi-File Catalog</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--cr-font-sans, "Plus Jakarta Sans", -apple-system, sans-serif);
+      background: var(--cr-bg, #F8F9FA);
+      color: var(--cr-ink, #111827);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font-size: 13px; }
+    .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    .btn {
+      height: 32px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid var(--cr-border, #E5E7EB);
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--cr-primary, #171717); color: var(--cr-primary-ink, #FFFFFF);
+      border-color: var(--cr-primary, #171717);
+    }
+    .btn:hover { border-color: var(--cr-border-hover, #9CA3AF); }
+    .card {
+      background: var(--cr-surface, #FFFFFF);
+      border: 1px solid var(--cr-border, #E5E7EB);
+      border-radius: 12px; padding: 14px; margin-bottom: 12px;
+    }
+    .row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 0; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
+    }
+    .row:last-child { border-bottom: none; }
+    .mono { font-family: var(--cr-font-mono, monospace); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .muted { color: var(--cr-muted, #6B7280); font-size: 12px; }
+    .gap { color: var(--cr-be, #B45309); background: var(--cr-be-bg, #FFFBEB); padding: 2px 8px; border-radius: 6px; font-size: 11px; }
+    .active-pill { color: var(--cr-tp, #047857); background: var(--cr-tp-bg, #ECFDF5); padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+    .err { color: var(--cr-sl, #BE123C); margin-bottom: 10px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="btn btn-primary" id="btnAdd" type="button">Add .ctf File</button>
+    <button class="btn" id="btnScan" type="button">Scan Folder</button>
+    <button class="btn" id="btnClear" type="button">Clear</button>
+  </div>
+  <div id="errBox" class="err" hidden></div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px;">Stitched Symbols</div>
+    <div id="catalogList" class="muted">No stitched archives loaded yet.</div>
+  </div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px;">Folder Scan Inventory</div>
+    <div id="folderList" class="muted">Click Scan Folder to inspect a directory of .ctf files.</div>
+  </div>
+  <script>
+    const post = (msg) => window.parent.postMessage(msg, "*");
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+    function render(state) {
+      const errBox = document.getElementById("errBox");
+      if (state.lastError) {
+        errBox.hidden = false;
+        errBox.textContent = state.lastError;
+      } else {
+        errBox.hidden = true;
+      }
+
+      const catEl = document.getElementById("catalogList");
+      const catalog = Array.isArray(state.catalog) ? state.catalog : [];
+      if (catalog.length === 0) {
+        catEl.innerHTML = '<span class="muted">No .ctf archives added. Click Add .ctf File to build a stitched timeline.</span>';
+      } else {
+        catEl.innerHTML = catalog.map((e) => {
+          const isAct = e.symbol === state.activeSymbol;
+          const gapsHtml = (e.gaps || []).map((g) => `<span class="gap">Gap ${esc(g.gapDays)}d (${esc(g.fromIso)}..${esc(g.toIso)})</span>`).join(" ");
+          return `<div class="row">
+            <div>
+              <strong>${esc(e.symbol)}</strong>
+              <span class="mono muted" style="margin-left:8px;">${esc(e.firstIso)} .. ${esc(e.lastIso)}</span>
+              <span class="muted" style="margin-left:8px;">${esc(e.segments.length)} segment(s), ${esc(e.digits)} digits</span>
+              ${gapsHtml}
+            </div>
+            <div>
+              ${isAct ? '<span class="active-pill">Active</span>' : `<button class="btn" data-act="${esc(e.symbol)}" type="button">Use Stitched</button>`}
+            </div>
+          </div>`;
+        }).join("");
+        catEl.querySelectorAll("[data-act]").forEach((btn) => {
+          btn.addEventListener("click", () => post({ type: "activate", symbol: btn.getAttribute("data-act") }));
+        });
+      }
+
+      const foldEl = document.getElementById("folderList");
+      const entries = Array.isArray(state.folderEntries) ? state.folderEntries : [];
+      if (entries.length === 0) {
+        foldEl.innerHTML = '<span class="muted">No folder scanned yet.</span>';
+      } else {
+        foldEl.innerHTML = entries.map((f) => {
+          const span = f.startIso && f.endIso ? `${esc(f.startIso)} .. ${esc(f.endIso)}` : `${Math.round((f.size || 0) / 1048576)} MB`;
+          return `<div class="row"><span>${esc(f.name)} <span class="muted">(${esc(f.symbol)})</span></span><span class="mono muted">${span}</span></div>`;
+        }).join("");
+      }
+    }
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "cr:theme" && msg.tokens) {
+        for (const [k, v] of Object.entries(msg.tokens)) {
+          if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
+        }
+      } else if (msg.type === "state") {
+        render(msg);
+      }
+    });
+
+    document.getElementById("btnAdd").addEventListener("click", () => post({ type: "addFile" }));
+    document.getElementById("btnScan").addEventListener("click", () => post({ type: "scanFolder" }));
+    document.getElementById("btnClear").addEventListener("click", () => post({ type: "clearCatalog" }));
+    post({ type: "ready" });
+  </script>
+</body>
+</html>

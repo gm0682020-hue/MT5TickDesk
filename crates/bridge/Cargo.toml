@@ -1,0 +1,10 @@
+[package]
+name = "cleanreplay-bridge"
+version = "2.1.0"
+edition = "2021"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+description = "CleanReplay 60-byte MqlTick wire codec and race-free MT5 file mailbox"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

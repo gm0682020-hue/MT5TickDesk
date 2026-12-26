@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Export Center</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--cr-font-sans, "Plus Jakarta Sans", -apple-system, sans-serif);
+      background: var(--cr-bg, #F8F9FA);
+      color: var(--cr-ink, #111827);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font-size: 13px; }
+    .card {
+      background: var(--cr-surface, #FFFFFF); border: 1px solid var(--cr-border, #E5E7EB);
+      border-radius: 12px; padding: 16px; margin-bottom: 12px;
+    }
+    .seg {
+      display: flex; gap: 2px; padding: 2px; border-radius: 8px;
+      background: var(--cr-surface-subtle, #F3F4F6); margin-bottom: 12px;
+    }
+    .seg button {
+      flex: 1; height: 30px; border: none; border-radius: 6px; background: transparent;
+      color: var(--cr-ink-secondary, #4B5563); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
+      border: 1px solid var(--cr-border, #E5E7EB);
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+    .kpi {
+      background: var(--cr-surface-inset, #F9FAFB); border: 1px solid var(--cr-border-soft, #F3F4F6);
+      border-radius: 8px; padding: 10px;
+    }
+    .mono { font-family: var(--cr-font-mono, monospace); font-variant-numeric: tabular-nums; }
+    .btn-primary {
+      height: 36px; padding: 0 16px; border: none; border-radius: 8px;
+      background: var(--cr-primary, #171717); color: var(--cr-primary-ink, #FFFFFF);
+      font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    .muted { color: var(--cr-muted, #6B7280); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:10px;">Export Format</div>
+    <div class="seg" id="fmtSeg">
+      <button type="button" data-fmt="html">Standalone HTML</button>
+      <button type="button" data-fmt="csv">CSV</button>
+      <button type="button" data-fmt="md">Markdown</button>
+      <button type="button" data-fmt="json">JSON</button>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:14px;">
+      <input type="checkbox" id="chkStats" checked />
+      <span>Include Summary Statistics &amp; Equity Curve</span>
+    </label>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span class="muted" id="metaLine">0 trades</span>
+      <button class="btn-primary" id="btnExport" type="button">Export Report</button>
+    </div>
+  </div>
+
+  <div class="card" id="previewCard">
+    <div style="font-weight:600;margin-bottom:6px;">Export Preview (Computed Only Here)</div>
+    <div class="kpi-grid" id="kpiGrid"></div>
+  </div>
+
+  <script>
+    const post = (msg) => window.parent.postMessage(msg, "*");
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    let curState = { format: "html", includeSummaryStats: true };
+
+    function render(state) {
+      curState = state;
+      document.querySelectorAll("#fmtSeg button").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-fmt") === state.format);
+      });
+      document.getElementById("chkStats").checked = Boolean(state.includeSummaryStats);
+      document.getElementById("metaLine").textContent = `${state.tradeCount || 0} trade(s) · ${state.sectionCount || 0} section(s)`;
+
+      const pCard = document.getElementById("previewCard");
+      if (!state.includeSummaryStats || !state.previewStats) {
+        pCard.hidden = true;
+      } else {
+        pCard.hidden = false;
+        const s = state.previewStats;
+        document.getElementById("kpiGrid").innerHTML = `
+          <div class="kpi"><div class="muted">Trades</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalTrades)}</div></div>
+          <div class="kpi"><div class="muted">Win Rate</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.winRate)}%</div></div>
+          <div class="kpi"><div class="muted">TP / SL / BE</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.tpCount)}/${esc(s.slCount)}/${esc(s.beCount)}</div></div>
+          <div class="kpi"><div class="muted">Net Score</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalR)}</div></div>
+        `;
+      }
+    }
+
+    document.querySelectorAll("#fmtSeg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        post({ type: "setOptions", format: btn.getAttribute("data-fmt") });
+      });
+    });
+    document.getElementById("chkStats").addEventListener("change", (ev) => {
+      post({ type: "setOptions", includeSummaryStats: ev.target.checked });
+    });
+    document.getElementById("btnExport").addEventListener("click", () => {
+      post({ type: "export", format: curState.format, includeSummaryStats: curState.includeSummaryStats });
+    });
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "cr:theme" && msg.tokens) {
+        for (const [k, v] of Object.entries(msg.tokens)) {
+          if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
+        }
+      } else if (msg.type === "state") {
+        render(msg);
+      }
+    });
+
+    post({ type: "ready" });
+  </script>
+</body>
+</html>

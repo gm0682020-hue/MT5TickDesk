@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MT5TickDesk",
+  "version": "2.1.0",
+  "identifier": "local.mt5tickdesk.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../ui run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm --prefix ../ui run build",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "MT5TickDesk",
+        "width": 920,
+        "height": 620,
+        "minWidth": 200,
+        "minHeight": 40,
+        "resizable": true,
+        "decorations": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' http://crplugin.localhost crplugin: blob: data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "resources/mt5": "resources/mt5",
+      "../official-plugins": "official-plugins",
+      "../template-plugin": "template-plugin",
+      "../mt5tickdesk-sdk.d.ts": "mt5tickdesk-sdk.d.ts",
+      "../packaging/linux/install-mt5.sh": "packaging/linux/install-mt5.sh"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh"
+      }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      },
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1",
+          "librsvg2-2"
+        ],
+        "files": {
+          "/usr/share/cleanreplay/install-mt5.sh": "../packaging/linux/install-mt5.sh",
+          "/usr/share/cleanreplay/cleanreplay-wrapper.sh": "../packaging/linux/cleanreplay-wrapper.sh",
+          "/usr/share/cleanreplay/mt5/MT5TickDesk.ex5": "resources/mt5/MT5TickDesk.ex5",
+          "/usr/share/cleanreplay/mt5/CleanReplayHelper.ex5": "resources/mt5/CleanReplayHelper.ex5"
+        }
+      }
+    }
+  }
+}

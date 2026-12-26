@@ -1,0 +1,17 @@
+{
+    "schemaVersion":  1,
+    "id":  "theme-calm-dark",
+    "name":  "Calm Dark Theme",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "minAppVersion":  "2.1.0",
+    "description":  "Pure --cr-* CSS dark theme override with zero JavaScript runtime.",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/theme-calm-dark",
+    "readme":  "README.md",
+    "icon":  "assets/icon.svg",
+    "pluginPath":  "official-plugins/theme-calm-dark",
+    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/theme-calm-dark-2.1.0.mtdplug",
+    "sha256":  "c1608f1c5ddd3b4f8b1e0a1ccfdf2163b9e82f452cd2d2e7a1bc6a32ed067afe",
+    "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility."
+}

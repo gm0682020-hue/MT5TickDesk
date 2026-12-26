@@ -1,0 +1,38 @@
+# MT5TickDesk — Dual-License Notice & Component Boundary
+
+> **Important:** This file documents the technical license split configured by the project author. It is **not** formal legal advice.
+
+**MT5TickDesk** *(internal engine codename: `cleanreplay`)* uses a **dual-license** boundary so the core tick-replay engine remains protected against unauthorized commercial reuse while the **entire plugin runtime, SDK, templates, and all 13 official plugins** are completely open under the **MIT License**.
+
+## Directory-by-Directory License Map
+
+| Path | License | Commercial Use | Summary |
+|---|---|---|---|
+| `crates/core/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | Lossless `.ctf` replay microkernel, UTC/timezone projection, pacing engine |
+| `crates/bridge/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | Exact 60-byte `MqlTick` wire codec, `CRTB` framing, atomic file mailbox |
+| `src-tauri/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | Tauri v2 desktop shell, Event Trace engine, sibling windows, hotkey router |
+| `ui/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | React desktop shell, dock UI, Studio & Settings interface |
+| `mt5/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | `MT5TickDesk.mq5` bridge EA & `CleanReplayHelper.mq5` chart helper |
+| `packaging/` | **PolyForm Noncommercial 1.0.0** | No (without written permission) | Windows NSIS & Linux packaging metadata/scripts |
+| `scripts/` (core build/checksum) | **PolyForm Noncommercial 1.0.0** | No (without written permission) | Core release/checksum automation |
+| `crates/plugins/` | **MIT License** | Yes | Plugin Kernel runtime, manifest validator, sandbox, lifecycle, inspector |
+| `mt5tickdesk-sdk.d.ts` | **MIT License** | Yes | TypeScript declarations for plugin authors |
+| `schema/` | **MIT License** | Yes | JSON Schemas for manifests, IPC messages, profiles, packages |
+| `official-plugins/` (all 13 plugins) | **MIT License** | Yes | Every official standalone plugin includes its own `LICENSE` (MIT) |
+| `template-plugin/` | **MIT License** | Yes | Starter template for community plugin developers |
+| `scripts/pack-plugins.ps1`, `scripts/pack-plugins.sh` | **MIT License** | Yes | `.mtdplug` packaging helper scripts |
+| `docs/plugins/` & plugin guides | **MIT License** | Yes | Plugin SDK & per-plugin micro-architecture documentation |
+
+## Summary of Terms
+
+### Core Engine (`PolyForm Noncommercial License 1.0.0`)
+- **Source-available** *(not strict OSI open source)*: anyone may read, study, fork, modify, and use the core software for **noncommercial purposes** (personal research, testing, learning, amateur backtesting, noncommercial organizations).
+- **Attribution required:** keep the `Required Notice` line from `LICENSE` intact in copies and derivatives.
+- **Commercial use prohibited** without prior written permission from the author.
+- See [LICENSE](./LICENSE) for the full text.
+
+### Plugin System & All Plugins (`MIT License`)
+- **Permissive open source:** free to use, copy, modify, merge, publish, distribute, sublicense, and use commercially — provided copyright & permission notices are preserved.
+- See [crates/plugins/LICENSE](./crates/plugins/LICENSE) and [official-plugins/LICENSE](./official-plugins/LICENSE).
+
+Required Notice: Copyright (c) 2026 MT5TickDesk Author (https://github.com/gm0682020-hue/MT5TickDesk)

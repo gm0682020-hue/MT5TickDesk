@@ -1,0 +1,89 @@
+name: MT5TickDesk Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux WebKitGTK deps
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf zip
+
+      - name: Validate Linux packaging scripts
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sh -n packaging/linux/cleanreplay-wrapper.sh
+          sh -n packaging/linux/install-mt5.sh
+          sh -n scripts/pack-plugins.sh
+
+      - name: Install UI dependencies & Typecheck
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run lint
+
+      - name: Run Rust workspace test gate
+        run: cargo test --workspace
+
+      - name: Package 13 official .mtdplug bundles (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          mkdir -p dist-assets/mtdplug
+          sh scripts/pack-plugins.sh dist-assets/mtdplug
+          cp packaging/linux/install-mt5.sh dist-assets/install-mt5.sh
+          cp packaging/linux/cleanreplay-wrapper.sh dist-assets/cleanreplay-wrapper.sh
+          cp src-tauri/resources/mt5/MT5TickDesk.ex5 dist-assets/MT5TickDesk.ex5
+          cp src-tauri/resources/mt5/CleanReplayHelper.ex5 dist-assets/CleanReplayHelper.ex5
+
+      - name: Build Tauri v2 bundle (Windows NSIS .exe / Linux .AppImage & .deb)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: "MT5TickDesk v__VERSION__"
+          releaseDraft: true
+          args: --target ${{ matrix.target }}
+
+      - name: Generate checksums (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/generate-checksums.ps1
+          Copy-Item target/${{ matrix.target }}/release/bundle/nsis/SHA256SUMS.txt -Destination SHA256SUMS-windows.txt -ErrorAction SilentlyContinue
+
+      - name: Upload auxiliary assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt5tickdesk-extras-${{ matrix.os }}
+          path: |
+            dist-assets/**
+            packaging/SHA256SUMS.txt
+          if-no-files-found: ignore

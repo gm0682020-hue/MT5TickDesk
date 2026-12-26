@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cleanreplay.local/schema/plugin-manifest.v2.json",
+  "title": "CleanReplay Plugin Manifest v2.0",
+  "type": "object",
+  "required": ["id", "name", "version", "apiVersion", "permissions"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$" },
+    "apiVersion": { "const": "2.0" },
+    "description": { "type": "string", "maxLength": 240 },
+    "author": { "type": "string", "maxLength": 64 },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "data:read",
+          "time:read",
+          "journal:read",
+          "journal:write",
+          "replay:control",
+          "chart:draw",
+          "chart:drawings",
+          "chart:template",
+          "chart:snap",
+          "kernel:data-provider",
+          "kernel:time-projector",
+          "ui:slots",
+          "theme:override",
+          "export:register",
+          "hotkey:register",
+          "storage:own",
+          "fs:ask"
+        ]
+      }
+    },
+    "activation": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(onStartup|onSessionOpen|onCommand:[a-z0-9][a-z0-9._-]*|onSlot:(bar\\.left|bar\\.center|bar\\.right|drawer\\.tabs|journal\\.fields|journal\\.actions|settings\\.tabs|status\\.pills|export\\.sections)|onEvent:[a-z0-9][a-z0-9._-]*)$"
+      }
+    },
+    "provides": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]*@\\d+$"
+      }
+    },
+    "inject": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]*(@\\d+)?\\??$"
+      }
+    },
+    "main": {
+      "type": "string",
+      "minLength": 1,
+      "description": "QuickJS entry script relative to plugin folder (e.g. index.js). Optional for CSS-only theme plugins."
+    },
+    "theme": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional CSS custom property overrides (e.g. style.css)"
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxMemoryMb": { "type": "integer", "minimum": 1, "maximum": 32, "default": 8 },
+        "maxExecMs": { "type": "integer", "minimum": 10, "maximum": 5000, "default": 250 }
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "defaultHotkey": { "type": "string", "minLength": 1, "maxLength": 32 }
+            }
+          }
+        },
+        "ui": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "slot", "mode"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+              "slot": {
+                "enum": [
+                  "bar.left",
+                  "bar.center",
+                  "bar.right",
+                  "drawer.tabs",
+                  "journal.fields",
+                  "journal.actions",
+                  "settings.tabs",
+                  "status.pills",
+                  "export.sections"
+                ]
+              },
+              "mode": { "enum": ["declarative", "iframe"] },
+              "entry": { "type": "string", "minLength": 1 },
+              "title": { "type": "string", "maxLength": 64 }
+            },
+            "if": {
+              "properties": { "mode": { "const": "iframe" } },
+              "required": ["mode"]
+            },
+            "then": {
+              "required": ["entry"]
+            }
+          }
+        },
+        "settingsSchema": { "type": "object" }
+      }
+    }
+  }
+}

@@ -1,0 +1,686 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, FolderOpen, PanelTop } from 'lucide-react';
+import { ipc } from '../ipc';
+import type {
+  AppSettings,
+  BridgeStatusDto,
+  DrawerLayout,
+  PluginSummaryDto,
+  ReplaySnapshot,
+  StudioTabId,
+} from '../types';
+import { formatIsoDateTime, TZ_PRESETS } from '../utils/time';
+import { LogsPanel } from './LogsPanel';
+import { PluginManager } from './PluginManager';
+import { SlotHost } from './slots/SlotHost';
+import { WorkspaceSavesPanel } from './WorkspaceSavesPanel';
+
+interface StudioModalProps {
+  activeTab: StudioTabId;
+  onSelectTab: (tab: StudioTabId) => void;
+  snapshot: ReplaySnapshot;
+  bridgeStatus: BridgeStatusDto;
+  plugins: PluginSummaryDto[];
+  appSettings: AppSettings;
+  onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
+  themeVersion: number;
+  anchored: boolean;
+  topmost: boolean;
+  drawerLayout: DrawerLayout;
+  onOpenCtf: () => void;
+  onOpenHome: () => void;
+  onReturnToFocusBar: () => void;
+  onToggleAnchor: () => void;
+  onToggleTopmost: () => void;
+  onSetDrawerLayout: (layout: DrawerLayout) => void;
+  onRefreshAll: () => Promise<void>;
+}
+
+interface TabDef {
+  id: StudioTabId;
+  label: string;
+  pluginId?: string;
+  widgetId?: string;
+}
+
+export const StudioModal: React.FC<StudioModalProps> = ({
+  activeTab,
+  onSelectTab,
+  snapshot,
+  bridgeStatus,
+  plugins,
+  appSettings,
+  onTimezoneChange,
+  themeVersion,
+  anchored,
+  topmost,
+  drawerLayout,
+  onOpenCtf,
+  onOpenHome,
+  onReturnToFocusBar,
+  onToggleAnchor,
+  onToggleTopmost,
+  onSetDrawerLayout,
+  onRefreshAll,
+}) => {
+  const [commonPathDraft, setCommonPathDraft] = useState(bridgeStatus.commonPath ?? '');
+  const [savingBridge, setSavingBridge] = useState(false);
+
+  useEffect(() => {
+    setCommonPathDraft(bridgeStatus.commonPath ?? '');
+  }, [bridgeStatus.commonPath]);
+
+  const isExportSettingsWidget = (
+    plugin: PluginSummaryDto,
+    u: PluginSummaryDto['contributes']['ui'][number]
+  ) =>
+    u.slot === 'settings.tabs' &&
+    (plugin.id === 'export-center' ||
+      u.id === 'export-panel' ||
+      u.title.trim().toLowerCase() === 'export');
+
+  const exportSettingsTabs: TabDef[] = plugins.flatMap((plugin) => {
+    if (!plugin.enabled) return [];
+    return plugin.contributes.ui
+      .filter((u) => isExportSettingsWidget(plugin, u))
+      .map((u) => ({
+        id: `plugin:${plugin.id}:${u.id}` as StudioTabId,
+        label: u.title,
+        pluginId: plugin.id,
+        widgetId: u.id,
+      }));
+  });
+
+  const pluginSettingsTabs: TabDef[] = plugins.flatMap((plugin) => {
+    if (!plugin.enabled) return [];
+    return plugin.contributes.ui
+      .filter((u) => u.slot === 'settings.tabs' && !isExportSettingsWidget(plugin, u))
+      .map((u) => ({
+        id: `plugin:${plugin.id}:${u.id}` as StudioTabId,
+        label: u.title,
+        pluginId: plugin.id,
+        widgetId: u.id,
+      }));
+  });
+
+  const coreTabs: TabDef[] = [
+    { id: 'session', label: 'Session & Bridge' },
+    { id: 'plugins', label: 'Plugins' },
+    { id: 'export', label: 'Export' },
+    { id: 'logs', label: 'Logs & Trace' },
+  ];
+  const allTabs: TabDef[] = [...coreTabs, ...pluginSettingsTabs];
+  const hasSession = Boolean(snapshot.symbol);
+
+  const resolvedActiveTab: StudioTabId = exportSettingsTabs.some((t) => t.id === activeTab)
+    ? 'export'
+    : activeTab;
+  const currentTab = allTabs.find((t) => t.id === resolvedActiveTab) ?? coreTabs[0];
+
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx = idx;
+    if (e.key === 'ArrowDown') nextIdx = (idx + 1) % allTabs.length;
+    else if (e.key === 'ArrowUp') nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = allTabs.length - 1;
+    else return;
+
+    e.preventDefault();
+    const target = allTabs[nextIdx];
+    onSelectTab(target.id);
+    document.getElementById(`studio-tab-${target.id}`)?.focus();
+  };
+
+  const handleSaveBridgePath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commonPathDraft.trim()) return;
+    setSavingBridge(true);
+    try {
+      await ipc.bridgeSetCommonPath(commonPathDraft.trim());
+      await onRefreshAll();
+    } finally {
+      setSavingBridge(false);
+    }
+  };
+
+  const handleBrowseBridgeFolder = async () => {
+    const picked = await ipc.fsPickFolder('Select MT5 Common/Files Directory');
+    if (!picked) return;
+    setCommonPathDraft(picked.path);
+    await ipc.bridgeSetCommonPath(picked.path);
+    await onRefreshAll();
+  };
+
+  const hasExportPanel = exportSettingsTabs.length > 0;
+  const hasExportSections = plugins.some(
+    (p) =>
+      p.enabled &&
+      p.contributes.ui.some(
+        (u) =>
+          u.slot === 'export.sections' &&
+          !(hasExportPanel && p.id === 'export-center' && u.id === 'export-summary')
+      )
+  );
+
+  return (
+    <div className="h-full w-full bg-[var(--cr-bg)] text-[var(--cr-ink)] flex flex-col overflow-hidden">
+      {/* Crisp Minimal Header with Back to Home */}
+      <header className="h-12 border-b border-[var(--cr-border)] bg-[var(--cr-surface)] px-4 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenHome}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer shrink-0 transition-colors"
+          >
+            <ArrowLeft size={14} />
+            <span>Home</span>
+          </button>
+          <div className="h-4 w-px bg-[var(--cr-border)] shrink-0" aria-hidden="true" />
+          <span className="text-[15px] font-bold tracking-tight text-[var(--cr-ink)] whitespace-nowrap">
+            MT5TickDesk
+          </span>
+          <span className="text-xs text-[var(--cr-muted)] truncate">/ {currentTab.label}</span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {plugins.some((p) => p.id === 'theme-calm-dark') && (() => {
+            const darkPlugin = plugins.find((p) => p.id === 'theme-calm-dark')!;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  void ipc.pluginToggle(darkPlugin.id, !darkPlugin.enabled).then(onRefreshAll);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
+              >
+                {darkPlugin.enabled ? 'Light' : 'Dark'}
+              </button>
+            );
+          })()}
+
+          {hasSession && (
+            <button
+              type="button"
+              onClick={onReturnToFocusBar}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer shrink-0 transition-colors"
+            >
+              <PanelTop size={14} />
+              <span>Focus Bar</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Two-Pane TradeMetrix Layout: Vertical Left Sidebar + Main Panel */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <nav
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Studio sections"
+          className="w-52 shrink-0 border-r border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto p-3 space-y-5"
+        >
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
+              Workspace
+            </div>
+            {coreTabs.map((tab, idx) => {
+              const selected = currentTab.id === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`studio-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => onSelectTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  className={`w-full text-left h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
+                    selected
+                      ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] font-semibold'
+                      : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-inset)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
+              Plugin Settings
+            </div>
+            {pluginSettingsTabs.length === 0 ? (
+              <div className="px-2.5 py-1 text-[11px] text-[var(--cr-muted)]">
+                No plugin settings active.
+              </div>
+            ) : (
+              pluginSettingsTabs.map((tab, offset) => {
+                const idx = coreTabs.length + offset;
+                const selected = currentTab.id === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    id={`studio-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => onSelectTab(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                    className={`w-full text-left h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
+                      selected
+                        ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] font-semibold'
+                        : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-inset)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </nav>
+
+        {/* Main Content */}
+        <main className="flex-1 min-h-0 overflow-y-auto p-6">
+        {currentTab.id === 'session' && (
+          <div
+            role="tabpanel"
+            aria-labelledby="studio-tab-session"
+            className="max-w-3xl space-y-5"
+          >
+            {/* Replay Source */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h1 className="text-sm font-semibold text-[var(--cr-ink)]">
+                  Core Replay Engine
+                </h1>
+                <button
+                  type="button"
+                  onClick={onOpenCtf}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer transition-colors"
+                >
+                  <FolderOpen size={14} />
+                  <span>Open .ctf File</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
+                  <div className="text-[11px] text-[var(--cr-muted)]">Symbol</div>
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] mt-0.5">
+                    {snapshot.symbol ?? 'None'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
+                  <div className="text-[11px] text-[var(--cr-muted)]">Chart Clock</div>
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                    {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
+                  <div className="text-[11px] text-[var(--cr-muted)]">Ticks Emitted</div>
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                    {snapshot.total_ticks_emitted.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
+                  <div className="text-[11px] text-[var(--cr-muted)]">5310 Clamps</div>
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                    {snapshot.clamped_5310_count}
+                  </div>
+                </div>
+              </div>
+
+              {snapshot.symbol && (
+                <div className="mt-4 pt-3 border-t border-[var(--cr-border-soft)] flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--cr-muted)]">Open additional chart in MT5:</span>
+                  <div className="flex items-center gap-1">
+                    {['M1', 'M5', 'M15', 'H1', 'H4', 'D1'].map((tf) => (
+                      <button
+                        key={tf}
+                        type="button"
+                        onClick={() => void ipc.replayOpenChart(tf)}
+                        className="h-7 px-2 rounded-md border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] font-mono text-[11px] font-medium text-[var(--cr-ink)] cursor-pointer"
+                      >
+                        {tf}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* MT5 Bridge Mailbox */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                  MT5 Common/Files Mailbox
+                </h2>
+                <span
+                  className={`text-xs font-medium ${
+                    bridgeStatus.status === 'Connected'
+                      ? 'text-[var(--cr-tp)]'
+                      : 'text-[var(--cr-muted)]'
+                  }`}
+                >
+                  {bridgeStatus.status}
+                </span>
+              </div>
+
+              <form onSubmit={handleSaveBridgePath} className="flex items-center gap-2">
+                <label htmlFor="bridge-path-input" className="sr-only">
+                  MT5 Common/Files directory path
+                </label>
+                <input
+                  id="bridge-path-input"
+                  type="text"
+                  value={commonPathDraft}
+                  onChange={(e) => setCommonPathDraft(e.target.value)}
+                  placeholder="C:\Users\...\MetaQuotes\Terminal\Common\Files"
+                  className="flex-1 h-8 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono text-[var(--cr-ink)] focus-visible:outline-none focus-visible:border-[var(--cr-ink)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseBridgeFolder()}
+                  className="h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
+                >
+                  Browse
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBridge}
+                  className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Apply
+                </button>
+              </form>
+              <p className="text-[11px] text-[var(--cr-muted)] mt-2.5">
+                Auto-launch: attaching <span className="font-mono">Expert Advisors -&gt; MT5TickDesk</span> in MT5 opens this companion automatically when <span className="font-mono">Allow DLL imports</span> is enabled in the EA Common tab.
+              </p>
+            </section>
+
+            {/* Chart Timezone */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                  Timezone &amp; Chart Clock
+                </h2>
+                <p className="text-xs text-[var(--cr-muted)] mt-0.5">
+                  Projects raw UTC tick timestamps onto MT5 candles and Focus Bar clock (protected by Core 5310 monotonic guard).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex-1 min-w-[220px] space-y-1">
+                  <label htmlFor="studio-tz-select" className="block text-xs font-medium text-[var(--cr-ink)]">
+                    Chart Timezone Preset
+                  </label>
+                  <select
+                    id="studio-tz-select"
+                    value={appSettings.tzMode}
+                    onChange={(e) => void onTimezoneChange(e.target.value, appSettings.customTzOffsetMinutes)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)] cursor-pointer"
+                  >
+                    {TZ_PRESETS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {appSettings.tzMode === 'CUSTOM_OFFSET' && (
+                  <div className="w-36 space-y-1">
+                    <label htmlFor="studio-tz-offset" className="block text-xs font-medium text-[var(--cr-ink)]">
+                      Offset (minutes)
+                    </label>
+                    <input
+                      id="studio-tz-offset"
+                      type="number"
+                      min={-720}
+                      max={840}
+                      value={appSettings.customTzOffsetMinutes}
+                      onChange={(e) => {
+                        const v = Math.max(-720, Math.min(840, Number(e.target.value) || 0));
+                        void onTimezoneChange('CUSTOM_OFFSET', v);
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono tabular-nums text-[var(--cr-ink)]"
+                    />
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Workspace, Saves & Auto-Save Checkpoints */}
+            <WorkspaceSavesPanel />
+
+            {/* Dual-License Notice */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-2 text-xs">
+              <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                Licensing &amp; Attribution
+              </h2>
+              <p className="text-[var(--cr-muted)]">
+                <strong>MT5TickDesk Core Engine &amp; Desktop Shell</strong> are licensed under{' '}
+                <span className="font-mono text-[var(--cr-ink)]">PolyForm Noncommercial 1.0.0</span>{' '}
+                (source-available for personal/noncommercial study &amp; use; attribution required; no commercial use without permission).
+              </p>
+              <p className="text-[var(--cr-muted)]">
+                <strong>Plugin Runtime (<span className="font-mono">crates/plugins</span>), SDK Types, Templates &amp; All 13 Official Plugins</strong> are licensed under the permissive{' '}
+                <span className="font-mono text-[var(--cr-ink)]">MIT License</span>.
+              </p>
+            </section>
+
+            {/* Window & Item 16 Anchor */}
+            <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                Focus Bar & Window Behavior
+              </h2>
+
+              <div className="flex items-center justify-between text-xs py-1">
+                <div>
+                  <div className="font-medium text-[var(--cr-ink)]">
+                    Anchor Focus Bar to MT5 Window (Win32 Item 16)
+                  </div>
+                  <div className="text-[var(--cr-muted)]">
+                    Keeps the Focus Bar attached over MetaTrader 5 without covering unrelated apps.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={anchored}
+                  onChange={onToggleAnchor}
+                  aria-label="Anchor Focus Bar to MT5 Window"
+                  className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-xs py-1 border-t border-[var(--cr-border-soft)] pt-3">
+                <div>
+                  <div className="font-medium text-[var(--cr-ink)]">Always on Top</div>
+                  <div className="text-[var(--cr-muted)]">
+                    Pin Focus Bar above all windows when Win32 owner anchoring is off.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={topmost}
+                  onChange={onToggleTopmost}
+                  aria-label="Always on Top"
+                  className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-xs py-1 border-t border-[var(--cr-border-soft)] pt-3">
+                <div>
+                  <div className="font-medium text-[var(--cr-ink)]">Drawer Dock Layout</div>
+                  <div className="text-[var(--cr-muted)]">
+                    Choose stacked panel (620x398 / 860x434 with plugin bar) or compact side dock (256x420).
+                  </div>
+                </div>
+                <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => onSetDrawerLayout('stacked')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer ${
+                      drawerLayout === 'stacked'
+                        ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]'
+                        : 'text-[var(--cr-muted)]'
+                    }`}
+                  >
+                    Stacked
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetDrawerLayout('dock')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer ${
+                      drawerLayout === 'dock'
+                        ? 'bg-[var(--cr-surface)] text-[var(--cr-ink)] border border-[var(--cr-border)]'
+                        : 'text-[var(--cr-muted)]'
+                    }`}
+                  >
+                    Dock (256x420)
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {currentTab.id === 'plugins' && (
+          <div role="tabpanel" aria-labelledby="studio-tab-plugins" className="h-full min-h-0">
+            <PluginManager
+              plugins={plugins}
+              onRefreshPlugins={onRefreshAll}
+              onOpenPluginSettings={(pluginId, widgetId) => {
+                if (exportSettingsTabs.some((t) => t.pluginId === pluginId && t.widgetId === widgetId)) {
+                  onSelectTab('export');
+                } else {
+                  onSelectTab(`plugin:${pluginId}:${widgetId}`);
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {currentTab.id === 'logs' && (
+          <div role="tabpanel" aria-labelledby="studio-tab-logs" className="h-full min-h-0">
+            <LogsPanel />
+          </div>
+        )}
+
+        {currentTab.id === 'export' && (
+          <div
+            role="tabpanel"
+            aria-labelledby="studio-tab-export"
+            className="max-w-4xl h-full flex flex-col gap-4"
+          >
+            {hasExportPanel && (
+              <div className="flex-1 min-h-[380px] flex flex-col">
+                <SlotHost
+                  slot="settings.tabs"
+                  plugins={plugins}
+                  themeVersion={themeVersion}
+                  filterWidget={(pid, wid) =>
+                    exportSettingsTabs.some((t) => t.pluginId === pid && t.widgetId === wid)
+                  }
+                  className="flex-1 h-full w-full items-stretch"
+                />
+              </div>
+            )}
+            {hasExportSections && (
+              <SlotHost
+                slot="export.sections"
+                plugins={plugins}
+                themeVersion={themeVersion}
+                filterWidget={(pid, wid) =>
+                  !(hasExportPanel && pid === 'export-center' && wid === 'export-summary')
+                }
+                className="flex-col items-stretch gap-4 shrink-0"
+              />
+            )}
+            {!hasExportPanel && !hasExportSections && (
+              <div className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-8 text-center">
+                <p className="text-sm font-medium text-[var(--cr-ink)] mb-1">
+                  No export plugins enabled
+                </p>
+                <p className="text-xs text-[var(--cr-muted)] mb-4">
+                  Enable the Export Center plugin in Plugins to generate TradeMetrix-style HTML,
+                  CSV, Markdown, or JSON reports.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('plugins')}
+                  className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer"
+                >
+                  Open Plugins
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {currentTab.pluginId && currentTab.widgetId && (() => {
+          const activePlugin = plugins.find((p) => p.id === currentTab.pluginId);
+          return (
+            <div
+              role="tabpanel"
+              aria-labelledby={`studio-tab-${currentTab.id}`}
+              className="max-w-3xl w-full h-full min-h-[480px] flex flex-col gap-3 overflow-x-hidden"
+            >
+              <div className="flex flex-col gap-1.5 pb-2.5 border-b border-[var(--cr-border-soft)]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h1 className="text-sm font-semibold text-[var(--cr-ink)] truncate">{currentTab.label}</h1>
+                    {activePlugin?.license && (
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--cr-surface-subtle)] text-[10px] font-mono font-semibold text-[var(--cr-ink-secondary)]">
+                        {activePlugin.license}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {activePlugin?.repository && (
+                      <a
+                        key={`${activePlugin.id}:${activePlugin.repository}`}
+                        href={activePlugin.repository}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] underline"
+                      >
+                        GitHub
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('plugins')}
+                      className="text-xs text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer"
+                    >
+                      Manage Plugin
+                    </button>
+                  </div>
+                </div>
+                {(activePlugin?.usageGuide || activePlugin?.description) && (
+                  <p className="text-[11px] text-[var(--cr-muted)]">
+                    {activePlugin.usageGuide || activePlugin.description}
+                  </p>
+                )}
+              </div>
+              <div className="flex-1 min-h-[420px] flex flex-col">
+                <SlotHost
+                  slot="settings.tabs"
+                  plugins={plugins}
+                  themeVersion={themeVersion}
+                  filterWidget={(pid, wid) =>
+                    pid === currentTab.pluginId && wid === currentTab.widgetId
+                  }
+                  className="flex-1 h-full w-full items-stretch"
+                />
+              </div>
+            </div>
+          );
+        })()}
+      </main>
+      </div>
+    </div>
+  );
+};

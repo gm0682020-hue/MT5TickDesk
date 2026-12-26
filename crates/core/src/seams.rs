@@ -1,0 +1,1123 @@
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::thread;
+use std::time::Duration;
+
+use chrono::{DateTime, Offset};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+use crate::ctf::{derive_symbol_from_path, CtfReader, RawTick};
+use crate::error::{SeamError, TzError};
+use crate::tz_guard::{parse_iana, utc_to_chart_ms, TzMode};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickCursor {
+    pub source_idx: usize,
+    pub day: u32,
+    pub tick_in_day: u32,
+    pub unix_sec: u32,
+    pub seq_in_sec: u16,
+    pub last_emitted_ms: Option<i64>,
+    pub symbol: String,
+    pub digits: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogGap {
+    pub from_day: u32,
+    pub to_day: u32,
+    pub gap_days: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StitchSegment {
+    pub file_path: PathBuf,
+    pub from_day: u32,
+    pub to_day: u32,
+    pub digits: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StitchPlan {
+    pub symbol: String,
+    pub digits: u8,
+    pub segments: Vec<StitchSegment>,
+    pub gaps: Vec<CatalogGap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StitchSegmentDescriptor {
+    pub file_token: String,
+    pub from_day: u32,
+    pub to_day: u32,
+    pub digits: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StitchPlanDescriptor {
+    pub symbol: String,
+    pub digits: u8,
+    pub segments: Vec<StitchSegmentDescriptor>,
+}
+
+/// Pure dumb data-source seam. Core uses `SingleFileDataProvider` by default;
+/// plugins may swap in `StitchedDataProvider` via `StitchPlanDescriptor`.
+pub trait DataProvider: Send + Sync {
+    fn symbol(&self) -> &str;
+    fn digits(&self) -> u8;
+    fn day_bounds(&self) -> (u32, u32);
+    fn read_day_ticks(&self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, SeamError>;
+    fn next_non_empty_day(&self, from_day: u32) -> Result<Option<u32>, SeamError>;
+    fn gaps(&self) -> &[CatalogGap] {
+        &[]
+    }
+}
+
+/// Pure dumb time-projection seam. Core runs `MonotonicGuard` AFTER `project_ms`.
+pub trait TimeProjector: Send + Sync {
+    fn mode_id(&self) -> &str;
+    fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError>;
+
+    fn project_sec(&self, utc_sec: i64) -> Result<i64, TzError> {
+        Ok(self.project_ms(utc_sec, 0)?.div_euclid(1000))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UtcTimeProjector;
+
+impl TimeProjector for UtcTimeProjector {
+    fn mode_id(&self) -> &str {
+        "UTC"
+    }
+
+    fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError> {
+        Ok(utc_sec * 1000 + (seq_in_sec.min(999) as i64))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TzModeTimeProjector {
+    pub mode: TzMode,
+}
+
+impl TzModeTimeProjector {
+    pub fn new(mode: TzMode) -> Result<Self, TzError> {
+        mode.validate()?;
+        Ok(Self { mode })
+    }
+}
+
+impl TimeProjector for TzModeTimeProjector {
+    fn mode_id(&self) -> &str {
+        self.mode.mode_id()
+    }
+
+    fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError> {
+        utc_to_chart_ms(utc_sec, seq_in_sec, self.mode)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IanaTimeProjector {
+    mode_id: String,
+    zone: Option<Tz>,
+    extra_offset_minutes: i32,
+}
+
+impl IanaTimeProjector {
+    pub fn new(
+        mode_id: impl Into<String>,
+        iana_zone: Option<&str>,
+        extra_offset_minutes: i32,
+    ) -> Result<Self, TzError> {
+        if !(-720..=840).contains(&extra_offset_minutes) {
+            return Err(TzError::InvalidOffset(extra_offset_minutes as i16));
+        }
+        let zone = match iana_zone {
+            Some(z) if !z.trim().is_empty() => Some(parse_iana(z)?),
+            _ => None,
+        };
+        Ok(Self {
+            mode_id: mode_id.into(),
+            zone,
+            extra_offset_minutes,
+        })
+    }
+}
+
+impl TimeProjector for IanaTimeProjector {
+    fn mode_id(&self) -> &str {
+        &self.mode_id
+    }
+
+    fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError> {
+        let base_offset_sec = if let Some(tz) = &self.zone {
+            let dt = DateTime::from_timestamp(utc_sec, 0)
+                .ok_or(TzError::InvalidTimestamp(utc_sec))?;
+            dt.with_timezone(tz).offset().fix().local_minus_utc() as i64
+        } else {
+            0
+        };
+        let chart_sec = utc_sec + base_offset_sec + (self.extra_offset_minutes as i64) * 60;
+        Ok(chart_sec * 1000 + (seq_in_sec.min(999) as i64))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartObjectCmd {
+    pub namespace: String,
+    pub id: String,
+    #[serde(rename = "type")]
+    pub object_type: String,
+    pub chart_tf: Option<String>,
+    pub time_chart_sec: i64,
+    pub price: Option<f64>,
+    pub time2_chart_sec: Option<i64>,
+    pub price2: Option<f64>,
+    pub color: String,
+    pub style: Option<String>,
+    pub width: Option<u8>,
+    pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub back: Option<bool>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotOpts {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub align: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub command_id: String,
+}
+
+/// Pure dumb chart/hotkey primitive seam implemented by the bridge host.
+pub trait ChartPrimitives: Send + Sync {
+    fn set_object(&self, obj: &ChartObjectCmd) -> Result<(), SeamError>;
+    fn delete_object(&self, namespace: &str, id: &str) -> Result<(), SeamError>;
+    fn clear_namespace(&self, namespace: &str) -> Result<(), SeamError>;
+    fn export_drawings(&self) -> Result<Vec<serde_json::Value>, SeamError>;
+    fn import_drawings(
+        &self,
+        drawings: &[serde_json::Value],
+        replace_all: bool,
+    ) -> Result<(), SeamError>;
+    fn save_template(&self, chart_tf: &str) -> Result<Vec<u8>, SeamError>;
+    fn apply_template(&self, chart_tf: &str, bytes: &[u8]) -> Result<(), SeamError>;
+    fn screenshot(&self, chart_tf: &str, opts: &ScreenshotOpts) -> Result<String, SeamError>;
+    fn set_hotkeys(&self, bindings: &[HotkeyBinding]) -> Result<(), SeamError>;
+}
+
+/// Default single-`.ctf` `DataProvider`.
+pub struct SingleFileDataProvider {
+    symbol: String,
+    digits: u8,
+    start_day: u32,
+    end_day: u32,
+    reader: Mutex<CtfReader>,
+}
+
+impl SingleFileDataProvider {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, SeamError> {
+        let path_ref = path.as_ref();
+        let reader = CtfReader::open(path_ref)?;
+        let hdr = reader.header().clone();
+        let symbol = derive_symbol_from_path(path_ref);
+        Ok(Self {
+            symbol,
+            digits: hdr.digits,
+            start_day: hdr.start_day,
+            end_day: hdr.end_day,
+            reader: Mutex::new(reader),
+        })
+    }
+
+    pub fn with_symbol(mut self, symbol: impl Into<String>) -> Self {
+        self.symbol = symbol.into();
+        self
+    }
+}
+
+impl DataProvider for SingleFileDataProvider {
+    fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    fn digits(&self) -> u8 {
+        self.digits
+    }
+
+    fn day_bounds(&self) -> (u32, u32) {
+        (self.start_day, self.end_day)
+    }
+
+    fn read_day_ticks(&self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, SeamError> {
+        let mut guard = self
+            .reader
+            .lock()
+            .map_err(|_| SeamError::BridgeError("reader mutex poisoned".into()))?;
+        Ok(guard.read_day_ticks(day, out)?)
+    }
+
+    fn next_non_empty_day(&self, from_day: u32) -> Result<Option<u32>, SeamError> {
+        let guard = self
+            .reader
+            .lock()
+            .map_err(|_| SeamError::BridgeError("reader mutex poisoned".into()))?;
+        Ok(guard.next_non_empty_day(from_day)?)
+    }
+}
+
+struct OpenedSegment {
+    from_day: u32,
+    to_day: u32,
+    digits: u8,
+    reader: Mutex<CtfReader>,
+}
+
+/// Native Rust stitched multi-file `.ctf` provider constructed from a plugin's declarative `StitchPlan`.
+pub struct StitchedDataProvider {
+    symbol: String,
+    digits: u8,
+    first_day: u32,
+    last_day: u32,
+    segments: Vec<OpenedSegment>,
+    gaps: Vec<CatalogGap>,
+}
+
+impl StitchedDataProvider {
+    pub fn from_plan(plan: StitchPlan) -> Result<Self, SeamError> {
+        if plan.segments.is_empty() {
+            return Err(SeamError::InvalidPlan("StitchPlan has no segments".into()));
+        }
+
+        let mut sorted = plan.segments;
+        sorted.sort_by_key(|s| (s.from_day, s.to_day));
+
+        let mut opened = Vec::with_capacity(sorted.len());
+        let mut gaps = Vec::new();
+        let mut prev_end: Option<u32> = None;
+
+        for seg in sorted {
+            if seg.from_day > seg.to_day {
+                return Err(SeamError::InvalidPlan(format!(
+                    "segment from_day {} > to_day {}",
+                    seg.from_day, seg.to_day
+                )));
+            }
+            let reader = CtfReader::open(&seg.file_path)?;
+            let hdr = reader.header().clone();
+
+            let mut eff_from = seg.from_day.max(hdr.start_day);
+            let eff_to = seg.to_day.min(hdr.end_day);
+
+            if let Some(pe) = prev_end {
+                if eff_from <= pe {
+                    // Trim overlap cleanly: previous segment owns through pe
+                    eff_from = pe + 1;
+                } else if eff_from > pe + 1 {
+                    let gap_from = pe + 1;
+                    let gap_to = eff_from - 1;
+                    gaps.push(CatalogGap {
+                        from_day: gap_from,
+                        to_day: gap_to,
+                        gap_days: gap_to - gap_from + 1,
+                    });
+                }
+            }
+
+            if eff_from > eff_to {
+                continue;
+            }
+
+            prev_end = Some(eff_to);
+            opened.push(OpenedSegment {
+                from_day: eff_from,
+                to_day: eff_to,
+                digits: seg.digits.min(6),
+                reader: Mutex::new(reader),
+            });
+        }
+
+        if opened.is_empty() {
+            return Err(SeamError::InvalidPlan(
+                "all StitchPlan segments became empty after bounds/overlap trimming".into(),
+            ));
+        }
+
+        let first_day = opened[0].from_day;
+        let last_day = opened[opened.len() - 1].to_day;
+        let final_gaps = if plan.gaps.is_empty() { gaps } else { plan.gaps };
+
+        Ok(Self {
+            symbol: plan.symbol,
+            digits: plan.digits.min(6),
+            first_day,
+            last_day,
+            segments: opened,
+            gaps: final_gaps,
+        })
+    }
+
+    pub fn from_descriptor(
+        desc: &StitchPlanDescriptor,
+        fs_tokens: &FsAskTokenRegistry,
+    ) -> Result<Self, SeamError> {
+        let mut segments = Vec::with_capacity(desc.segments.len());
+        for seg in &desc.segments {
+            let path = fs_tokens.resolve_read_file_path(&seg.file_token)?;
+            segments.push(StitchSegment {
+                file_path: path,
+                from_day: seg.from_day,
+                to_day: seg.to_day,
+                digits: seg.digits,
+            });
+        }
+        Self::from_plan(StitchPlan {
+            symbol: desc.symbol.clone(),
+            digits: desc.digits,
+            segments,
+            gaps: Vec::new(),
+        })
+    }
+
+    fn find_segment_index(&self, day: u32) -> Option<usize> {
+        let idx = self
+            .segments
+            .binary_search_by(|seg| {
+                if day < seg.from_day {
+                    std::cmp::Ordering::Greater
+                } else if day > seg.to_day {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .ok()?;
+        Some(idx)
+    }
+}
+
+impl DataProvider for StitchedDataProvider {
+    fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    fn digits(&self) -> u8 {
+        self.digits
+    }
+
+    fn day_bounds(&self) -> (u32, u32) {
+        (self.first_day, self.last_day)
+    }
+
+    fn gaps(&self) -> &[CatalogGap] {
+        &self.gaps
+    }
+
+    fn read_day_ticks(&self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, SeamError> {
+        out.clear();
+        let Some(seg_idx) = self.find_segment_index(day) else {
+            // Day lies outside or inside a gap between segments
+            return Ok(0);
+        };
+        let seg = &self.segments[seg_idx];
+        let count = {
+            let mut guard = seg
+                .reader
+                .lock()
+                .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
+            guard.read_day_ticks(day, out)?
+        };
+        if seg.digits != self.digits {
+            let scale = 10f64.powi(self.digits as i32);
+            for t in out.iter_mut() {
+                t.bid = (t.bid * scale).round() / scale;
+                t.ask = (t.ask * scale).round() / scale;
+            }
+        }
+        Ok(count)
+    }
+
+    fn next_non_empty_day(&self, from_day: u32) -> Result<Option<u32>, SeamError> {
+        if from_day > self.last_day {
+            return Ok(None);
+        }
+        for seg in &self.segments {
+            if seg.to_day < from_day {
+                continue;
+            }
+            let search_start = from_day.max(seg.from_day);
+            let guard = seg
+                .reader
+                .lock()
+                .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
+            if let Some(day) = guard.next_non_empty_day(search_start)? {
+                if day <= seg.to_day {
+                    return Ok(Some(day));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FsAskTokenKind {
+    ReadFile(PathBuf),
+    WriteFile(PathBuf),
+    Directory(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStat {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsGrantEntry {
+    pub token: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub next_seq: u64,
+}
+
+/// Capability-token registry backing `ctx.fs.*` (`fs:ask` permission).
+/// Enforces path-traversal protection and atomic writes inside consented files/directories.
+pub struct FsAskTokenRegistry {
+    next_id: AtomicU64,
+    tokens: RwLock<HashMap<String, FsAskTokenKind>>,
+}
+
+impl Default for FsAskTokenRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FsAskTokenRegistry {
+    pub fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            tokens: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn register_read_file(&self, path: impl Into<PathBuf>) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let token = format!("ftok_r_{id}");
+        if let Ok(mut map) = self.tokens.write() {
+            map.insert(token.clone(), FsAskTokenKind::ReadFile(path.into()));
+        }
+        token
+    }
+
+    pub fn register_write_file(&self, path: impl Into<PathBuf>) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let token = format!("ftok_w_{id}");
+        if let Ok(mut map) = self.tokens.write() {
+            map.insert(token.clone(), FsAskTokenKind::WriteFile(path.into()));
+        }
+        token
+    }
+
+    pub fn register_dir(&self, path: impl Into<PathBuf>) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let token = format!("dtok_{id}");
+        if let Ok(mut map) = self.tokens.write() {
+            map.insert(token.clone(), FsAskTokenKind::Directory(path.into()));
+        }
+        token
+    }
+
+    pub fn resolve_read_file_path(&self, file_token: &str) -> Result<PathBuf, SeamError> {
+        let map = self
+            .tokens
+            .read()
+            .map_err(|_| SeamError::BridgeError("fs token lock poisoned".into()))?;
+        match map.get(file_token) {
+            Some(FsAskTokenKind::ReadFile(p)) => Ok(p.clone()),
+            _ => Err(SeamError::InvalidToken(file_token.to_string())),
+        }
+    }
+
+    fn resolve_write_file_path(&self, file_token: &str) -> Result<PathBuf, SeamError> {
+        let map = self
+            .tokens
+            .read()
+            .map_err(|_| SeamError::BridgeError("fs token lock poisoned".into()))?;
+        match map.get(file_token) {
+            Some(FsAskTokenKind::WriteFile(p)) => Ok(p.clone()),
+            _ => Err(SeamError::InvalidToken(file_token.to_string())),
+        }
+    }
+
+    fn resolve_dir_path(&self, dir_token: &str) -> Result<PathBuf, SeamError> {
+        let map = self
+            .tokens
+            .read()
+            .map_err(|_| SeamError::BridgeError("fs token lock poisoned".into()))?;
+        match map.get(dir_token) {
+            Some(FsAskTokenKind::Directory(p)) => Ok(p.clone()),
+            _ => Err(SeamError::InvalidToken(dir_token.to_string())),
+        }
+    }
+
+    pub fn read_picked(&self, file_token: &str) -> Result<Vec<u8>, SeamError> {
+        let path = self.resolve_read_file_path(file_token)?;
+        Ok(fs::read(path)?)
+    }
+
+    pub fn read_slice(&self, file_token: &str, offset: u64, len: usize) -> Result<Vec<u8>, SeamError> {
+        let path = self.resolve_read_file_path(file_token)?;
+        let mut f = File::open(path)?;
+        let file_len = f.metadata()?.len();
+        if offset >= file_len || len == 0 {
+            return Ok(Vec::new());
+        }
+        let to_read = usize::min(len, (file_len - offset) as usize);
+        f.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0u8; to_read];
+        f.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn write_atomic(&self, file_token: &str, bytes: &[u8]) -> Result<(), SeamError> {
+        let path = self.resolve_write_file_path(file_token)?;
+        atomic_write_path(&path, bytes)
+    }
+
+    pub fn list_dir(
+        &self,
+        dir_token: &str,
+        recursive: bool,
+        extension_filter: Option<&str>,
+    ) -> Result<Vec<DirEntryInfo>, SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        if !root.is_dir() {
+            return Err(SeamError::NotFound(root.display().to_string()));
+        }
+        let ext_norm = extension_filter.map(|e| e.trim_start_matches('.').to_ascii_lowercase());
+        let mut entries = Vec::new();
+        collect_dir_entries(&root, &root, recursive, ext_norm.as_deref(), &mut entries)?;
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    pub fn write_atomic_in_dir(
+        &self,
+        dir_token: &str,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        let target = safe_join_relative(&root, rel_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        atomic_write_path(&target, bytes)
+    }
+
+    pub fn read_in_dir(&self, dir_token: &str, rel_path: &str) -> Result<Vec<u8>, SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        let target = safe_join_relative(&root, rel_path)?;
+        Ok(fs::read(target)?)
+    }
+
+    pub fn copy_in_dir(
+        &self,
+        dir_token: &str,
+        src_rel: &str,
+        dst_rel: &str,
+    ) -> Result<(), SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        let src = safe_join_relative(&root, src_rel)?;
+        let dst = safe_join_relative(&root, dst_rel)?;
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let bytes = fs::read(&src)?;
+        atomic_write_path(&dst, &bytes)
+    }
+
+    pub fn remove_in_dir(&self, dir_token: &str, rel_path: &str) -> Result<(), SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        let target = safe_join_relative(&root, rel_path)?;
+        if !target.exists() {
+            return Ok(());
+        }
+        if target.is_dir() {
+            fs::remove_dir_all(target)?;
+        } else {
+            fs::remove_file(target)?;
+        }
+        Ok(())
+    }
+
+    /// Registers a relative file inside a consented directory as a read-only `fileToken`
+    /// (used by `multi-file-catalog` to inspect headers and pass `StitchPlanDescriptor`s).
+    pub fn open_read_token_in_dir(&self, dir_token: &str, rel_path: &str) -> Result<String, SeamError> {
+        let root = self.resolve_dir_path(dir_token)?;
+        let target = safe_join_relative(&root, rel_path)?;
+        if !target.is_file() {
+            return Err(SeamError::NotFound(target.display().to_string()));
+        }
+        Ok(self.register_read_file(target))
+    }
+
+    pub fn stat(&self, token: &str) -> Result<FsStat, SeamError> {
+        let path = if let Some((dir_token, rel_path)) = token.split_once("::") {
+            let root = self.resolve_dir_path(dir_token)?;
+            safe_join_relative(&root, rel_path)?
+        } else {
+            let map = self
+                .tokens
+                .read()
+                .map_err(|_| SeamError::BridgeError("fs token lock poisoned".into()))?;
+            match map.get(token) {
+                Some(FsAskTokenKind::ReadFile(p))
+                | Some(FsAskTokenKind::WriteFile(p))
+                | Some(FsAskTokenKind::Directory(p)) => p.clone(),
+                None => return Err(SeamError::InvalidToken(token.to_string())),
+            }
+        };
+
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SeamError::NotFound(path.display().to_string()));
+            }
+            Err(e) => return Err(SeamError::Io(e)),
+        };
+        let is_dir = meta.is_dir();
+        let size = if is_dir { 0 } else { meta.len() };
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+
+        Ok(FsStat { name, size, is_dir })
+    }
+
+    pub fn export_grants(&self) -> Vec<FsGrantEntry> {
+        let next_seq = self.next_id.load(Ordering::Relaxed);
+        let Ok(map) = self.tokens.read() else {
+            return Vec::new();
+        };
+        let mut out: Vec<FsGrantEntry> = map
+            .iter()
+            .map(|(token, kind)| {
+                let (path, is_dir) = match kind {
+                    FsAskTokenKind::ReadFile(p) | FsAskTokenKind::WriteFile(p) => (p.clone(), false),
+                    FsAskTokenKind::Directory(p) => (p.clone(), true),
+                };
+                FsGrantEntry {
+                    token: token.clone(),
+                    path,
+                    is_dir,
+                    next_seq,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.token.cmp(&b.token));
+        out
+    }
+
+    pub fn import_grants(&self, grants: &[FsGrantEntry]) {
+        let Ok(mut map) = self.tokens.write() else {
+            return;
+        };
+        let mut max_next_id = self.next_id.load(Ordering::Relaxed);
+        for entry in grants {
+            if entry.next_seq > max_next_id {
+                max_next_id = entry.next_seq;
+            }
+            if let Some(seq) = parse_token_seq(&entry.token) {
+                if seq >= max_next_id {
+                    max_next_id = seq + 1;
+                }
+            }
+            if !entry.path.exists() {
+                continue;
+            }
+            let kind = if entry.is_dir || entry.token.starts_with("dtok_") {
+                if !entry.path.is_dir() {
+                    continue;
+                }
+                FsAskTokenKind::Directory(entry.path.clone())
+            } else if entry.token.starts_with("ftok_w_") {
+                FsAskTokenKind::WriteFile(entry.path.clone())
+            } else {
+                FsAskTokenKind::ReadFile(entry.path.clone())
+            };
+            map.insert(entry.token.clone(), kind);
+        }
+        self.next_id.store(max_next_id, Ordering::Relaxed);
+    }
+}
+
+fn parse_token_seq(token: &str) -> Option<u64> {
+    token.rsplit('_').next()?.parse::<u64>().ok()
+}
+
+pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamError> {
+    if rel_path.is_empty() || rel_path.contains('\0') {
+        return Err(SeamError::PathTraversal(rel_path.to_string()));
+    }
+    let normalized = rel_path.replace('\\', "/");
+    let candidate = Path::new(&normalized);
+    if candidate.is_absolute() {
+        return Err(SeamError::PathTraversal(rel_path.to_string()));
+    }
+
+    let mut joined = root.to_path_buf();
+    let mut depth: usize = 0;
+    for comp in candidate.components() {
+        match comp {
+            Component::Normal(part) => {
+                joined.push(part);
+                depth += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(SeamError::PathTraversal(rel_path.to_string()));
+            }
+        }
+    }
+
+    if depth == 0 {
+        return Err(SeamError::PathTraversal(rel_path.to_string()));
+    }
+    Ok(joined)
+}
+
+pub fn atomic_write_path(target: &Path, bytes: &[u8]) -> Result<(), SeamError> {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = target.with_file_name(format!(".{}.{}.tmp", file_name, std::process::id()));
+
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+
+    // Windows AV/indexer transient lock retry: 5x over 2, 4, 6, 8, 10 ms
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp_path, target) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                thread::sleep(Duration::from_millis((attempt as u64 + 1) * 2));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp_path);
+    Err(SeamError::Io(last_err.expect("at least one rename error")))
+}
+
+fn collect_dir_entries(
+    root: &Path,
+    cur: &Path,
+    recursive: bool,
+    ext_filter: Option<&str>,
+    out: &mut Vec<DirEntryInfo>,
+) -> Result<(), SeamError> {
+    for entry_res in fs::read_dir(cur)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let meta = entry.metadata()?;
+        let is_dir = meta.is_dir();
+
+        if is_dir {
+            if recursive {
+                collect_dir_entries(root, &path, true, ext_filter, out)?;
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(DirEntryInfo {
+                    name: rel,
+                    is_dir: true,
+                    size: 0,
+                });
+            }
+        } else {
+            if let Some(ext) = ext_filter {
+                let matches = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case(ext))
+                    .unwrap_or(false);
+                if !matches {
+                    continue;
+                }
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(DirEntryInfo {
+                name: rel,
+                is_dir: false,
+                size: meta.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctf::{CTF_DATA_START, CTF_HEADER_SIZE, CTF_OFFSET_ENTRIES};
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let mut p = std::env::temp_dir();
+            p.push(format!("cleanreplay_seam_test_{}_{}_{}", label, std::process::id(), unique));
+            fs::create_dir_all(&p).unwrap();
+            Self { path: p }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_single_day_ctf(path: &Path, day: u32, digits: u32, ts: u32, bid: u32, ask: u32) {
+        let mut buf = vec![0u8; CTF_DATA_START as usize];
+        buf[0..4].copy_from_slice(&day.to_le_bytes());
+        buf[4..8].copy_from_slice(&day.to_le_bytes());
+        buf[8..12].copy_from_slice(&digits.to_le_bytes());
+
+        let off = buf.len() as u64;
+        let off_pos = CTF_HEADER_SIZE + (day as usize) * 8;
+        buf[off_pos..off_pos + 8].copy_from_slice(&off.to_le_bytes());
+
+        let fl: u8 = (3 << 6) | (7 << 3) | 7;
+        buf.push(fl);
+        buf.extend_from_slice(&ts.to_le_bytes());
+        buf.extend_from_slice(&bid.to_le_bytes());
+        buf.extend_from_slice(&ask.to_le_bytes());
+
+        let _ = CTF_OFFSET_ENTRIES;
+        fs::write(path, &buf).unwrap();
+    }
+
+    #[test]
+    fn test_fs_ask_token_traversal_and_atomic_dir_ops() {
+        let td = TempDir::new("fs_tokens");
+        let reg = FsAskTokenRegistry::new();
+        let dtok = reg.register_dir(&td.path);
+
+        // Traversal rejections
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "../escape.txt", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "sub/../../escape.txt", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir(&dtok, "C:\\Windows\\win.ini"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.read_in_dir("invalid_token", "a.txt"),
+            Err(SeamError::InvalidToken(_))
+        ));
+
+        // Valid atomic write, read, copy, list, remove
+        reg.write_atomic_in_dir(&dtok, "backups/snap_1/session.json", br#"{"ok":true}"#)
+            .unwrap();
+        let bytes = reg.read_in_dir(&dtok, "backups/snap_1/session.json").unwrap();
+        assert_eq!(bytes, br#"{"ok":true}"#);
+
+        reg.copy_in_dir(&dtok, "backups/snap_1/session.json", "session.json")
+            .unwrap();
+        let listed = reg.list_dir(&dtok, true, Some("json")).unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let rtok = reg.open_read_token_in_dir(&dtok, "session.json").unwrap();
+        assert_eq!(reg.read_slice(&rtok, 2, 4).unwrap(), b"ok\":");
+
+        reg.remove_in_dir(&dtok, "backups").unwrap();
+        let listed_after = reg.list_dir(&dtok, true, Some("json")).unwrap();
+        assert_eq!(listed_after.len(), 1);
+    }
+
+    #[test]
+    fn test_stitched_data_provider_gap_and_overlap_trim() {
+        let td = TempDir::new("stitch");
+        let f1 = td.path.join("part1.ctf");
+        let f2 = td.path.join("part2.ctf");
+        make_single_day_ctf(&f1, 100, 2, 1_700_000_000, 10_000, 10_010);
+        make_single_day_ctf(&f2, 103, 2, 1_700_259_200, 10_200, 10_210);
+
+        let reg = FsAskTokenRegistry::new();
+        let t1 = reg.register_read_file(&f1);
+        let t2 = reg.register_read_file(&f2);
+
+        let desc = StitchPlanDescriptor {
+            symbol: "TEST".into(),
+            digits: 2,
+            segments: vec![
+                StitchSegmentDescriptor {
+                    file_token: t1,
+                    from_day: 100,
+                    to_day: 100,
+                    digits: 2,
+                },
+                StitchSegmentDescriptor {
+                    file_token: t2,
+                    from_day: 103,
+                    to_day: 103,
+                    digits: 2,
+                },
+            ],
+        };
+
+        let provider = StitchedDataProvider::from_descriptor(&desc, &reg).unwrap();
+        assert_eq!(provider.day_bounds(), (100, 103));
+        assert_eq!(provider.gaps().len(), 1);
+        assert_eq!(provider.gaps()[0].from_day, 101);
+        assert_eq!(provider.gaps()[0].to_day, 102);
+
+        let mut ticks = Vec::new();
+        assert_eq!(provider.read_day_ticks(100, &mut ticks).unwrap(), 1);
+        assert_eq!(provider.read_day_ticks(101, &mut ticks).unwrap(), 0); // gap returns 0 ticks
+        assert_eq!(provider.next_non_empty_day(101).unwrap(), Some(103));
+        assert_eq!(provider.read_day_ticks(103, &mut ticks).unwrap(), 1);
+        assert!((ticks[0].bid - 102.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_fs_ask_stat_and_grant_export_import() {
+        let td = TempDir::new("fs_stat_grants");
+        let file_a = td.path.join("EURUSD_2024.ctf");
+        let file_b = td.path.join("deleted.ctf");
+        let sub_dir = td.path.join("sub");
+        let sub_file = sub_dir.join("XAUUSD_part1.ctf");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(&file_a, b"abcdef").unwrap();
+        fs::write(&file_b, b"123").unwrap();
+        fs::write(&sub_file, b"0123456789").unwrap();
+
+        let reg = FsAskTokenRegistry::new();
+        let ftok_a = reg.register_read_file(&file_a);
+        let ftok_b = reg.register_read_file(&file_b);
+        let dtok = reg.register_dir(&td.path);
+
+        // Stat file token
+        let st_file = reg.stat(&ftok_a).unwrap();
+        assert_eq!(
+            st_file,
+            FsStat {
+                name: "EURUSD_2024.ctf".into(),
+                size: 6,
+                is_dir: false
+            }
+        );
+
+        // Stat dir token
+        let st_dir = reg.stat(&dtok).unwrap();
+        assert!(st_dir.is_dir);
+        assert_eq!(st_dir.size, 0);
+
+        // Stat dirToken::relPath
+        let st_rel = reg.stat(&format!("{dtok}::sub/XAUUSD_part1.ctf")).unwrap();
+        assert_eq!(
+            st_rel,
+            FsStat {
+                name: "XAUUSD_part1.ctf".into(),
+                size: 10,
+                is_dir: false
+            }
+        );
+
+        // Traversal rejected via dirToken::relPath
+        assert!(matches!(
+            reg.stat(&format!("{dtok}::../escape.ctf")),
+            Err(SeamError::PathTraversal(_))
+        ));
+
+        // Export, delete file_b on disk, import into a fresh registry
+        let exported = reg.export_grants();
+        assert_eq!(exported.len(), 3);
+        fs::remove_file(&file_b).unwrap();
+
+        let reg2 = FsAskTokenRegistry::new();
+        reg2.import_grants(&exported);
+
+        // file_a and dir survive with identical tokens; deleted file_b was skipped
+        assert_eq!(reg2.read_picked(&ftok_a).unwrap(), b"abcdef");
+        assert!(matches!(reg2.read_picked(&ftok_b), Err(SeamError::InvalidToken(_))));
+        assert_eq!(
+            reg2.stat(&format!("{dtok}::sub/XAUUSD_part1.ctf")).unwrap().size,
+            10
+        );
+
+        // Newly issued token must not collide with any previously issued ID
+        let ftok_new = reg2.register_read_file(&sub_file);
+        assert_ne!(ftok_new, ftok_a);
+        assert_ne!(ftok_new, ftok_b);
+        assert_eq!(ftok_new, "ftok_r_4");
+    }
+}

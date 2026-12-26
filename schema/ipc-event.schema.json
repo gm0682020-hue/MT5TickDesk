@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cleanreplay.local/schema/ipc-event.v1.json",
+  "title": "CleanReplay Cross-Platform File Mailbox IPC Event v1.0",
+  "type": "object",
+  "required": ["protocol", "seq", "ts_utc_ms", "event"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": { "const": 1 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "ack_cmd_seq": { "type": "integer", "minimum": 0 },
+    "ts_utc_ms": { "type": "integer" },
+    "event": {
+      "enum": [
+        "ack",
+        "hotkey",
+        "heartbeat",
+        "drawings_ready",
+        "template_ready",
+        "screenshot_ready",
+        "error"
+      ]
+    },
+    "payload": { "type": "object" }
+  }
+}

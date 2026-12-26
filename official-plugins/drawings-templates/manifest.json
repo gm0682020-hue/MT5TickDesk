@@ -1,0 +1,43 @@
+{
+    "id":  "drawings-templates",
+    "name":  "Drawings \u0026 Templates",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Saves and restores user-drawn MT5 chart objects (lines, boxes, fibos) AND chart .tpl templates in strict .tpl-first -\u003e drawings-second order.",
+    "summary":  "Separate toggles and live object counts for user drawings vs MT5 chart templates (.tpl).",
+    "usageGuide":  "Drawings = your trendlines, rectangles, H-lines, fibs, and text. Templates (.tpl) = chart colors, grid, and indicators. On restore, .tpl always loads FIRST so drawings are never wiped.",
+    "author":  "MT5TickDesk Official",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/drawings-templates",
+    "icon":  "assets/icon.svg",
+    "permissions":  [
+                        "chart:drawings",
+                        "chart:template",
+                        "time:read",
+                        "storage:own",
+                        "ui:slots"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSessionOpen",
+                       "onSlot:settings.tabs"
+                   ],
+    "inject":  [
+                   "time.projector?"
+               ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  32,
+                   "maxExecMs":  1000
+               },
+    "contributes":  {
+                        "ui":  [
+                                   {
+                                       "id":  "drawings-settings",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "declarative",
+                                       "title":  "Drawings \u0026 Templates"
+                                   }
+                               ]
+                    }
+}

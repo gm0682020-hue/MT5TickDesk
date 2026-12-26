@@ -1,0 +1,1713 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use cleanreplay_core::seams::safe_join_relative;
+use cleanreplay_core::{ReplaySnapshot, SeekOpts, SpeedMode, TickCursor};
+use cleanreplay_plugins::hooks::canonical;
+use cleanreplay_plugins::hooks::InterceptOutcome;
+use cleanreplay_plugins::inspector::{PluginInspectorSnapshot, ReloadReport};
+use cleanreplay_plugins::manifest::PluginManifest;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{LogicalPosition, LogicalSize, State, WebviewWindow};
+
+use crate::state::{
+    mt5_symbol_name, AppSettings, AppState, BridgeStatusDto, DrawerLayout, FileFilterSpec,
+    PickedPathDto, PluginSummaryDto, WindowMode,
+};
+use crate::trace::TraceSpan;
+use crate::win32_anchor::{apply_window_anchor, clamp_rect_to_monitors, AnchorResult, ScreenRect};
+use crate::workspace::{SavePluginsConfig, WorkspaceBackupEntry, WorkspaceSaveSummary, WorkspaceStatusDto};
+use crate::plugin_pkg::{
+    cache_plugin_icon, commit_update, download_https_to_file, fetch_descriptor, rollback_update,
+    stage_and_swap_mtdplug, RemoteInstallPreview, MAX_PACKAGE_BYTES,
+};
+use cleanreplay_plugins::inspector::MemoryGovernorSnapshot;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowModeResult {
+    pub mode: WindowMode,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+    pub collapsed: bool,
+    pub drawer_layout: DrawerLayout,
+    pub anchored: bool,
+    pub topmost: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopmostResult {
+    pub topmost: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCtfEntry {
+    pub path: String,
+    pub file_name: String,
+    pub symbol: String,
+    pub digits: u8,
+    pub start_day: u32,
+    pub end_day: u32,
+    pub start_date: String,
+    pub end_date: String,
+    pub size_mb: f64,
+}
+
+fn days_to_iso(days: u32) -> String {
+    // Howard Hinnant civil_from_days algorithm (exact Gregorian, UTC)
+    let z = i64::from(days) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn iso_to_days(iso: &str) -> Option<u32> {
+    let parts: Vec<&str> = iso.trim().split('-').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let y: i64 = parts[0].parse().ok()?;
+    let m: u64 = parts[1].parse().ok()?;
+    let d: u64 = parts[2].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    u32::try_from(days).ok()
+}
+
+fn infer_ctf_symbol(file_name: &str) -> String {
+    let mut s = file_name
+        .trim_end_matches(".ctf")
+        .trim_end_matches(".CTF")
+        .to_string();
+    if let Some(stripped) = s.strip_prefix("sim_ticks_") {
+        s = stripped.to_string();
+    }
+    s.to_uppercase()
+}
+
+fn collect_ctf_files_shallow(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_ctf_files_shallow(&p, depth - 1, out);
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ctf"))
+        {
+            out.push(p);
+        }
+    }
+}
+
+/// Scans common local folders for `.ctf` historical data headers (`< 1 ms` per file).
+#[tauri::command]
+pub fn replay_scan_local_ctfs(extra_dir: Option<String>) -> Vec<LocalCtfEntry> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(ed) = extra_dir.filter(|s| !s.trim().is_empty()) {
+        roots.push(PathBuf::from(ed));
+    }
+    if let Some(env_dir) = std::env::var_os("MT5TD_CTF_DIR").filter(|s| !s.is_empty()) {
+        roots.push(PathBuf::from(env_dir));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home_pb = PathBuf::from(home);
+        roots.push(home_pb.join("Documents").join("MT5TickDesk"));
+        roots.push(home_pb.join("Documents"));
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for root in roots {
+        if root.exists() {
+            collect_ctf_files_shallow(&root, 3, &mut files);
+        }
+    }
+
+    let mut entries = Vec::new();
+    for p in files {
+        let key = p.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok(reader) = cleanreplay_core::ctf::CtfReader::open(&p) else {
+            continue;
+        };
+        let hdr = reader.header();
+        let file_name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive.ctf")
+            .to_string();
+        entries.push(LocalCtfEntry {
+            path: p.to_string_lossy().to_string(),
+            symbol: infer_ctf_symbol(&file_name),
+            file_name,
+            digits: hdr.digits,
+            start_day: hdr.start_day,
+            end_day: hdr.end_day,
+            start_date: days_to_iso(hdr.start_day),
+            end_date: days_to_iso(hdr.end_day),
+            size_mb: (hdr.file_len as f64) / (1024.0 * 1024.0),
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.symbol
+            .cmp(&b.symbol)
+            .then_with(|| a.start_day.cmp(&b.start_day))
+    });
+    entries
+}
+
+/// 1-click simulation startup workflow:
+/// opens `.ctf`, initializes `RPL_<SYMBOL>`, injects historical warm-up ticks,
+/// and opens the live native chart in MetaTrader 5 with `CleanReplayHelper` auto-attached.
+#[tauri::command]
+pub async fn replay_start_simulation(
+    state: State<'_, AppState>,
+    path: String,
+    start_date: Option<String>,
+    timeframe: Option<String>,
+    warmup_days: Option<u32>,
+    tz_mode: Option<String>,
+    custom_tz_offset_minutes: Option<i16>,
+) -> Result<ReplaySnapshot, String> {
+    let shared = state.shared.clone();
+    if let Some(tz) = tz_mode.as_ref().filter(|s| !s.trim().is_empty()) {
+        let off = custom_tz_offset_minutes.unwrap_or(0);
+        let needs_tz_apply = {
+            let s = shared.settings.lock().unwrap();
+            s.tz_mode != *tz || s.custom_tz_offset_minutes != off
+        };
+        if needs_tz_apply {
+            let _ = shared.apply_timezone(tz, off);
+        }
+    }
+    {
+        let mut s = shared.settings.lock().unwrap();
+        s.last_ctf_path = Some(path.clone());
+        if let Some(ref tf) = timeframe.clone().filter(|t| !t.trim().is_empty()) {
+            s.last_timeframe = tf.clone();
+        }
+        if let Some(wu) = warmup_days {
+            s.last_warmup_days = wu.min(60);
+        }
+    }
+    shared.save_app_settings();
+    shared.logger.log(
+        "INFO",
+        "replay",
+        format!(
+            "Start simulation: path={} start={:?} tf={:?} warmup={:?} tz={:?}",
+            path, start_date, timeframe, warmup_days, tz_mode
+        ),
+        None,
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut snap = shared.open_ctf_file(Path::new(&path))?;
+        let sym = snap
+            .symbol
+            .clone()
+            .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
+        let tf = timeframe
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "M5".to_string());
+        let wu = warmup_days.unwrap_or(7).min(60);
+
+        if let Some(date_str) = start_date.filter(|s| !s.trim().is_empty()) {
+            if let Some(target_day_raw) = iso_to_days(&date_str) {
+                let target_day = target_day_raw.clamp(snap.start_day, snap.end_day);
+                let warmup_day = target_day.saturating_sub(wu).max(snap.start_day);
+                let target_utc = i64::from(target_day) * 86_400;
+
+                let batches = {
+                    let mut r = shared.replay.lock().unwrap();
+                    if let Some(mut cur) = r.get_cursor() {
+                        cur.day = warmup_day;
+                        cur.tick_in_day = 0;
+                        cur.unix_sec = 0;
+                        cur.seq_in_sec = 0;
+                        cur.last_emitted_ms = None;
+                        let _ = r.restore_cursor(cur);
+                    }
+                    let bs = r
+                        .seek_utc(
+                            target_utc,
+                            SeekOpts {
+                                pause_after: true,
+                                bulk: true,
+                            },
+                        )
+                        .unwrap_or_default();
+                    snap = r.snapshot();
+                    bs
+                };
+                let _ = shared.dispatch_batches(&batches);
+            }
+        }
+
+        let _ = shared.send_ipc_command(
+            cleanreplay_bridge::IpcAction::OpenChart,
+            &cleanreplay_bridge::OpenChartPayload {
+                symbol: mt5_symbol_name(&sym),
+                timeframe: tf,
+                template_opt: None,
+            },
+        );
+        shared
+            .plugin_sync_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        shared.emit_snapshot_if_due(true);
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| format!("simulation task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn replay_open_chart(state: State<'_, AppState>, timeframe: String) -> Result<(), String> {
+    let sym = state
+        .shared
+        .replay
+        .lock()
+        .unwrap()
+        .snapshot()
+        .symbol
+        .ok_or_else(|| "no active replay symbol".to_string())?;
+    state.shared.send_ipc_command(
+        cleanreplay_bridge::IpcAction::OpenChart,
+        &cleanreplay_bridge::OpenChartPayload {
+            symbol: mt5_symbol_name(&sym),
+            timeframe,
+            template_opt: None,
+        },
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn replay_open_ctf(state: State<'_, AppState>, path: String) -> Result<ReplaySnapshot, String> {
+    state.shared.open_ctf_file(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn replay_play_pause(state: State<'_, AppState>) -> Result<ReplaySnapshot, String> {
+    let snap = {
+        let mut r = state.shared.replay.lock().unwrap();
+        match r.state() {
+            cleanreplay_core::ReplayState::Playing => r.pause(),
+            _ => r.play().map_err(|e| e.to_string())?,
+        }
+        r.snapshot()
+    };
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_step(
+    state: State<'_, AppState>,
+    ticks: Option<u32>,
+    bars: Option<u32>,
+    tf_seconds: Option<u32>,
+) -> Result<ReplaySnapshot, String> {
+    let (batches, snap) = {
+        let mut r = state.shared.replay.lock().unwrap();
+        let batches = if let Some(b) = bars.filter(|&v| v > 0) {
+            r.step_bars(b, tf_seconds.unwrap_or(60))
+                .map_err(|e| e.to_string())?
+        } else {
+            r.step_ticks(ticks.unwrap_or(1))
+                .map_err(|e| e.to_string())?
+        };
+        (batches, r.snapshot())
+    };
+    state.shared.dispatch_batches(&batches)?;
+    state
+        .shared
+        .plugin_sync_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_set_speed(state: State<'_, AppState>, speed: f64) -> Result<ReplaySnapshot, String> {
+    let snap = {
+        let mut r = state.shared.replay.lock().unwrap();
+        r.set_speed(speed).map_err(|e| e.to_string())?;
+        r.snapshot()
+    };
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_set_speed_mode(
+    state: State<'_, AppState>,
+    mode: String,
+    value: f64,
+) -> Result<ReplaySnapshot, String> {
+    let speed_mode = match mode.trim().to_ascii_lowercase().as_str() {
+        "ticks" | "tick" => SpeedMode::Ticks(value),
+        "time" | "sec" => SpeedMode::Time(value),
+        other => return Err(format!("invalid speed mode: '{other}' (expected 'time' or 'ticks')")),
+    };
+    let snap = {
+        let mut r = state.shared.replay.lock().unwrap();
+        r.set_speed_mode(speed_mode).map_err(|e| e.to_string())?;
+        r.snapshot()
+    };
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_seek_utc(
+    state: State<'_, AppState>,
+    utc_sec: i64,
+    pause_after: Option<bool>,
+    bulk: Option<bool>,
+) -> Result<ReplaySnapshot, String> {
+    let seek_opts = SeekOpts {
+        pause_after: pause_after.unwrap_or(true),
+        bulk: bulk.unwrap_or(true),
+    };
+
+    let (from_utc_sec, symbol, needs_reset) = {
+        let r = state.shared.replay.lock().unwrap();
+        let snap = r.snapshot();
+        let rewind = snap.total_ticks_emitted > 0
+            && u32::try_from(utc_sec).is_ok_and(|target| snap.utc_sec > target);
+        (snap.utc_sec, snap.symbol, rewind)
+    };
+
+    let intercept_ctx = json!({
+        "from_utc_sec": from_utc_sec,
+        "target_utc_sec": utc_sec,
+        "opts": {
+            "pauseAfter": seek_opts.pause_after,
+            "bulk": seek_opts.bulk,
+        }
+    });
+    if let InterceptOutcome::Cancel(reason) = state
+        .kernel
+        .evaluate_intercept(canonical::BEFORE_SEEK, &intercept_ctx)
+    {
+        return Err(reason);
+    }
+
+    if needs_reset {
+        if let Some(sym) = symbol {
+            state.shared.logger.log(
+                "INFO",
+                "replay",
+                format!("Rewind reset_symbol -> {sym} (from_utc={from_utc_sec} -> target_utc={utc_sec})"),
+                None,
+            );
+            let _ = state.shared.send_ipc_command(
+                cleanreplay_bridge::IpcAction::ResetSymbol,
+                &cleanreplay_bridge::ResetSymbolPayload {
+                    symbol: mt5_symbol_name(&sym),
+                },
+            );
+            state
+                .shared
+                .last_dispatched_ms
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    } else {
+        state.shared.logger.log(
+            "INFO",
+            "replay",
+            format!("Seek UTC {from_utc_sec} -> {utc_sec} (pause_after={}, bulk={})", seek_opts.pause_after, seek_opts.bulk),
+            None,
+        );
+    }
+
+    let (batches, snap) = {
+        let mut r = state.shared.replay.lock().unwrap();
+        let batches = r
+            .seek_utc(utc_sec, seek_opts)
+            .map_err(|e| e.to_string())?;
+        (batches, r.snapshot())
+    };
+    state.shared.dispatch_batches(&batches)?;
+    state
+        .shared
+        .plugin_sync_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_get_cursor(state: State<'_, AppState>) -> Option<TickCursor> {
+    state.shared.replay.lock().unwrap().get_cursor()
+}
+
+#[tauri::command]
+pub fn replay_restore_cursor(
+    state: State<'_, AppState>,
+    cursor: TickCursor,
+) -> Result<ReplaySnapshot, String> {
+    let sym = cursor.symbol.clone();
+    let digits = cursor.digits;
+    let snap = {
+        let mut r = state.shared.replay.lock().unwrap();
+        r.restore_cursor(cursor).map_err(|e| e.to_string())?;
+        r.snapshot()
+    };
+    let _ = state.shared.notify_mt5_init_symbol(&sym, digits);
+    state
+        .shared
+        .plugin_sync_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
+    state.shared.emit_snapshot_if_due(true);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn replay_snapshot(state: State<'_, AppState>) -> ReplaySnapshot {
+    state.shared.replay.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+pub fn window_set_mode(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    mode: WindowMode,
+    collapsed: Option<bool>,
+    drawer_layout: Option<DrawerLayout>,
+    has_bar_plugins: Option<bool>,
+    speed_popover_open: Option<bool>,
+    help_popover_open: Option<bool>,
+    tooltip_popover_open: Option<bool>,
+) -> Result<WindowModeResult, String> {
+    let mut prefs = state.window_prefs.lock().unwrap();
+    let was_focus = matches!(
+        prefs.mode,
+        WindowMode::FocusBar | WindowMode::FocusBarWithDrawer
+    );
+
+    if was_focus {
+        if let Ok(pos) = window.outer_position() {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            prefs.focus_x = Some((pos.x as f64 / scale).round() as i32);
+            prefs.focus_y = Some((pos.y as f64 / scale).round() as i32);
+        }
+    }
+
+    let is_focus = matches!(mode, WindowMode::FocusBar | WindowMode::FocusBarWithDrawer);
+    if !is_focus {
+        prefs.collapsed = false;
+    } else if let Some(c) = collapsed {
+        prefs.collapsed = c;
+    }
+    if let Some(dl) = drawer_layout {
+        prefs.drawer_layout = dl;
+    }
+    prefs.mode = mode;
+
+    let extra_bar = has_bar_plugins.unwrap_or(false) && !prefs.collapsed;
+    let speed_tray = speed_popover_open.unwrap_or(false) && !prefs.collapsed;
+    let help_tray = help_popover_open.unwrap_or(false) && !prefs.collapsed;
+    let tooltip_tray = tooltip_popover_open.unwrap_or(false);
+    let (width, height) = match mode {
+        WindowMode::WorkspaceHome => (920, 620),
+        WindowMode::StudioModal => (1080, 720),
+        WindowMode::FocusBar => {
+            if prefs.collapsed {
+                if tooltip_tray {
+                    (420, 316)
+                } else {
+                    (420, 54)
+                }
+            } else if tooltip_tray {
+                (if extra_bar { 860 } else { 620 }, if extra_bar { 352 } else { 316 })
+            } else if help_tray {
+                (if extra_bar { 860 } else { 620 }, if extra_bar { 228 } else { 190 })
+            } else if speed_tray {
+                (if extra_bar { 860 } else { 620 }, if extra_bar { 226 } else { 188 })
+            } else if extra_bar {
+                (860, 88)
+            } else {
+                (620, 50)
+            }
+        }
+        WindowMode::FocusBarWithDrawer => match prefs.drawer_layout {
+            DrawerLayout::Stacked => (if extra_bar { 860 } else { 620 }, if extra_bar { 434 } else { 398 }),
+            DrawerLayout::Dock => (256, 420),
+        },
+    };
+
+    let monitors: Vec<ScreenRect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let scale = m.scale_factor();
+            let pos = m.position();
+            let sz = m.size();
+            ScreenRect {
+                x: (pos.x as f64 / scale).round() as i32,
+                y: (pos.y as f64 / scale).round() as i32,
+                width: (sz.width as f64 / scale).round() as i32,
+                height: (sz.height as f64 / scale).round() as i32,
+            }
+        })
+        .collect();
+
+    let is_focus = matches!(mode, WindowMode::FocusBar | WindowMode::FocusBarWithDrawer);
+
+    let (final_x, final_y, anchored) = if is_focus {
+        let default_x = monitors
+            .first()
+            .map(|m| m.x + (m.width - width).max(0) / 2)
+            .unwrap_or(100);
+        let default_y = monitors.first().map(|m| m.y + 24).unwrap_or(24);
+        let raw_x = prefs.focus_x.unwrap_or(default_x);
+        let raw_y = prefs.focus_y.unwrap_or(default_y);
+        let (cx, cy) = clamp_rect_to_monitors(raw_x, raw_y, width, height, &monitors);
+        prefs.focus_x = Some(cx);
+        prefs.focus_y = Some(cy);
+
+        let _ = window.set_decorations(false);
+        let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
+        let _ = window.set_position(LogicalPosition::new(cx as f64, cy as f64));
+        let _ = window.set_always_on_top(prefs.topmost);
+
+        let anch = if prefs.anchored {
+            apply_window_anchor(&window, true).anchored
+        } else {
+            apply_window_anchor(&window, false);
+            false
+        };
+        (cx, cy, anch)
+    } else {
+        let _ = apply_window_anchor(&window, false);
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_resizable(true);
+        let _ = window.set_decorations(true);
+        let _ = window.unminimize();
+        let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
+        let _ = window.center();
+        state.shared.logger.info(
+            "window",
+            format!("Window mode -> {mode:?} ({width}x{height})"),
+        );
+        let pos = window.outer_position().ok();
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let cx = pos.map(|p| (p.x as f64 / scale).round() as i32).unwrap_or(0);
+        let cy = pos.map(|p| (p.y as f64 / scale).round() as i32).unwrap_or(0);
+        (cx, cy, false)
+    };
+
+    Ok(WindowModeResult {
+        mode,
+        width,
+        height,
+        x: final_x,
+        y: final_y,
+        collapsed: prefs.collapsed,
+        drawer_layout: prefs.drawer_layout,
+        anchored,
+        topmost: if is_focus { prefs.topmost } else { false },
+    })
+}
+
+#[tauri::command]
+pub fn window_set_anchor(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    enabled: bool,
+) -> AnchorResult {
+    let mut prefs = state.window_prefs.lock().unwrap();
+    prefs.anchored = enabled;
+    apply_window_anchor(&window, enabled)
+}
+
+#[tauri::command]
+pub fn window_set_topmost(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<TopmostResult, String> {
+    let mut prefs = state.window_prefs.lock().unwrap();
+    prefs.topmost = enabled;
+    window
+        .set_always_on_top(enabled)
+        .map_err(|e| e.to_string())?;
+    Ok(TopmostResult { topmost: enabled })
+}
+
+#[tauri::command]
+pub fn bridge_set_common_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<BridgeStatusDto, String> {
+    let dto = state.shared.set_common_path(Path::new(&path))?;
+    let _ = state.sync_hotkeys();
+    state.shared.emit_json("bridge:status", json!(dto));
+    Ok(dto)
+}
+
+#[tauri::command]
+pub fn bridge_status(state: State<'_, AppState>) -> BridgeStatusDto {
+    state.shared.bridge_status_dto()
+}
+
+#[tauri::command]
+pub fn plugins_list(state: State<'_, AppState>) -> Vec<PluginSummaryDto> {
+    state.plugin_summaries()
+}
+
+#[tauri::command]
+pub fn plugin_toggle(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    enabled: bool,
+) -> Result<PluginInspectorSnapshot, String> {
+    {
+        let mut disabled = state.shared.disabled_plugins.lock().unwrap();
+        if enabled {
+            disabled.remove(&plugin_id);
+        } else {
+            disabled.insert(plugin_id.clone());
+        }
+    }
+    state.shared.save_disabled_set();
+
+    if enabled {
+        if plugin_id == "news-calendar" {
+            state.seed_default_news_cache();
+        }
+        state
+            .kernel
+            .activate_plugin(&plugin_id)
+            .map_err(|e| e.to_string())?;
+    } else {
+        state
+            .kernel
+            .disable_plugin(&plugin_id)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let _ = state.sync_hotkeys();
+    state.emit_plugins_changed();
+    state
+        .kernel
+        .inspect_plugin(&plugin_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_reload(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<ReloadReport, String> {
+    let report = state
+        .kernel
+        .reload_plugin(&plugin_id)
+        .map_err(|e| e.to_string())?;
+    let _ = state.scan_and_load_manifests(&state.shared.plugins_dir);
+    let _ = state.sync_hotkeys();
+    state.emit_plugins_changed();
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn plugin_install(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<PluginInspectorSnapshot, String> {
+    let src = PathBuf::from(&source_path);
+    let manifest_path = src.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
+    let manifest = PluginManifest::from_json_str(&raw).map_err(|e| e.to_string())?;
+
+    let dst = state.shared.plugins_dir.join(&manifest.id);
+    if dst.exists() {
+        fs::remove_dir_all(&dst).map_err(|e| format!("failed to replace existing plugin: {e}"))?;
+    }
+    copy_dir_recursive(&src, &dst).map_err(|e| format!("failed to copy plugin files: {e}"))?;
+
+    {
+        state
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .remove(&manifest.id);
+    }
+    state.shared.save_disabled_set();
+
+    state.initialize_plugins()?;
+    state
+        .kernel
+        .inspect_plugin(&manifest.id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    if plugin_id.is_empty()
+        || plugin_id.contains(['/', '\\', '.'])
+        || !plugin_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!("invalid plugin id: '{plugin_id}'"));
+    }
+
+    let _ = state.kernel.unload_plugin(&plugin_id);
+    let target = state.shared.plugins_dir.join(&plugin_id);
+    if target.is_dir() {
+        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+    }
+    {
+        state
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .remove(&plugin_id);
+    }
+    state.shared.save_disabled_set();
+    state.initialize_plugins()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn plugin_inspector(
+    state: State<'_, AppState>,
+    plugin_id: Option<String>,
+) -> Result<Vec<PluginInspectorSnapshot>, String> {
+    match plugin_id {
+        Some(id) => Ok(vec![state
+            .kernel
+            .inspect_plugin(&id)
+            .map_err(|e| e.to_string())?]),
+        None => Ok(state.kernel.inspect_all()),
+    }
+}
+
+#[tauri::command]
+pub fn plugin_rpc(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    widget_id: Option<String>,
+    command_id: Option<String>,
+    message: Option<Value>,
+) -> Result<Value, String> {
+    let was_active = state.kernel.is_active(&plugin_id);
+    state.ensure_plugin_active(&plugin_id)?;
+    if !was_active {
+        let _ = state.sync_hotkeys();
+        state.emit_plugins_changed();
+    }
+    let payload = message.unwrap_or(Value::Null);
+
+    if let Some(cmd) = command_id {
+        state
+            .kernel
+            .dispatch_command(&cmd, payload)
+            .map_err(|e| e.to_string())?;
+    } else if let Some(wid) = widget_id {
+        state
+            .kernel
+            .dispatch_ui_message(&plugin_id, &wid, payload)
+            .map_err(|e| e.to_string())?;
+    } else {
+        return Err("plugin_rpc requires widgetId or commandId".to_string());
+    }
+
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub fn plugin_iframe_asset(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    entry: String,
+) -> Result<String, String> {
+    let dir = {
+        let map = state.shared.plugin_dirs.lock().unwrap();
+        map.get(&plugin_id)
+            .cloned()
+            .ok_or_else(|| format!("plugin '{plugin_id}' directory not found"))?
+    };
+    let safe_path = safe_join_relative(&dir, &entry).map_err(|e| e.to_string())?;
+    fs::read_to_string(&safe_path).map_err(|e| format!("failed to read iframe asset: {e}"))
+}
+
+#[tauri::command]
+pub fn fs_pick_open(
+    state: State<'_, AppState>,
+    filters: Option<Vec<FileFilterSpec>>,
+    title: Option<String>,
+) -> Option<PickedPathDto> {
+    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let f = filters.unwrap_or_default();
+    let path = dialog.pick_open(title.as_deref(), &f)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let token = state.shared.fs_tokens.register_read_file(&path);
+    state.shared.save_fs_grants();
+    Some(PickedPathDto {
+        token,
+        path: path.display().to_string(),
+        name,
+    })
+}
+
+#[tauri::command]
+pub fn fs_pick_save(
+    state: State<'_, AppState>,
+    default_name: Option<String>,
+    filters: Option<Vec<FileFilterSpec>>,
+    title: Option<String>,
+) -> Option<PickedPathDto> {
+    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let f = filters.unwrap_or_default();
+    let path = dialog.pick_save(title.as_deref(), default_name.as_deref(), &f)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let token = state.shared.fs_tokens.register_write_file(&path);
+    state.shared.save_fs_grants();
+    Some(PickedPathDto {
+        token,
+        path: path.display().to_string(),
+        name,
+    })
+}
+
+#[tauri::command]
+pub fn app_settings_get(state: State<'_, AppState>) -> AppSettings {
+    state.shared.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn replay_set_timezone(
+    state: State<'_, AppState>,
+    mode: String,
+    custom_offset_minutes: Option<i16>,
+) -> Result<AppSettings, String> {
+    let off = custom_offset_minutes.unwrap_or(0);
+    let updated = state.shared.apply_timezone(&mode, off)?;
+    // Sync timezone-presets plugin if active
+    if state.kernel.is_active("timezone-presets") {
+        let _ = state.kernel.dispatch_ui_message(
+            "timezone-presets",
+            "tz-settings",
+            json!({
+                "action": if updated.tz_mode == "CUSTOM_OFFSET" { "set-offset" } else { "set-mode" },
+                "value": if updated.tz_mode == "CUSTOM_OFFSET" {
+                    json!(updated.custom_tz_offset_minutes)
+                } else {
+                    json!(updated.tz_mode)
+                }
+            }),
+        );
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn logs_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    level: Option<String>,
+    source: Option<String>,
+    plugin_id: Option<String>,
+    replay_date: Option<String>,
+    query: Option<String>,
+) -> Vec<TraceSpan> {
+    let mt5_log = state.shared.mt5_bridge_log_path();
+    state.shared.logger.list(
+        limit.unwrap_or(500),
+        level.as_deref(),
+        source.as_deref(),
+        plugin_id.as_deref(),
+        replay_date.as_deref(),
+        query.as_deref(),
+        mt5_log.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn logs_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let mt5_log = state.shared.mt5_bridge_log_path();
+    state.shared.logger.clear(mt5_log.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn logs_export_text(state: State<'_, AppState>) -> String {
+    let mt5_log = state.shared.mt5_bridge_log_path();
+    state.shared.logger.export_jsonl(mt5_log.as_deref())
+}
+
+#[tauri::command]
+pub fn logs_open_dir(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.shared.logger.traces_dir().to_path_buf();
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+pub fn trace_set_full_mode(state: State<'_, AppState>, enabled: bool) -> bool {
+    state.shared.logger.set_record_full_trace(enabled);
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.record_full_trace = enabled;
+    }
+    state.shared.save_app_settings();
+    enabled
+}
+
+#[tauri::command]
+pub fn trace_get_full_mode(state: State<'_, AppState>) -> bool {
+    state.shared.logger.record_full_trace()
+}
+
+#[tauri::command]
+pub fn trace_export_diagnostic_zip(
+    state: State<'_, AppState>,
+    include_trades: Option<bool>,
+) -> Result<Option<String>, String> {
+    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let Some(out_path) = dialog.pick_save(
+        Some("Export Diagnostic Zip"),
+        Some("mt5tickdesk-diagnostics.zip"),
+        &[FileFilterSpec {
+            name: "ZIP Archive".to_string(),
+            extensions: vec!["zip".to_string()],
+        }],
+    ) else {
+        return Ok(None);
+    };
+    let mt5_log = state.shared.mt5_bridge_log_path();
+    let gov = state.kernel.memory_governor_report(0);
+    let bridge = state.shared.bridge_status_dto();
+    let ws = state.shared.workspace.lock().unwrap().status();
+    let meta = json!({
+        "appVersion": "2.1.0",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "bridge": bridge,
+        "memoryGovernor": gov,
+        "workspaceRoot": ws.root,
+        "activeSave": ws.active_save,
+    });
+    let trades = if include_trades.unwrap_or(false) {
+        let mut t = state
+            .shared
+            .read_plugin_storage_json("quick-journal", "trades_v1");
+        if t.is_none() {
+            if let Ok(Some(bytes)) = state
+                .shared
+                .workspace
+                .lock()
+                .unwrap()
+                .read_save_file("journal.json")
+            {
+                t = serde_json::from_slice(&bytes).ok();
+            }
+        }
+        t
+    } else {
+        None
+    };
+    let saved = state.shared.logger.export_diagnostic_zip(
+        &out_path,
+        mt5_log.as_deref(),
+        meta,
+        trades,
+    )?;
+    Ok(Some(saved.display().to_string()))
+}
+
+#[tauri::command]
+pub fn memory_governor_get(state: State<'_, AppState>) -> MemoryGovernorSnapshot {
+    state.kernel.memory_governor_report(0)
+}
+
+#[tauri::command]
+pub fn input_focus_set(state: State<'_, AppState>, focused: bool) {
+    state
+        .shared
+        .capslock_guard
+        .text_input_focused
+        .store(focused, std::sync::atomic::Ordering::Release);
+}
+
+#[tauri::command]
+pub fn hotkey_list_dynamic(state: State<'_, AppState>) -> Vec<crate::state::DynamicHotkeyEntry> {
+    let hk = state.shared.dynamic_hotkeys.lock().unwrap();
+    let mut list: Vec<crate::state::DynamicHotkeyEntry> = hk.values().cloned().collect();
+    list.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.action_id.cmp(&b.action_id)));
+    list
+}
+
+#[tauri::command]
+pub fn dock_toast_show(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    tokens: Vec<Value>,
+    duration_ms: Option<u64>,
+) -> Result<(), String> {
+    state.shared.windows_mgr.show_dock_toast(
+        &app,
+        json!({
+            "tokens": tokens,
+            "durationMs": duration_ms.unwrap_or(2000),
+        }),
+    )
+}
+
+#[tauri::command]
+pub fn dock_toast_hide(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.shared.windows_mgr.hide_dock_toast(&app);
+}
+
+#[tauri::command]
+pub fn workspace_status(state: State<'_, AppState>) -> WorkspaceStatusDto {
+    state.shared.workspace.lock().unwrap().status()
+}
+
+#[tauri::command]
+pub fn workspace_set_root(
+    state: State<'_, AppState>,
+    root_path: String,
+) -> Result<WorkspaceStatusDto, String> {
+    let pb = PathBuf::from(&root_path);
+    fs::create_dir_all(&pb).map_err(|e| e.to_string())?;
+    let status = {
+        let mut ws = state.shared.workspace.lock().unwrap();
+        ws.set_root(pb);
+        ws.status()
+    };
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.workspace_root = Some(root_path);
+    }
+    state.shared.save_app_settings();
+    state.shared.emit_json("workspace:changed", json!(status));
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn workspace_set_auto_save(
+    state: State<'_, AppState>,
+    interval_sec: u64,
+    keep_backups: usize,
+) -> WorkspaceStatusDto {
+    let status = {
+        let mut ws = state.shared.workspace.lock().unwrap();
+        ws.set_auto_save(interval_sec, keep_backups);
+        ws.status()
+    };
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.auto_save_interval_sec = status.auto_save_interval_sec;
+        s.keep_backups = status.keep_backups;
+    }
+    state.shared.save_app_settings();
+    status
+}
+
+#[tauri::command]
+pub fn workspace_create_save(
+    state: State<'_, AppState>,
+    name: String,
+    template_name: Option<String>,
+) -> Result<WorkspaceSaveSummary, String> {
+    let summary = state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .create_save(&name, template_name.as_deref())?;
+    let status = state.shared.workspace.lock().unwrap().status();
+    state.shared.emit_json("workspace:changed", json!(status));
+    state.kernel.emit_action("workspace.saveChanged", &json!(summary));
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn workspace_switch_save(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WorkspaceSaveSummary, String> {
+    let summary = state.shared.workspace.lock().unwrap().switch_save(&name)?;
+    let status = state.shared.workspace.lock().unwrap().status();
+    state.shared.emit_json("workspace:changed", json!(status));
+    state.kernel.emit_action("workspace.saveChanged", &json!(summary));
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn workspace_rename_save(
+    state: State<'_, AppState>,
+    old_name: String,
+    new_name: String,
+) -> Result<WorkspaceSaveSummary, String> {
+    let summary = state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .rename_save(&old_name, &new_name)?;
+    let status = state.shared.workspace.lock().unwrap().status();
+    state.shared.emit_json("workspace:changed", json!(status));
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn workspace_open_save_dir(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<String, String> {
+    let dir = {
+        let ws = state.shared.workspace.lock().unwrap();
+        match name.as_deref() {
+            Some(n) => ws.save_dir(n)?,
+            None => ws.root.clone(),
+        }
+    };
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+pub fn workspace_save_template(
+    state: State<'_, AppState>,
+    name: String,
+    payload: Value,
+) -> Result<String, String> {
+    let p = state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .save_template(&name, payload)?;
+    let status = state.shared.workspace.lock().unwrap().status();
+    state.shared.emit_json("workspace:changed", json!(status));
+    Ok(p.display().to_string())
+}
+
+#[tauri::command]
+pub fn workspace_checkpoint_now(state: State<'_, AppState>) -> Result<WorkspaceBackupEntry, String> {
+    let entry = state.shared.workspace.lock().unwrap().create_checkpoint(false)?;
+    state.shared.logger.span(
+        "INFO",
+        "workspace",
+        None,
+        "workspace.manualCheckpoint",
+        None,
+        None,
+        None,
+        Some(json!({ "backupId": entry.id, "files": entry.file_count })),
+        None,
+    );
+    Ok(entry)
+}
+
+#[tauri::command]
+pub fn workspace_list_backups(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<Vec<WorkspaceBackupEntry>, String> {
+    state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .list_backups(name.as_deref())
+}
+
+#[tauri::command]
+pub fn workspace_restore_backup(
+    state: State<'_, AppState>,
+    backup_id: String,
+) -> Result<(), String> {
+    state.shared.workspace.lock().unwrap().restore_backup(&backup_id)?;
+    state.kernel.emit_action("session.restore", &json!({ "backupId": backup_id }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn workspace_list_snapshots(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .shared
+        .workspace
+        .lock()
+        .unwrap()
+        .list_snapshots(name.as_deref())
+}
+
+#[tauri::command]
+pub fn save_plugins_config_get(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<SavePluginsConfig, String> {
+    let ws = state.shared.workspace.lock().unwrap();
+    if ws.active_save.is_none() && name.is_none() {
+        return Ok(SavePluginsConfig::default());
+    }
+    ws.read_save_plugins_config(name.as_deref())
+}
+
+#[tauri::command]
+pub fn save_plugins_config_set(
+    state: State<'_, AppState>,
+    cfg: SavePluginsConfig,
+    name: Option<String>,
+) -> Result<(), String> {
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.dock_style_id = cfg.dock_style_id.clone();
+    }
+    state.shared.save_app_settings();
+    let ws = state.shared.workspace.lock().unwrap();
+    if ws.active_save.is_some() || name.is_some() {
+        ws.write_save_plugins_config(&cfg, name.as_deref())?;
+    }
+    state.shared.emit_json("plugins:visibility_changed", json!(cfg));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn plugin_install_mtdplug(
+    state: State<'_, AppState>,
+    mtdplug_path: String,
+    expected_sha256: Option<String>,
+) -> Result<PluginInspectorSnapshot, String> {
+    let plugins_dir = state.shared.plugins_dir.clone();
+    let zip_path = PathBuf::from(&mtdplug_path);
+    let (manifest, tx) = stage_and_swap_mtdplug(
+        &plugins_dir,
+        &zip_path,
+        expected_sha256.as_deref(),
+        None,
+    )?;
+
+    // Health-probe activation; auto-rollback on error, delete `.rollback` on success!
+    match state.initialize_plugins() {
+        Ok(_) => {
+            if let Some(icon_ref) = manifest.icon.as_deref() {
+                let pdir = plugins_dir.join(&manifest.id);
+                let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
+            }
+            commit_update(&plugins_dir, &tx);
+            state.shared.logger.span(
+                "INFO",
+                "plugin_pkg",
+                Some(&manifest.id),
+                "plugin.updateCommitted",
+                None,
+                None,
+                None,
+                Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
+                None,
+            );
+            state
+                .kernel
+                .inspect_plugin(&manifest.id)
+                .map_err(|e| e.to_string())
+        }
+        Err(err) => {
+            let _ = rollback_update(&plugins_dir, &tx);
+            let _ = state.initialize_plugins();
+            state.shared.logger.span(
+                "ERROR",
+                "plugin_pkg",
+                Some(&manifest.id),
+                "plugin.updateRolledBack",
+                None,
+                None,
+                None,
+                Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
+                Some(err.clone()),
+            );
+            Err(format!("Plugin failed health-probe; rolled back cleanly: {err}"))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn plugin_preview_remote(
+    state: State<'_, AppState>,
+    url: String,
+    pat_token: Option<String>,
+) -> Result<RemoteInstallPreview, String> {
+    let staging = state.shared.plugins_dir.join(".staging");
+    let manifests_copy = state.shared.manifests.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (desc, source_url) = fetch_descriptor(&url, &staging, pat_token.as_deref())?;
+        let pkg_url = desc
+            .package_url
+            .clone()
+            .ok_or_else(|| "descriptor missing packageUrl (.mtdplug asset)".to_string())?;
+        if !pkg_url.starts_with("https://") {
+            return Err("packageUrl must use HTTPS".to_string());
+        }
+        let installed = manifests_copy.get(&desc.id);
+        let is_update = installed.is_some();
+        let installed_version = installed.map(|m| m.version.clone());
+        Ok(RemoteInstallPreview {
+            descriptor: desc,
+            source_url,
+            package_url: pkg_url,
+            new_permissions: Vec::new(),
+            is_update,
+            installed_version,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_install_remote(
+    state: State<'_, AppState>,
+    package_url: String,
+    expected_id: String,
+    expected_sha256: Option<String>,
+    pat_token: Option<String>,
+) -> Result<PluginInspectorSnapshot, String> {
+    let plugins_dir = state.shared.plugins_dir.clone();
+    let staging = plugins_dir.join(".staging");
+    let part_file = staging.join(format!("{expected_id}.mtdplug.part"));
+
+    let downloaded = tauri::async_runtime::spawn_blocking(move || {
+        download_https_to_file(&package_url, &part_file, MAX_PACKAGE_BYTES, pat_token.as_deref())?;
+        Ok::<PathBuf, String>(part_file)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let (manifest, tx) = match stage_and_swap_mtdplug(
+        &plugins_dir,
+        &downloaded,
+        expected_sha256.as_deref(),
+        Some(&expected_id),
+    ) {
+        Ok(res) => {
+            let _ = fs::remove_file(&downloaded);
+            res
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&downloaded);
+            return Err(e);
+        }
+    };
+
+    match state.initialize_plugins() {
+        Ok(_) => {
+            if let Some(icon_ref) = manifest.icon.as_deref() {
+                let pdir = plugins_dir.join(&manifest.id);
+                let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
+            }
+            commit_update(&plugins_dir, &tx);
+            state
+                .kernel
+                .inspect_plugin(&manifest.id)
+                .map_err(|e| e.to_string())
+        }
+        Err(err) => {
+            let _ = rollback_update(&plugins_dir, &tx);
+            let _ = state.initialize_plugins();
+            Err(format!("Update failed activation; rolled back cleanly: {err}"))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn plugin_icon_data_url(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Option<String> {
+    let icon_ref = state
+        .shared
+        .manifests
+        .lock()
+        .unwrap()
+        .get(&plugin_id)
+        .and_then(|m| m.icon.clone())?;
+    let pdir = state
+        .shared
+        .plugin_dirs
+        .lock()
+        .unwrap()
+        .get(&plugin_id)
+        .cloned()?;
+    let path = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &plugin_id, &icon_ref)?;
+    let bytes = fs::read(&path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("svg")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "image/svg+xml",
+    };
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let trip = (b0 << 16) | (b1 << 8) | b2;
+        b64.push(TABLE[((trip >> 18) & 0x3F) as usize] as char);
+        b64.push(TABLE[((trip >> 12) & 0x3F) as usize] as char);
+        b64.push(if chunk.len() > 1 { TABLE[((trip >> 6) & 0x3F) as usize] as char } else { '=' });
+        b64.push(if chunk.len() > 2 { TABLE[(trip & 0x3F) as usize] as char } else { '=' });
+    }
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+#[tauri::command]
+pub fn journal_commit_trade_hook(
+    state: State<'_, AppState>,
+    tokens: Vec<Value>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    state.shared.windows_mgr.show_dock_toast(
+        &app,
+        json!({
+            "tokens": tokens,
+            "durationMs": 2000,
+        }),
+    )
+}
+
+#[tauri::command]
+pub fn jump_emit_hook(
+    state: State<'_, AppState>,
+    phase: String,
+    payload: Option<Value>,
+) {
+    let hook_name = if phase == "before" {
+        "before.jump"
+    } else {
+        "after.jump"
+    };
+    state
+        .kernel
+        .emit_action(hook_name, &payload.unwrap_or(Value::Null));
+}
+
+#[tauri::command]
+pub fn log_ui_event(
+    state: State<'_, AppState>,
+    level: String,
+    source: Option<String>,
+    message: String,
+    meta: Option<Value>,
+) {
+    state
+        .shared
+        .logger
+        .log(&level, source.as_deref().unwrap_or("ui"), message, meta);
+}
+
+#[tauri::command]
+pub async fn journal_window_toggle(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    open: Option<bool>,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let existing = app.get_webview_window("journal");
+    if let Some(win) = existing {
+        let is_vis = win.is_visible().unwrap_or(false);
+        let want_open = open.unwrap_or(!is_vis);
+        if want_open {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            state.shared.logger.info("window", "Journal corner window shown");
+            return Ok(true);
+        } else {
+            if let Ok(pos) = win.outer_position() {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let mut s = state.shared.settings.lock().unwrap();
+                s.journal_x = Some((pos.x as f64 / scale).round() as i32);
+                s.journal_y = Some((pos.y as f64 / scale).round() as i32);
+            }
+            state.shared.save_app_settings();
+            let _ = win.hide();
+            state.shared.logger.info("window", "Journal corner window hidden");
+            return Ok(false);
+        }
+    }
+
+    if open == Some(false) {
+        return Ok(false);
+    }
+
+    let (saved_x, saved_y, topmost) = {
+        let s = state.shared.settings.lock().unwrap();
+        (s.journal_x, s.journal_y, s.journal_topmost)
+    };
+
+    let width = 236.0_f64;
+    let height = 344.0_f64;
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "journal",
+        tauri::WebviewUrl::App("index.html?window=journal".into()),
+    )
+    .title("MT5TickDesk Journal")
+    .inner_size(width, height)
+    .min_inner_size(204.0, 220.0)
+    .decorations(false)
+    .resizable(true)
+    .always_on_top(topmost);
+
+    if let (Some(x), Some(y)) = (saved_x, saved_y) {
+        builder = builder.position(x as f64, y as f64);
+    } else if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(Some(mon)) = main_win.current_monitor() {
+            let scale = mon.scale_factor();
+            let pos = mon.position();
+            let sz = mon.size();
+            let mx = pos.x as f64 / scale;
+            let my = pos.y as f64 / scale;
+            let mw = sz.width as f64 / scale;
+            let mh = sz.height as f64 / scale;
+            builder = builder.position((mx + mw - width - 16.0).max(mx), (my + mh - height - 56.0).max(my));
+        }
+    }
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let app_clone = app.clone();
+    let win_clone = win.clone();
+    win.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let st = app_clone.state::<AppState>();
+            if let Ok(pos) = win_clone.outer_position() {
+                let scale = win_clone.scale_factor().unwrap_or(1.0);
+                let mut s = st.shared.settings.lock().unwrap();
+                s.journal_x = Some((pos.x as f64 / scale).round() as i32);
+                s.journal_y = Some((pos.y as f64 / scale).round() as i32);
+            }
+            st.shared.save_app_settings();
+            let _ = win_clone.hide();
+        }
+    });
+    state.shared.logger.info("window", "Journal corner window created");
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn journal_window_set_topmost(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.journal_topmost = enabled;
+    }
+    state.shared.save_app_settings();
+    if let Some(win) = app.get_webview_window("journal") {
+        win.set_always_on_top(enabled).map_err(|e| e.to_string())?;
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub fn fs_pick_folder(state: State<'_, AppState>, title: Option<String>) -> Option<PickedPathDto> {
+    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let path = dialog.pick_folder(title.as_deref())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let token = state.shared.fs_tokens.register_dir(&path);
+    state.shared.save_fs_grants();
+    Some(PickedPathDto {
+        token,
+        path: path.display().to_string(),
+        name,
+    })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}

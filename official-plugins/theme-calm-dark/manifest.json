@@ -1,0 +1,19 @@
+{
+    "id":  "theme-calm-dark",
+    "name":  "Calm Dark Theme",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Pure --cr-* CSS dark theme override with zero JavaScript runtime.",
+    "author":  "MT5TickDesk Official",
+    "permissions":  [
+                        "theme:override"
+                    ],
+    "activation":  [
+                       "onStartup"
+                   ],
+    "theme":  "style.css",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/theme-calm-dark",
+    "icon":  "assets/icon.svg",
+    "usageGuide":  "Pure CSS-only dark monochrome theme using zero QuickJS RAM."
+}

@@ -1,0 +1,13 @@
+[package]
+name = "cleanreplay-core"
+version = "2.1.0"
+edition = "2021"
+description = "CleanReplay irreducible replay microkernel: lossless .ctf streaming, UTC/chrono-tz + error 5310 guard, replay pacing, and pure seams"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+
+[dependencies]
+chrono = "0.4"
+chrono-tz = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"

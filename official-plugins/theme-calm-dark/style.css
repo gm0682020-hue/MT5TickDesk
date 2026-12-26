@@ -1,0 +1,23 @@
+:root, .cr-theme {
+  --cr-bg: #0C0E11;
+  --cr-surface: #13161B;
+  --cr-surface-subtle: #1A1F26;
+  --cr-surface-inset: #161A20;
+  --cr-border: #252B34;
+  --cr-border-soft: #1E232B;
+  --cr-border-hover: #4B5563;
+  --cr-ink: #F3F4F6;
+  --cr-ink-secondary: #CBD5E1;
+  --cr-muted: #8B95A5;
+  --cr-subtle-ink: #64748B;
+  --cr-primary: #F3F4F6;
+  --cr-primary-hover: #FFFFFF;
+  --cr-primary-ink: #0C0E11;
+  --cr-equity: #E5E7EB;
+  --cr-tp: #34D399;
+  --cr-tp-bg: rgba(16, 185, 129, 0.12);
+  --cr-sl: #FB7185;
+  --cr-sl-bg: rgba(244, 63, 94, 0.12);
+  --cr-be: #FBBF24;
+  --cr-be-bg: rgba(245, 158, 11, 0.12);
+}

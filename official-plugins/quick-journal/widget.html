@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Quick Journal</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--cr-font-sans, "Plus Jakarta Sans", -apple-system, sans-serif);
+      background: var(--cr-surface, #FFFFFF);
+      color: var(--cr-ink, #111827);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 8px; font-size: 11px; background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827); }
+    .hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      padding-bottom: 5px; margin-bottom: 6px;
+      border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
+    }
+    .mono { font-family: var(--cr-font-mono, monospace); font-variant-numeric: tabular-nums; font-size: 10px; }
+    .lbl { font-size: 10px; font-weight: 500; color: var(--cr-muted, #6B7280); margin: 5px 0 3px; }
+    .seg {
+      display: flex; gap: 2px; padding: 2px; border-radius: 6px;
+      background: var(--cr-surface-subtle, #F3F4F6);
+    }
+    .seg button {
+      flex: 1; height: 24px; border: none; border-radius: 4px; background: transparent;
+      color: var(--cr-ink-secondary, #4B5563); font-size: 11px; font-weight: 500; cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
+      border: 1px solid var(--cr-border, #E5E7EB);
+    }
+    .setups { display: flex; flex-wrap: wrap; gap: 4px; }
+    .chk-row {
+      flex: 1 1 auto; min-width: 82px;
+      display: flex; align-items: center; gap: 5px; padding: 4px 6px;
+      border: 1px solid var(--cr-border-soft, #F3F4F6); border-radius: 6px; cursor: pointer; font-size: 11px;
+    }
+    .chk-row:hover { background: var(--cr-surface-inset, #F9FAFB); }
+    .chk-row input { margin: 0; width: 12px; height: 12px; }
+    input[type="text"], input[type="number"], textarea {
+      width: 100%; border: 1px solid var(--cr-border, #E5E7EB); border-radius: 6px;
+      padding: 4px 6px; font-size: 11px; background: var(--cr-surface, #FFFFFF);
+      color: var(--cr-ink, #111827); font-family: inherit;
+    }
+    .save-btn {
+      margin-top: 7px; width: 100%; height: 28px; border: none; border-radius: 6px;
+      background: var(--cr-primary, #171717); color: var(--cr-primary-ink, #FFFFFF);
+      font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .save-btn:hover { background: var(--cr-primary-hover, #262626); }
+    .undo-bar {
+      margin-top: 5px; display: flex; justify-content: space-between; align-items: center;
+      padding: 3px 6px; border-radius: 6px; background: var(--cr-surface-subtle, #F3F4F6); font-size: 10px;
+    }
+    .undo-bar[hidden] { display: none; }
+    .ghost-btn {
+      border: 1px solid var(--cr-border, #E5E7EB); background: var(--cr-surface, #FFFFFF);
+      color: var(--cr-ink, #111827); border-radius: 5px; padding: 2px 6px; font-size: 10px; cursor: pointer;
+    }
+    .recent-wrap { margin-top: 7px; padding-top: 5px; border-top: 1px solid var(--cr-border-soft, #F3F4F6); }
+    .trade-row {
+      display: grid; grid-template-columns: 38px 30px 1fr 24px; gap: 4px; align-items: center;
+      height: 22px; padding: 0 2px; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
+      cursor: pointer; font-size: 10px;
+    }
+    .trade-row:hover { background: var(--cr-surface-inset, #F9FAFB); }
+    .out-TP { color: var(--cr-tp, #047857); font-weight: 600; }
+    .out-SL { color: var(--cr-sl, #BE123C); font-weight: 600; }
+    .out-BE { color: var(--cr-be, #B45309); font-weight: 600; }
+    dialog {
+      border: 1px solid var(--cr-border, #E5E7EB); border-radius: 10px;
+      padding: 10px; width: 204px; max-width: calc(100vw - 12px); background: var(--cr-surface, #FFFFFF);
+      color: var(--cr-ink, #111827);
+    }
+    dialog::backdrop { background: rgba(17, 24, 39, 0.25); }
+    .dlg-actions { display: flex; justify-content: space-between; margin-top: 8px; gap: 6px; }
+    .danger-btn {
+      border: 1px solid var(--cr-border, #E5E7EB); background: transparent;
+      color: var(--cr-sl, #BE123C); border-radius: 5px; padding: 3px 6px; font-size: 10px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <span style="font-weight:600;font-size:10px;color:var(--cr-muted,#6B7280);">DATE</span>
+    <span class="mono" id="replayDate">---- -- --</span>
+  </div>
+
+  <div class="lbl">Direction</div>
+  <div class="seg" id="dirSeg"></div>
+
+  <div id="setupGroups"></div>
+
+  <div class="lbl">Result</div>
+  <div class="seg" id="resSeg"></div>
+
+  <div id="extraFields"></div>
+
+  <button class="save-btn" id="btnSave" type="button">Save Trade</button>
+
+  <div class="undo-bar" id="undoBar" hidden>
+    <span>Logged</span>
+    <button class="ghost-btn" id="btnUndo" type="button">Undo (Ctrl+Z)</button>
+  </div>
+
+  <div class="recent-wrap">
+    <div class="lbl" style="margin-top:0;">Recent</div>
+    <div id="recentList"></div>
+  </div>
+
+  <dialog id="editDlg">
+    <div style="font-weight:600;margin-bottom:8px;">Edit Trade <span class="mono" id="editMeta"></span></div>
+    <div class="lbl">Replay Date (locked)</div>
+    <div class="mono" id="editDateLocked" style="padding:4px 0;"></div>
+    <div class="lbl">Direction</div>
+    <div class="seg" id="editDirSeg"></div>
+    <div class="lbl">Setups</div>
+    <div id="editSetups" class="setups"></div>
+    <div class="lbl">Result</div>
+    <div class="seg" id="editResSeg"></div>
+    <div id="editExtra"></div>
+    <div class="dlg-actions">
+      <button class="danger-btn" id="btnEditDel" type="button">Delete</button>
+      <div style="display:flex;gap:6px;">
+        <button class="ghost-btn" id="btnEditCancel" type="button">Cancel</button>
+        <button class="ghost-btn" id="btnEditSave" type="button" style="background:var(--cr-primary,#171717);color:var(--cr-primary-ink,#FFFFFF);">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    const post = (msg) => window.parent.postMessage(msg, "*");
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+    let view = null;
+    let draft = { direction: "Buy", setups: [], result: "TP", extra: {} };
+    let editDraft = null;
+
+    function syncDraftDefaults() {
+      if (!view || !view.schema) return;
+      const sc = view.schema;
+      if (!sc.directions.includes(draft.direction)) draft.direction = sc.directions[0];
+      if (!sc.outcomes.includes(draft.result)) draft.result = sc.outcomes[0];
+    }
+
+    function renderSeg(el, items, activeVal, onPick) {
+      el.innerHTML = items.map((item) => `<button type="button" class="${item === activeVal ? "active" : ""}" data-val="${esc(item)}">${esc(item)}</button>`).join("");
+      el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => onPick(b.getAttribute("data-val"))));
+    }
+
+    function render() {
+      if (!view) return;
+      syncDraftDefaults();
+      const sc = view.schema;
+      document.getElementById("replayDate").textContent = view.replay_date || "---- -- --";
+      document.getElementById("undoBar").hidden = !view.can_undo;
+
+      renderSeg(document.getElementById("dirSeg"), sc.directions, draft.direction, (v) => { draft.direction = v; render(); });
+      renderSeg(document.getElementById("resSeg"), sc.outcomes, draft.result, (v) => { draft.result = v; render(); });
+
+      const sgEl = document.getElementById("setupGroups");
+      sgEl.innerHTML = sc.setupGroups.map((g) => {
+        const rows = g.items.map((item) => {
+          const checked = draft.setups.includes(item) ? "checked" : "";
+          return `<label class="chk-row"><input type="checkbox" data-group="${esc(g.id)}" data-sel="${esc(g.selection)}" value="${esc(item)}" ${checked} /><span>${esc(item)}</span></label>`;
+        }).join("");
+        return `<div class="lbl">${esc(g.label)}</div><div class="setups">${rows}</div>`;
+      }).join("");
+      sgEl.querySelectorAll("input").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const val = inp.value;
+          const sel = inp.getAttribute("data-sel");
+          if (inp.checked) {
+            if (sel === "single") {
+              draft.setups = [val];
+            } else if (!draft.setups.includes(val)) {
+              draft.setups.push(val);
+            }
+          } else {
+            draft.setups = draft.setups.filter((x) => x !== val);
+          }
+          render();
+        });
+      });
+
+      const exEl = document.getElementById("extraFields");
+      let exHtml = "";
+      if (sc.includeMissed) {
+        exHtml += `<label class="chk-row" style="margin-top:8px;"><input id="exMissed" type="checkbox" ${draft.extra.missed ? "checked" : ""} /><span>Missed setup</span></label>`;
+      }
+      if (sc.includeRMultiple) {
+        exHtml += `<div class="lbl">R-Multiple</div><input id="exR" type="number" step="0.1" value="${esc(draft.extra.r_multiple ?? "")}" placeholder="e.g. 2.5" />`;
+      }
+      if (sc.includeNote) {
+        exHtml += `<div class="lbl">Note</div><input id="exNote" type="text" value="${esc(draft.extra.note ?? "")}" placeholder="Short note" />`;
+      }
+      exEl.innerHTML = exHtml;
+      const mEl = document.getElementById("exMissed");
+      if (mEl) mEl.addEventListener("change", () => { draft.extra.missed = mEl.checked; });
+      const rEl = document.getElementById("exR");
+      if (rEl) rEl.addEventListener("input", () => { draft.extra.r_multiple = rEl.value === "" ? undefined : Number(rEl.value); });
+      const nEl = document.getElementById("exNote");
+      if (nEl) nEl.addEventListener("input", () => { draft.extra.note = nEl.value; });
+
+      const recEl = document.getElementById("recentList");
+      const list = Array.isArray(view.recent_trades) ? view.recent_trades : [];
+      if (list.length === 0) {
+        recEl.innerHTML = `<div style="color:var(--cr-muted,#6B7280);font-size:12px;">No trades logged yet.</div>`;
+      } else {
+        recEl.innerHTML = list.map((t) => {
+          const outCls = sc.blindMode ? "" : `out-${esc(t.result)}`;
+          const shortD = String(t.replay_date || "").length >= 10 ? String(t.replay_date).slice(5, 10) : esc(t.replay_date);
+          return `<div class="trade-row" data-tid="${esc(t.id)}" title="${esc(t.replay_date)} — click to edit">
+            <span class="mono">${esc(shortD)}</span>
+            <span>${esc(t.direction)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc((t.setups || []).join(", ") || "-")}</span>
+            <span class="${outCls}" style="text-align:right;">${esc(t.result)}</span>
+          </div>`;
+        }).join("");
+        recEl.querySelectorAll(".trade-row").forEach((row) => {
+          row.addEventListener("click", () => openEdit(row.getAttribute("data-tid")));
+        });
+      }
+    }
+
+    function openEdit(id) {
+      const tr = (view.recent_trades || []).find((t) => t.id === id);
+      if (!tr) return;
+      editDraft = { ...tr, setups: [...(tr.setups || [])], extra: { ...(tr.extra || {}) } };
+      renderEditDialog();
+      document.getElementById("editDlg").showModal();
+    }
+
+    function renderEditDialog() {
+      if (!editDraft || !view) return;
+      const sc = view.schema;
+      document.getElementById("editMeta").textContent = `#${editDraft.seq}`;
+      document.getElementById("editDateLocked").textContent = editDraft.replay_date;
+      renderSeg(document.getElementById("editDirSeg"), sc.directions, editDraft.direction, (v) => { editDraft.direction = v; renderEditDialog(); });
+      renderSeg(document.getElementById("editResSeg"), sc.outcomes, editDraft.result, (v) => { editDraft.result = v; renderEditDialog(); });
+
+      const allItems = sc.setupGroups.flatMap((g) => g.items);
+      const esEl = document.getElementById("editSetups");
+      esEl.innerHTML = allItems.map((item) => `<label class="chk-row"><input type="checkbox" value="${esc(item)}" ${editDraft.setups.includes(item) ? "checked" : ""} /><span>${esc(item)}</span></label>`).join("");
+      esEl.querySelectorAll("input").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          if (inp.checked && !editDraft.setups.includes(inp.value)) editDraft.setups.push(inp.value);
+          if (!inp.checked) editDraft.setups = editDraft.setups.filter((x) => x !== inp.value);
+        });
+      });
+
+      const ee = document.getElementById("editExtra");
+      let eeHtml = "";
+      if (sc.includeNote) eeHtml += `<div class="lbl">Note</div><input id="editNote" type="text" value="${esc(editDraft.extra.note || "")}" />`;
+      if (sc.includeRMultiple) eeHtml += `<div class="lbl">R-Multiple</div><input id="editR" type="number" step="0.1" value="${esc(editDraft.extra.r_multiple ?? "")}" />`;
+      ee.innerHTML = eeHtml;
+      const en = document.getElementById("editNote");
+      if (en) en.addEventListener("input", () => { editDraft.extra.note = en.value; });
+      const er = document.getElementById("editR");
+      if (er) er.addEventListener("input", () => { editDraft.extra.r_multiple = er.value === "" ? undefined : Number(er.value); });
+    }
+
+    function submitDraft() {
+      post({ type: "addTrade", payload: draft });
+    }
+
+    document.getElementById("btnSave").addEventListener("click", submitDraft);
+    document.getElementById("btnUndo").addEventListener("click", () => post({ type: "undo" }));
+    document.getElementById("btnEditCancel").addEventListener("click", () => document.getElementById("editDlg").close());
+    document.getElementById("btnEditSave").addEventListener("click", () => {
+      if (editDraft) post({ type: "editTrade", payload: editDraft });
+      document.getElementById("editDlg").close();
+    });
+    document.getElementById("btnEditDel").addEventListener("click", () => {
+      if (editDraft) post({ type: "deleteTrade", id: editDraft.id });
+      document.getElementById("editDlg").close();
+    });
+
+    window.addEventListener("keydown", (ev) => {
+      if (document.getElementById("editDlg").open) return;
+      const tag = (ev.target && ev.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
+        ev.preventDefault();
+        post({ type: "undo" });
+      } else if (ev.key === "1" && view && view.schema.directions[0]) {
+        draft.direction = view.schema.directions[0]; render();
+      } else if (ev.key === "2" && view && view.schema.directions[1]) {
+        draft.direction = view.schema.directions[1]; render();
+      } else if (ev.key.toLowerCase() === "q" && view && view.schema.setupGroups[0]?.items[0]) {
+        const it = view.schema.setupGroups[0].items[0];
+        draft.setups = draft.setups.includes(it) ? draft.setups.filter((x) => x !== it) : [...draft.setups, it];
+        render();
+      } else if (ev.key.toLowerCase() === "w" && view && view.schema.setupGroups[0]?.items[1]) {
+        const it = view.schema.setupGroups[0].items[1];
+        draft.setups = draft.setups.includes(it) ? draft.setups.filter((x) => x !== it) : [...draft.setups, it];
+        render();
+      } else if (ev.key.toLowerCase() === "t" && view && view.schema.outcomes.includes("TP")) {
+        draft.result = "TP"; render();
+      } else if (ev.key.toLowerCase() === "s" && view && view.schema.outcomes.includes("SL")) {
+        draft.result = "SL"; render();
+      } else if (ev.key.toLowerCase() === "b" && view && view.schema.outcomes.includes("BE")) {
+        draft.result = "BE"; render();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitDraft();
+      }
+    });
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "cr:theme" && msg.tokens) {
+        for (const [k, v] of Object.entries(msg.tokens)) {
+          if (k.startsWith("--cr-")) document.documentElement.style.setProperty(k, String(v));
+        }
+      } else if (msg.type === "state") {
+        view = msg.view;
+        render();
+      } else if (msg.type === "requestSave") {
+        submitDraft();
+      }
+    });
+
+    post({ type: "ready" });
+  </script>
+</body>
+</html>

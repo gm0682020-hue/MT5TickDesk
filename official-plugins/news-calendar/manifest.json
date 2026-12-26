@@ -1,0 +1,67 @@
+{
+    "id":  "news-calendar",
+    "name":  "Economic News Calendar",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "12-format offline news importer (incl. 92k-event simulator_ff_events.bin), .crnews binary index, blind actual masking, and per-event colored right-edge dock stripe.",
+    "summary":  "Offline economic calendar with strict blind actual masking and colored right-edge stripe for watched news days.",
+    "usageGuide":  "Import any supported format (.bin, .json, .xml, .csv, .ics) in Settings -\u003e News Calendar, then add watched keywords \u0026 colors to highlight matching replay days on the dock\u0027s right edge.",
+    "author":  "MT5TickDesk Official",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/news-calendar",
+    "icon":  "assets/icon.svg",
+    "permissions":  [
+                        "data:read",
+                        "time:read",
+                        "chart:draw",
+                        "storage:own",
+                        "fs:ask",
+                        "ui:slots"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSessionOpen",
+                       "onSlot:bar.right",
+                       "onSlot:dock.edge.right",
+                       "onSlot:drawer.tabs",
+                       "onSlot:settings.tabs"
+                   ],
+    "inject":  [
+                   "time.projector?"
+               ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  64,
+                   "maxExecMs":  5000
+               },
+    "contributes":  {
+                        "ui":  [
+                                   {
+                                       "id":  "news-pill",
+                                       "slot":  "bar.right",
+                                       "mode":  "declarative",
+                                       "title":  "News"
+                                   },
+                                   {
+                                       "id":  "news-edge",
+                                       "slot":  "dock.edge.right",
+                                       "mode":  "declarative",
+                                       "title":  "News Edge Stripe"
+                                   },
+                                   {
+                                       "id":  "news-drawer",
+                                       "slot":  "drawer.tabs",
+                                       "mode":  "iframe",
+                                       "entry":  "widget.html",
+                                       "title":  "News"
+                                   },
+                                   {
+                                       "id":  "news-import",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "iframe",
+                                       "entry":  "widget.html",
+                                       "title":  "News Calendar"
+                                   }
+                               ]
+                    }
+}

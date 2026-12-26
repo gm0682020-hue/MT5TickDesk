@@ -1,0 +1,17 @@
+{
+    "schemaVersion":  1,
+    "id":  "drawings-templates",
+    "name":  "Drawings \u0026 Templates",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "minAppVersion":  "2.1.0",
+    "description":  "Saves and restores user-drawn MT5 chart objects (lines, boxes, fibos) AND chart .tpl templates in strict .tpl-first -\u003e drawings-second order.",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/drawings-templates",
+    "readme":  "README.md",
+    "icon":  "assets/icon.svg",
+    "pluginPath":  "official-plugins/drawings-templates",
+    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/drawings-templates-2.1.0.mtdplug",
+    "sha256":  "e23b0ce67ea6b3017cedec34feebc8f64f71739ee0ea98d6cd648dfd511b79f9",
+    "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility."
+}

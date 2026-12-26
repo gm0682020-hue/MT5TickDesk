@@ -1,0 +1,66 @@
+{
+    "id":  "session-persistence",
+    "name":  "Atomic Session Persistence",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Crash-proof session Save/Load/Auto-Save with rotating .bak snapshots and SHA-256 verification.",
+    "author":  "MT5TickDesk Official",
+    "permissions":  [
+                        "data:read",
+                        "replay:control",
+                        "fs:ask",
+                        "storage:own",
+                        "ui:slots"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSessionOpen",
+                       "onSlot:bar.right",
+                       "onSlot:settings.tabs"
+                   ],
+    "provides":  [
+                     "session.manager@1"
+                 ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  32,
+                   "maxExecMs":  500
+               },
+    "contributes":  {
+                        "ui":  [
+                                   {
+                                       "id":  "save-pill",
+                                       "slot":  "bar.right",
+                                       "mode":  "declarative",
+                                       "title":  "Save"
+                                   },
+                                   {
+                                       "id":  "session-settings",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "declarative",
+                                       "title":  "Sessions"
+                                   }
+                               ],
+                        "settingsSchema":  {
+                                               "type":  "object",
+                                               "properties":  {
+                                                                  "autoSaveIntervalSec":  {
+                                                                                              "type":  "integer",
+                                                                                              "minimum":  15,
+                                                                                              "maximum":  3600,
+                                                                                              "default":  60
+                                                                                          },
+                                                                  "keepBackups":  {
+                                                                                      "type":  "integer",
+                                                                                      "minimum":  1,
+                                                                                      "maximum":  20,
+                                                                                      "default":  5
+                                                                                  }
+                                                              }
+                                           }
+                    },
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/session-persistence",
+    "icon":  "assets/icon.svg",
+    "usageGuide":  "Links your replay save folder with SHA-256 checksums, auto-save scheduling, and 10 verified previous checkpoints."
+}

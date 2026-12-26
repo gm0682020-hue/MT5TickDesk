@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug in MT5TickDesk core, MQL5 bridge, or an official plugin.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: MT5TickDesk Version
+      placeholder: "v2.0.0"
+    validations:
+      required: true
+  - type: input
+    id: os_mt5
+    attributes:
+      label: OS & MetaTrader 5 Build
+      placeholder: "Windows 11 / MT5 Build 6410 (or Linux Wine)"
+    validations:
+      required: true
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Active Plugins
+      placeholder: "e.g., 0 plugins (barebones) or jump-slots, target-markers, quick-journal"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true

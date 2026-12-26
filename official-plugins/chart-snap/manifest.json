@@ -1,0 +1,62 @@
+{
+    "id":  "chart-snap",
+    "name":  "Chart Snapshots",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Captures real PNG chart snapshots preserving exact MT5 zoom \u0026 timeframe into \u003csave\u003e/snapshots/, with focus-scoped CapsLock hotkey and optional auto-snap before Next jump.",
+    "summary":  "Real PNG screenshots saved directly inside your active save folder (zero base64 bloat, zero 20-snap limit).",
+    "usageGuide":  "Press CapsLock (while MT5TickDesk or MT5 is focused and not typing) or click Snap. Rebind/disable anytime to restore normal CapsLock immediately.",
+    "author":  "MT5TickDesk Official",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/chart-snap",
+    "icon":  "assets/icon.svg",
+    "permissions":  [
+                        "data:read",
+                        "chart:snap",
+                        "hotkey:register",
+                        "storage:own",
+                        "ui:slots"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSessionOpen",
+                       "onCommand:chart-snap.capture",
+                       "onSlot:bar.right",
+                       "onSlot:settings.tabs",
+                       "onSlot:export.sections"
+                   ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  32,
+                   "maxExecMs":  3000
+               },
+    "contributes":  {
+                        "commands":  [
+                                         {
+                                             "id":  "chart-snap.capture",
+                                             "title":  "Capture Chart Snapshot (PNG)",
+                                             "defaultHotkey":  "CapsLock"
+                                         }
+                                     ],
+                        "ui":  [
+                                   {
+                                       "id":  "snap-btn",
+                                       "slot":  "bar.right",
+                                       "mode":  "declarative",
+                                       "title":  "Snap"
+                                   },
+                                   {
+                                       "id":  "snap-settings",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "declarative",
+                                       "title":  "Chart Snapshots"
+                                   },
+                                   {
+                                       "id":  "snap-export",
+                                       "slot":  "export.sections",
+                                       "mode":  "declarative",
+                                       "title":  "Chart Snapshots"
+                                   }
+                               ]
+                    }
+}

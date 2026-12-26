@@ -1,0 +1,17 @@
+{
+    "schemaVersion":  1,
+    "id":  "timezone-presets",
+    "name":  "Timezone Presets",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "minAppVersion":  "2.1.0",
+    "description":  "Projects UTC replay ticks into NY Close (UTC+2/+3), New York, London, Tokyo, UTC, or custom offset.",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/timezone-presets",
+    "readme":  "README.md",
+    "icon":  "assets/icon.svg",
+    "pluginPath":  "official-plugins/timezone-presets",
+    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/timezone-presets-2.1.0.mtdplug",
+    "sha256":  "973cd9b44f6d0d2425527c1e64b49cc1b96daecba836531acd0db2e8aaeb247b",
+    "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility."
+}

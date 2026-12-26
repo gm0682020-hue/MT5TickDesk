@@ -1,0 +1,345 @@
+import React, { useEffect, useState } from 'react';
+import { FolderOpen, Plus, RefreshCw, RotateCcw, Save } from 'lucide-react';
+import { ipc } from '../ipc';
+import type {
+  SavePluginsConfig,
+  WorkspaceBackupEntry,
+  WorkspaceStatusDto,
+} from '../types';
+
+export const WorkspaceSavesPanel: React.FC = () => {
+  const [status, setStatus] = useState<WorkspaceStatusDto | null>(null);
+  const [backups, setBackups] = useState<WorkspaceBackupEntry[]>([]);
+  const [pluginsCfg, setPluginsCfg] = useState<SavePluginsConfig | null>(null);
+  const [newSaveName, setNewSaveName] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [intervalSec, setIntervalSec] = useState(60);
+  const [keepBackups, setKeepBackups] = useState(10);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = async () => {
+    try {
+      const [st, cfg] = await Promise.all([
+        ipc.workspaceStatus(),
+        ipc.savePluginsConfigGet(),
+      ]);
+      setStatus(st);
+      setIntervalSec(st.autoSaveIntervalSec);
+      setKeepBackups(st.keepBackups);
+      setPluginsCfg(cfg);
+      if (st.activeSave) {
+        const b = await ipc.workspaceListBackups(st.activeSave);
+        setBackups(b);
+      } else {
+        setBackups([]);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const flash = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice(null), 3000);
+  };
+
+  const handleCreateSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSaveName.trim()) return;
+    try {
+      const s = await ipc.workspaceCreateSave(
+        newSaveName.trim(),
+        selectedTemplate || undefined
+      );
+      setNewSaveName('');
+      flash(`Created & switched to '${s.name}'`);
+      await load();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!newTemplateName.trim()) return;
+    try {
+      await ipc.workspaceSaveTemplate(newTemplateName.trim(), {
+        createdUtc: new Date().toISOString(),
+        pluginsConfig: pluginsCfg,
+      });
+      setNewTemplateName('');
+      flash('Saved reusable settings template (no trades/cursor)');
+      await load();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleChangeDockPreset = async (dockStyleId: string) => {
+    if (!pluginsCfg) return;
+    const next = { ...pluginsCfg, dockStyleId };
+    setPluginsCfg(next);
+    await ipc.savePluginsConfigSet(next);
+    flash(`Mini-dock style set to '${dockStyleId}'`);
+  };
+
+  const handlePickRoot = async () => {
+    const picked = await ipc.fsPickFolder('Choose MT5TickDesk Workspace Folder');
+    if (!picked) return;
+    await ipc.workspaceSetRoot(picked.path);
+    flash('Workspace root updated');
+    await load();
+  };
+
+  return (
+    <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+            Workspace, Saves &amp; Auto-Save Checkpoints
+          </h2>
+          <p className="text-xs text-[var(--cr-muted)] mt-0.5">
+            Save-centric folders store session, journal, drawings, real <span className="font-mono">.tpl</span> files, real <span className="font-mono">.png</span> snapshots, and up to {keepBackups} verified previous backups.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handlePickRoot()}
+            className="h-7 px-2.5 rounded-lg border border-[var(--cr-border)] text-[11px] font-medium text-[var(--cr-ink)] cursor-pointer inline-flex items-center gap-1"
+          >
+            <FolderOpen size={12} />
+            <span>Change Folder</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void ipc.workspaceOpenSaveDir(status?.activeSave ?? undefined)}
+            className="h-7 px-2.5 rounded-lg border border-[var(--cr-border)] text-[11px] font-medium text-[var(--cr-ink)] cursor-pointer"
+          >
+            Open Explorer
+          </button>
+        </div>
+      </div>
+
+      <div className="text-[11px] font-mono text-[var(--cr-muted)] bg-[var(--cr-surface-inset)] px-3 py-1.5 rounded-lg truncate">
+        {status?.root ?? '...'} {status?.activeSave ? ` / saves / ${status.activeSave}` : ' (no active save selected)'}
+      </div>
+
+      {notice && (
+        <div className="text-xs font-medium text-[var(--cr-tp)] bg-[var(--cr-tp-bg)] px-3 py-1.5 rounded-lg">
+          {notice}
+        </div>
+      )}
+
+      {/* Create New Save */}
+      <form onSubmit={handleCreateSave} className="flex flex-wrap items-end gap-2">
+        <div className="flex-1 min-w-[160px] space-y-1">
+          <label className="block text-[11px] font-medium text-[var(--cr-ink)]">New Save Name</label>
+          <input
+            type="text"
+            value={newSaveName}
+            onChange={(e) => setNewSaveName(e.target.value)}
+            placeholder="e.g. EURUSD-London-2024"
+            className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)]"
+          />
+        </div>
+        <div className="w-40 space-y-1">
+          <label className="block text-[11px] font-medium text-[var(--cr-ink)]">From Template</label>
+          <select
+            value={selectedTemplate}
+            onChange={(e) => setSelectedTemplate(e.target.value)}
+            className="w-full h-8 px-2 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)]"
+          >
+            <option value="">Blank defaults</option>
+            {(status?.templates ?? []).map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="submit"
+          className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+        >
+          <Plus size={13} />
+          <span>Create Save</span>
+        </button>
+      </form>
+
+      {/* Existing Saves */}
+      {(status?.saves.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-[var(--cr-border-soft)] divide-y divide-[var(--cr-border-soft)] max-h-40 overflow-y-auto">
+          {status?.saves.map((s) => {
+            const active = s.name === status.activeSave;
+            return (
+              <div
+                key={s.name}
+                className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                  active ? 'bg-[var(--cr-surface-subtle)]' : ''
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-[var(--cr-ink)]">{s.name}</span>
+                  <span className="text-[11px] text-[var(--cr-muted)] font-mono ml-2">
+                    {s.backupCount} backups · {s.snapshotCount} PNGs · {s.checksumOk ? 'SHA OK' : 'CHECK FAIL'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!active ? (
+                    <button
+                      type="button"
+                      onClick={() => void ipc.workspaceSwitchSave(s.name).then(load)}
+                      className="h-6 px-2 rounded border border-[var(--cr-border)] text-[11px] font-medium cursor-pointer"
+                    >
+                      Activate
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-semibold text-[var(--cr-tp)]">Active</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Auto-Save & Checkpoint Controls */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[var(--cr-border-soft)] items-end">
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[var(--cr-ink)]">
+            Auto-Save Interval (seconds, 0=off)
+          </label>
+          <input
+            type="number"
+            min={0}
+            max={3600}
+            value={intervalSec}
+            onChange={(e) => setIntervalSec(Math.max(0, Math.min(3600, Number(e.target.value) || 0)))}
+            className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono tabular-nums"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[var(--cr-ink)]">
+            Keep Previous Backups (1..50)
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={50}
+            value={keepBackups}
+            onChange={(e) => setKeepBackups(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
+            className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-mono tabular-nums"
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              void ipc.workspaceSetAutoSave(intervalSec, keepBackups).then(() => {
+                flash('Auto-save schedule saved');
+                return load();
+              })
+            }
+            className="h-8 px-3 rounded-lg border border-[var(--cr-border)] text-xs font-medium cursor-pointer"
+          >
+            Apply
+          </button>
+          <button
+            type="button"
+            disabled={!status?.activeSave}
+            onClick={() =>
+              void ipc
+                .workspaceCheckpointNow()
+                .then((b) => {
+                  flash(`Saved checkpoint ${b.id}`);
+                  return load();
+                })
+                .catch((err) => flash(err instanceof Error ? err.message : String(err)))
+            }
+            className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+          >
+            <Save size={12} />
+            <span>Checkpoint</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Reusable Settings Template & Mini-Dock Style Preset */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--cr-border-soft)] items-end">
+        <div className="flex items-end gap-2">
+          <div className="flex-1 space-y-1">
+            <label className="block text-[11px] font-medium text-[var(--cr-ink)]">
+              Save Current Settings as Template
+            </label>
+            <input
+              type="text"
+              value={newTemplateName}
+              onChange={(e) => setNewTemplateName(e.target.value)}
+              placeholder="e.g. London-Clean"
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSaveTemplate()}
+            className="h-8 px-3 rounded-lg border border-[var(--cr-border)] text-xs font-medium cursor-pointer"
+          >
+            Save Template
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[var(--cr-ink)]">
+            Mini-Dock Style Preset
+          </label>
+          <select
+            value={pluginsCfg?.dockStyleId ?? 'swiss-crisp'}
+            onChange={(e) => void handleChangeDockPreset(e.target.value)}
+            className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs"
+          >
+            {(pluginsCfg?.dockPresets ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.heightPx}px · {p.iconSizePx}px icons)
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Last 10 Checkpoints */}
+      {status?.activeSave && backups.length > 0 && (
+        <div className="pt-2 border-t border-[var(--cr-border-soft)] space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-[var(--cr-muted)]">
+            <span>Rolling Checkpoint History ({backups.length} / {keepBackups})</span>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex items-center gap-1 hover:text-[var(--cr-ink)] cursor-pointer"
+            >
+              <RefreshCw size={10} /> Refresh
+            </button>
+          </div>
+          <div className="max-h-32 overflow-y-auto divide-y divide-[var(--cr-border-soft)] rounded-lg border border-[var(--cr-border-soft)]">
+            {backups.map((b) => (
+              <div key={b.id} className="px-3 py-1.5 flex items-center justify-between text-[11px]">
+                <span className="font-mono text-[var(--cr-ink)]">{b.id}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void ipc.workspaceRestoreBackup(b.id).then(() => flash(`Restored ${b.id}`))
+                  }
+                  className="inline-flex items-center gap-1 text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer"
+                >
+                  <RotateCcw size={10} /> Restore
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

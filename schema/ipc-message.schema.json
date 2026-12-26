@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cleanreplay.local/schema/ipc-message.v1.json",
+  "title": "CleanReplay Cross-Platform File Mailbox IPC v1.0",
+  "type": "object",
+  "required": ["protocol", "seq", "ts_utc_ms", "action"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": { "const": 1 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts_utc_ms": { "type": "integer" },
+    "action": {
+      "enum": [
+        "ping",
+        "init_symbol",
+        "reset_symbol",
+        "load_batch",
+        "open_chart",
+        "set_object",
+        "delete_object",
+        "clear_namespace",
+        "set_hotkeys",
+        "export_drawings",
+        "import_drawings",
+        "save_template",
+        "apply_template",
+        "capture_screenshot",
+        "shutdown"
+      ]
+    },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "action": { "const": "set_object" } } },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["namespace", "id", "type", "time_chart_sec", "color"],
+            "additionalProperties": false,
+            "properties": {
+              "namespace": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+              "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "type": { "enum": ["vline", "hline", "trend", "rect", "text", "label"] },
+              "chart_tf": { "type": "string", "minLength": 1 },
+              "time_chart_sec": { "type": "integer" },
+              "price": { "type": "number" },
+              "time2_chart_sec": { "type": "integer" },
+              "price2": { "type": "number" },
+              "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+              "style": { "enum": ["solid", "dash", "dot", "dashdot"] },
+              "width": { "type": "integer", "minimum": 1, "maximum": 5 },
+              "hidden": { "type": "boolean" },
+              "selectable": { "type": "boolean" },
+              "back": { "type": "boolean" },
+              "text": { "type": "string", "maxLength": 256 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "delete_object" } } },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["namespace", "id"],
+            "additionalProperties": false,
+            "properties": {
+              "namespace": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+              "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "clear_namespace" } } },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["namespace"],
+            "additionalProperties": false,
+            "properties": {
+              "namespace": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "set_hotkeys" } } },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["bindings"],
+            "additionalProperties": false,
+            "properties": {
+              "bindings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["key", "ctrl", "shift", "alt", "commandId"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "ctrl": { "type": "boolean" },
+                    "shift": { "type": "boolean" },
+                    "alt": { "type": "boolean" },
+                    "commandId": { "type": "string", "minLength": 1, "maxLength": 64 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

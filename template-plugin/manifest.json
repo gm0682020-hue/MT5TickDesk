@@ -1,0 +1,34 @@
+{
+  "id": "template-plugin",
+  "name": "CleanReplay Plugin Template",
+  "version": "1.0.0",
+  "apiVersion": "2.0",
+  "description": "Minimal starter template demonstrating Cordis DI, LIFO effects, declarative UI, and session hooks.",
+  "author": "CleanReplay",
+  "permissions": ["data:read", "storage:own", "ui:slots"],
+  "activation": ["onSessionOpen", "onSlot:bar.right"],
+  "provides": ["example.counter@1"],
+  "inject": ["time.projector?"],
+  "main": "index.js",
+  "theme": "style.css",
+  "limits": {
+    "maxMemoryMb": 8,
+    "maxExecMs": 250
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "counter-pill",
+        "slot": "bar.right",
+        "mode": "declarative",
+        "title": "Tick Counter"
+      }
+    ],
+    "settingsSchema": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

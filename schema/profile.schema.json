@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cleanreplay.local/schema/profile.v1.json",
+  "title": "CleanReplay Profile Schema v1.0",
+  "type": "object",
+  "required": ["schemaVersion", "name", "timezone", "modules", "jumpSlots", "markers", "journal", "appearance", "hotkeys"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "timezone": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "enum": ["NY_CLOSE_EET", "AMERICA_NEW_YORK", "UTC", "EUROPE_LONDON", "ASIA_TOKYO", "CUSTOM_OFFSET"]
+        },
+        "customOffsetMinutes": { "type": "integer", "minimum": -720, "maximum": 840, "default": 0 },
+        "dstFallbackGuard": { "type": "boolean", "default": true }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "properties": {
+        "jumpSlots": { "type": "boolean", "default": true },
+        "nextJumpButton": { "type": "boolean", "default": true },
+        "markers": { "type": "boolean", "default": true },
+        "journalDrawer": { "type": "boolean", "default": true },
+        "autoPauseOnJump": { "type": "boolean", "default": true },
+        "newsCalendar": { "type": "boolean", "default": false },
+        "sessionsOverlay": { "type": "boolean", "default": false },
+        "chartSnap": { "type": "boolean", "default": false },
+        "paperTrading": { "type": "boolean", "default": false }
+      }
+    },
+    "jumpSlots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "time"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$" },
+          "rule": { "enum": ["same_day_if_later_else_next", "always_next_day"], "default": "same_day_if_later_else_next" },
+          "hotkey": { "type": "string" }
+        }
+      }
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "time", "hideMinutesBefore"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$" },
+          "hideMinutesBefore": { "type": "integer", "minimum": 0, "maximum": 240, "default": 5 },
+          "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "default": "#B45309" },
+          "style": { "enum": ["badge", "vline", "both"], "default": "badge" },
+          "pauseOnHide": { "const": false }
+        }
+      }
+    },
+    "journal": {
+      "type": "object",
+      "required": ["directions", "setupGroups", "outcomes", "blindMode", "recentCount"],
+      "properties": {
+        "directions": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        "setupGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "selection", "items"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "selection": { "enum": ["single", "multi"] },
+              "items": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "outcomes": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        "includeMissed": { "type": "boolean", "default": false },
+        "includeNote": { "type": "boolean", "default": false },
+        "includeRMultiple": { "type": "boolean", "default": false },
+        "blindMode": { "type": "boolean", "default": true },
+        "recentCount": { "type": "integer", "minimum": 1, "maximum": 25, "default": 5 },
+        "dateFormat": { "type": "string", "default": "YYYY-MM-DD" }
+      }
+    },
+    "appearance": {
+      "type": "object",
+      "properties": {
+        "theme": { "enum": ["light", "dark", "custom"], "default": "light" },
+        "density": { "enum": ["compact", "normal"], "default": "normal" },
+        "opacity": { "type": "number", "minimum": 0.65, "maximum": 1.0, "default": 1.0 },
+        "alwaysOnTop": { "type": "boolean", "default": true },
+        "anchorToMt5": { "type": "boolean", "default": true }
+      }
+    },
+    "autoSave": {
+      "type": "object",
+      "properties": {
+        "intervalSec": { "type": "integer", "minimum": 15, "maximum": 3600, "default": 60 },
+        "onTradeLog": { "type": "boolean", "default": true },
+        "onJump": { "type": "boolean", "default": true },
+        "keepBackups": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
+      }
+    },
+    "hotkeys": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

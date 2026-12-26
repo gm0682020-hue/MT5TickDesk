@@ -1,0 +1,1585 @@
+pub mod hooks;
+pub mod inspector;
+pub mod lifecycle;
+pub mod manifest;
+pub mod registry;
+pub mod sandbox;
+pub mod theme_sanitize;
+
+use chrono::{DateTime, FixedOffset, Timelike};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use crate::hooks::{HookEntry, HookRegistry, InterceptOutcome};
+use crate::inspector::{MemoryGovernorSnapshot, PluginInspectorSnapshot, PluginMemoryEntry, ReloadReport};
+use crate::lifecycle::{DisposerAction, PluginLifecycleRecord, PluginState, TimerRegistry};
+use crate::manifest::{ActivationTrigger, InjectSpec, Permission, PluginManifest, UiSlot};
+use crate::registry::ServiceRegistry;
+use crate::sandbox::PluginSandbox;
+use crate::theme_sanitize::{sanitize_theme_css, SanitizedTheme};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginError {
+    ManifestInvalid(String),
+    CyclicDependency(Vec<String>),
+    MissingRequiredService { plugin_id: String, service: String },
+    ServiceNotFound(String),
+    PermissionDenied { plugin_id: String, permission: String },
+    Timeout { plugin_id: String, max_exec_ms: u64 },
+    MemoryExceeded { plugin_id: String, max_memory_mb: u32 },
+    JsException { plugin_id: String, message: String },
+    NotFound(String),
+    NotActive(String),
+    HostError(String),
+    Io(String),
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ManifestInvalid(msg) => write!(f, "ManifestInvalid: {msg}"),
+            Self::CyclicDependency(ids) => write!(f, "CyclicDependency: {}", ids.join(" -> ")),
+            Self::MissingRequiredService { plugin_id, service } => {
+                write!(f, "MissingRequiredService: plugin '{plugin_id}' requires '{service}'")
+            }
+            Self::ServiceNotFound(svc) => write!(f, "ServiceNotFound: '{svc}'"),
+            Self::PermissionDenied {
+                plugin_id,
+                permission,
+            } => write!(f, "PermissionDenied: plugin '{plugin_id}' lacks '{permission}'"),
+            Self::Timeout {
+                plugin_id,
+                max_exec_ms,
+            } => write!(f, "Timeout: plugin '{plugin_id}' exceeded {max_exec_ms}ms"),
+            Self::MemoryExceeded {
+                plugin_id,
+                max_memory_mb,
+            } => write!(f, "MemoryExceeded: plugin '{plugin_id}' exceeded {max_memory_mb}MB"),
+            Self::JsException { plugin_id, message } => {
+                write!(f, "JsException in '{plugin_id}': {message}")
+            }
+            Self::NotFound(id) => write!(f, "PluginNotFound: '{id}'"),
+            Self::NotActive(id) => write!(f, "PluginNotActive: '{id}'"),
+            Self::HostError(msg) => write!(f, "HostError: {msg}"),
+            Self::Io(msg) => write!(f, "IoError: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStat {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TzConversionResult {
+    pub utc_sec: i64,
+    pub chart_sec: i64,
+    pub chart_ms: i64,
+    pub offset_minutes: i32,
+    pub date_iso: String,
+    pub time_hms: String,
+}
+
+/// Host abstraction separating `crates/plugins` from `crates/core`, `crates/bridge`, and `src-tauri`.
+pub trait HostApi: Send + Sync {
+    // Replay primitives
+    fn replay_state(&self) -> Result<serde_json::Value, PluginError>;
+    fn replay_get_cursor(&self) -> Result<Option<serde_json::Value>, PluginError>;
+    fn replay_play(&self) -> Result<(), PluginError>;
+    fn replay_pause(&self) -> Result<(), PluginError>;
+    fn replay_set_speed(&self, speed: f64) -> Result<(), PluginError>;
+    fn replay_step_ticks(&self, ticks: u32) -> Result<(), PluginError>;
+    fn replay_step_bars(&self, bars: u32, tf_seconds: u32) -> Result<(), PluginError>;
+    fn replay_seek_utc(&self, utc_sec: i64, opts: serde_json::Value) -> Result<(), PluginError>;
+    fn replay_restore_cursor(&self, cursor: serde_json::Value) -> Result<(), PluginError>;
+
+    // Chart primitives (objects namespaced as CR_PLG_<namespace>_<id>)
+    fn chart_set_object(&self, namespace: &str, obj: serde_json::Value) -> Result<(), PluginError>;
+    fn chart_delete_object(&self, namespace: &str, id: &str) -> Result<(), PluginError>;
+    fn chart_clear_namespace(&self, namespace: &str) -> Result<(), PluginError>;
+    fn chart_export_drawings(&self) -> Result<serde_json::Value, PluginError>;
+    fn chart_import_drawings(
+        &self,
+        drawings: serde_json::Value,
+        replace_all: bool,
+    ) -> Result<(), PluginError>;
+    fn chart_save_template(&self, chart_tf: &str) -> Result<Vec<u8>, PluginError>;
+    fn chart_apply_template(&self, chart_tf: &str, bytes: &[u8]) -> Result<(), PluginError>;
+    fn chart_screenshot(
+        &self,
+        chart_tf: &str,
+        opts: serde_json::Value,
+    ) -> Result<String, PluginError>;
+
+    // Kernel seams
+    fn kernel_register_data_provider(
+        &self,
+        plugin_id: &str,
+        plan: serde_json::Value,
+    ) -> Result<u64, PluginError>;
+    fn kernel_unregister_data_provider(
+        &self,
+        plugin_id: &str,
+        handle: u64,
+    ) -> Result<(), PluginError>;
+    fn kernel_register_time_projector(
+        &self,
+        plugin_id: &str,
+        proj: serde_json::Value,
+    ) -> Result<u64, PluginError>;
+    fn kernel_unregister_time_projector(
+        &self,
+        plugin_id: &str,
+        handle: u64,
+    ) -> Result<(), PluginError>;
+
+    // UI, commands & notices
+    fn ui_render(
+        &self,
+        plugin_id: &str,
+        widget_id: &str,
+        spec: serde_json::Value,
+    ) -> Result<(), PluginError>;
+    fn ui_remove_widget(&self, plugin_id: &str, widget_id: &str) -> Result<(), PluginError>;
+    fn ui_post(
+        &self,
+        plugin_id: &str,
+        widget_id: &str,
+        message: serde_json::Value,
+    ) -> Result<(), PluginError>;
+    fn register_command(&self, plugin_id: &str, command_id: &str) -> Result<(), PluginError>;
+    fn unregister_command(&self, plugin_id: &str, command_id: &str) -> Result<(), PluginError>;
+    fn show_notice(&self, plugin_id: &str, text: &str);
+
+    // Plugin-owned storage
+    fn storage_get(
+        &self,
+        plugin_id: &str,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, PluginError>;
+    fn storage_set(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<(), PluginError>;
+    fn storage_get_bytes(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
+    fn storage_set_bytes(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), PluginError>;
+
+    // Capability-token FS (fs:ask)
+    fn fs_pick_open(
+        &self,
+        plugin_id: &str,
+        filters: serde_json::Value,
+    ) -> Result<Option<String>, PluginError>;
+    fn fs_pick_save(
+        &self,
+        plugin_id: &str,
+        default_name: &str,
+        filters: serde_json::Value,
+    ) -> Result<Option<String>, PluginError>;
+    fn fs_pick_folder(&self, plugin_id: &str) -> Result<Option<String>, PluginError>;
+    fn fs_list_dir(
+        &self,
+        plugin_id: &str,
+        dir_token: &str,
+        opts: serde_json::Value,
+    ) -> Result<Vec<DirEntryInfo>, PluginError>;
+    fn fs_read_picked(&self, plugin_id: &str, file_token: &str) -> Result<Vec<u8>, PluginError>;
+    fn fs_read_slice(
+        &self,
+        plugin_id: &str,
+        file_token: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, PluginError>;
+    fn fs_write_atomic(
+        &self,
+        plugin_id: &str,
+        file_token: &str,
+        bytes: &[u8],
+    ) -> Result<(), PluginError>;
+    fn fs_write_atomic_in_dir(
+        &self,
+        plugin_id: &str,
+        dir_token: &str,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), PluginError>;
+    fn fs_read_in_dir(
+        &self,
+        plugin_id: &str,
+        dir_token: &str,
+        rel_path: &str,
+    ) -> Result<Vec<u8>, PluginError>;
+    fn fs_copy_in_dir(
+        &self,
+        plugin_id: &str,
+        dir_token: &str,
+        src_rel: &str,
+        dst_rel: &str,
+    ) -> Result<(), PluginError>;
+    fn fs_remove_in_dir(
+        &self,
+        plugin_id: &str,
+        dir_token: &str,
+        rel_path: &str,
+    ) -> Result<(), PluginError>;
+    fn fs_stat(&self, plugin_id: &str, token: &str) -> Result<FsStat, PluginError>;
+
+    // Kernel v3: Sibling Windows (`window:create`)
+    fn window_create(&self, _plugin_id: &str, _spec: serde_json::Value) -> Result<String, PluginError> {
+        Err(PluginError::HostError("sibling windows not supported by host".into()))
+    }
+    fn window_update(&self, _plugin_id: &str, _win_id: &str, _patch: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn window_post(&self, _plugin_id: &str, _win_id: &str, _message: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn window_close(&self, _plugin_id: &str, _win_id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn window_close_all_for_plugin(&self, _plugin_id: &str) {}
+
+    // Kernel v3: Dynamic Hotkeys (`hotkey:register`)
+    fn hotkey_register(&self, _plugin_id: &str, _spec: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn hotkey_unregister(&self, _plugin_id: &str, _action_id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn hotkey_list(&self) -> Result<serde_json::Value, PluginError> {
+        Ok(serde_json::json!([]))
+    }
+    fn hotkey_unregister_all_for_plugin(&self, _plugin_id: &str) {}
+
+    // Kernel v3: Save-Centric Workspace (`storage:own` / `fs:ask`)
+    fn workspace_info(&self) -> Result<serde_json::Value, PluginError> {
+        Ok(serde_json::json!({ "root": null, "activeSave": null }))
+    }
+    fn workspace_write_save_file(&self, _plugin_id: &str, _rel_path: &str, _bytes: &[u8]) -> Result<(), PluginError> {
+        Err(PluginError::HostError("workspace manager not supported by host".into()))
+    }
+    fn workspace_read_save_file(&self, _plugin_id: &str, _rel_path: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        Ok(None)
+    }
+    fn workspace_save_snapshot_png(&self, _plugin_id: &str, _name: &str, _bytes: &[u8]) -> Result<String, PluginError> {
+        Err(PluginError::HostError("workspace snapshot writer not supported by host".into()))
+    }
+
+    // Kernel v3: Opt-in Sandboxed Indexed Store (`db:own`)
+    fn db_get(&self, _plugin_id: &str, _table: &str, _key: &str) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+    fn db_set(&self, _plugin_id: &str, _table: &str, _key: &str, _val: serde_json::Value) -> Result<(), PluginError> {
+        Err(PluginError::HostError("db:own not supported by host".into()))
+    }
+    fn db_delete(&self, _plugin_id: &str, _table: &str, _key: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn db_query_prefix(&self, _plugin_id: &str, _table: &str, _prefix: &str) -> Result<Vec<serde_json::Value>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    // Kernel v3: Event Trace (`trace:write` or implicit plugin span emission)
+    fn trace_span_record(&self, _plugin_id: &str, _span: serde_json::Value) {}
+
+    // Kernel v3: Controlled network fetch (`net:fetch` — default OFF)
+    fn net_fetch(&self, plugin_id: &str, _url: &str, _opts: serde_json::Value) -> Result<serde_json::Value, PluginError> {
+        Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: "net:fetch disabled by default".into(),
+        })
+    }
+}
+
+/// No-op mockable HostApi for standalone unit tests and headless kernel verification.
+#[derive(Default)]
+pub struct NullHostApi {
+    storage_json: Mutex<HashMap<(String, String), serde_json::Value>>,
+    storage_bytes: Mutex<HashMap<(String, String), Vec<u8>>>,
+}
+
+impl NullHostApi {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl HostApi for NullHostApi {
+    fn replay_state(&self) -> Result<serde_json::Value, PluginError> {
+        Ok(serde_json::json!({
+            "state": "Idle",
+            "symbol": null,
+            "digits": 5,
+            "speed": 1.0,
+            "utc_sec": 0,
+            "chart_ms": 0,
+            "seq_in_sec": 0,
+            "bid": null,
+            "ask": null,
+            "total_ticks_emitted": 0,
+            "clamped_5310_count": 0,
+            "day": 0,
+            "start_day": 0,
+            "end_day": 0
+        }))
+    }
+
+    fn replay_get_cursor(&self) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(None)
+    }
+
+    fn replay_play(&self) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_pause(&self) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_set_speed(&self, _speed: f64) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_step_ticks(&self, _ticks: u32) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_step_bars(&self, _bars: u32, _tf_seconds: u32) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_seek_utc(&self, _utc_sec: i64, _opts: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn replay_restore_cursor(&self, _cursor: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_set_object(&self, _namespace: &str, _obj: serde_json::Value) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_delete_object(&self, _namespace: &str, _id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_clear_namespace(&self, _namespace: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_export_drawings(&self) -> Result<serde_json::Value, PluginError> {
+        Ok(serde_json::json!([]))
+    }
+
+    fn chart_import_drawings(
+        &self,
+        _drawings: serde_json::Value,
+        _replace_all: bool,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_save_template(&self, _chart_tf: &str) -> Result<Vec<u8>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    fn chart_apply_template(&self, _chart_tf: &str, _bytes: &[u8]) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn chart_screenshot(
+        &self,
+        _chart_tf: &str,
+        _opts: serde_json::Value,
+    ) -> Result<String, PluginError> {
+        Ok(String::new())
+    }
+
+    fn kernel_register_data_provider(
+        &self,
+        _plugin_id: &str,
+        _plan: serde_json::Value,
+    ) -> Result<u64, PluginError> {
+        Ok(1)
+    }
+
+    fn kernel_unregister_data_provider(
+        &self,
+        _plugin_id: &str,
+        _handle: u64,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn kernel_register_time_projector(
+        &self,
+        _plugin_id: &str,
+        _proj: serde_json::Value,
+    ) -> Result<u64, PluginError> {
+        Ok(1)
+    }
+
+    fn kernel_unregister_time_projector(
+        &self,
+        _plugin_id: &str,
+        _handle: u64,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn ui_render(
+        &self,
+        _plugin_id: &str,
+        _widget_id: &str,
+        _spec: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn ui_remove_widget(&self, _plugin_id: &str, _widget_id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn ui_post(
+        &self,
+        _plugin_id: &str,
+        _widget_id: &str,
+        _message: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn register_command(&self, _plugin_id: &str, _command_id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn unregister_command(&self, _plugin_id: &str, _command_id: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn show_notice(&self, _plugin_id: &str, _text: &str) {}
+
+    fn storage_get(
+        &self,
+        plugin_id: &str,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, PluginError> {
+        Ok(self
+            .storage_json
+            .lock()
+            .unwrap()
+            .get(&(plugin_id.to_string(), key.to_string()))
+            .cloned())
+    }
+
+    fn storage_set(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        self.storage_json
+            .lock()
+            .unwrap()
+            .insert((plugin_id.to_string(), key.to_string()), value);
+        Ok(())
+    }
+
+    fn storage_get_bytes(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        Ok(self
+            .storage_bytes
+            .lock()
+            .unwrap()
+            .get(&(plugin_id.to_string(), key.to_string()))
+            .cloned())
+    }
+
+    fn storage_set_bytes(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), PluginError> {
+        self.storage_bytes
+            .lock()
+            .unwrap()
+            .insert((plugin_id.to_string(), key.to_string()), bytes.to_vec());
+        Ok(())
+    }
+
+    fn fs_pick_open(
+        &self,
+        _plugin_id: &str,
+        _filters: serde_json::Value,
+    ) -> Result<Option<String>, PluginError> {
+        Ok(None)
+    }
+
+    fn fs_pick_save(
+        &self,
+        _plugin_id: &str,
+        _default_name: &str,
+        _filters: serde_json::Value,
+    ) -> Result<Option<String>, PluginError> {
+        Ok(None)
+    }
+
+    fn fs_pick_folder(&self, _plugin_id: &str) -> Result<Option<String>, PluginError> {
+        Ok(None)
+    }
+
+    fn fs_list_dir(
+        &self,
+        _plugin_id: &str,
+        _dir_token: &str,
+        _opts: serde_json::Value,
+    ) -> Result<Vec<DirEntryInfo>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    fn fs_read_picked(&self, _plugin_id: &str, _file_token: &str) -> Result<Vec<u8>, PluginError> {
+        Err(PluginError::HostError("no file token in NullHostApi".into()))
+    }
+
+    fn fs_read_slice(
+        &self,
+        _plugin_id: &str,
+        _file_token: &str,
+        _offset: u64,
+        _len: usize,
+    ) -> Result<Vec<u8>, PluginError> {
+        Err(PluginError::HostError("no file token in NullHostApi".into()))
+    }
+
+    fn fs_write_atomic(
+        &self,
+        _plugin_id: &str,
+        _file_token: &str,
+        _bytes: &[u8],
+    ) -> Result<(), PluginError> {
+        Err(PluginError::HostError("no file token in NullHostApi".into()))
+    }
+
+    fn fs_write_atomic_in_dir(
+        &self,
+        _plugin_id: &str,
+        _dir_token: &str,
+        _rel_path: &str,
+        _bytes: &[u8],
+    ) -> Result<(), PluginError> {
+        Err(PluginError::HostError("no dir token in NullHostApi".into()))
+    }
+
+    fn fs_read_in_dir(
+        &self,
+        _plugin_id: &str,
+        _dir_token: &str,
+        _rel_path: &str,
+    ) -> Result<Vec<u8>, PluginError> {
+        Err(PluginError::HostError("no dir token in NullHostApi".into()))
+    }
+
+    fn fs_copy_in_dir(
+        &self,
+        _plugin_id: &str,
+        _dir_token: &str,
+        _src_rel: &str,
+        _dst_rel: &str,
+    ) -> Result<(), PluginError> {
+        Err(PluginError::HostError("no dir token in NullHostApi".into()))
+    }
+
+    fn fs_remove_in_dir(
+        &self,
+        _plugin_id: &str,
+        _dir_token: &str,
+        _rel_path: &str,
+    ) -> Result<(), PluginError> {
+        Err(PluginError::HostError("no dir token in NullHostApi".into()))
+    }
+
+    fn fs_stat(&self, _plugin_id: &str, _token: &str) -> Result<FsStat, PluginError> {
+        Err(PluginError::HostError("no fs token in NullHostApi".into()))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginPackage {
+    pub manifest: PluginManifest,
+    pub main_js: Option<String>,
+    pub theme_css: Option<String>,
+    pub root_dir: Option<PathBuf>,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+pub fn tz_convert(
+    utc_sec: i64,
+    iana_zone: &str,
+    extra_offset_minutes: Option<i32>,
+) -> Result<TzConversionResult, PluginError> {
+    let utc_dt = DateTime::from_timestamp(utc_sec, 0)
+        .ok_or_else(|| PluginError::HostError(format!("invalid utc_sec: {utc_sec}")))?;
+
+    let base_offset_sec = if iana_zone.eq_ignore_ascii_case("NY_CLOSE_EET") {
+        let ny: Tz = "America/New_York"
+            .parse()
+            .map_err(|e| PluginError::HostError(format!("tz parse error: {e}")))?;
+        let local = utc_dt.with_timezone(&ny);
+        use chrono::Offset;
+        local.offset().fix().local_minus_utc() + 7 * 3600
+    } else if iana_zone.eq_ignore_ascii_case("CUSTOM_OFFSET")
+        || iana_zone.eq_ignore_ascii_case("UTC")
+    {
+        0
+    } else if let Some(rest) = iana_zone
+        .strip_prefix("UTC+")
+        .or_else(|| iana_zone.strip_prefix("UTC-"))
+    {
+        let sign = if iana_zone.starts_with("UTC-") { -1 } else { 1 };
+        let hours: i32 = rest
+            .parse()
+            .map_err(|_| PluginError::HostError(format!("invalid UTC offset zone: {iana_zone}")))?;
+        sign * hours * 3600
+    } else {
+        let tz: Tz = iana_zone
+            .parse()
+            .map_err(|_| PluginError::HostError(format!("unknown IANA zone: {iana_zone}")))?;
+        let local = utc_dt.with_timezone(&tz);
+        use chrono::Offset;
+        local.offset().fix().local_minus_utc()
+    };
+
+    let extra_sec = extra_offset_minutes.unwrap_or(0) * 60;
+    let total_offset_sec = base_offset_sec + extra_sec;
+    let offset = FixedOffset::east_opt(total_offset_sec).ok_or_else(|| {
+        PluginError::HostError(format!("offset out of range: {total_offset_sec}s"))
+    })?;
+    let projected = utc_dt.with_timezone(&offset);
+    let chart_sec = utc_sec + i64::from(total_offset_sec);
+
+    Ok(TzConversionResult {
+        utc_sec,
+        chart_sec,
+        chart_ms: chart_sec * 1000,
+        offset_minutes: total_offset_sec / 60,
+        date_iso: projected.format("%Y-%m-%d").to_string(),
+        time_hms: format!(
+            "{:02}:{:02}:{:02}",
+            projected.hour(),
+            projected.minute(),
+            projected.second()
+        ),
+    })
+}
+
+pub(crate) struct KernelInner {
+    pub registry: ServiceRegistry,
+    pub hooks: HookRegistry,
+    pub timers: TimerRegistry,
+    pub lifecycles: HashMap<String, PluginLifecycleRecord>,
+    pub themes: HashMap<String, SanitizedTheme>,
+    pub sources: HashMap<String, PluginPackage>,
+    /// Tracks command_id -> plugin_id for registered command callbacks.
+    pub command_owners: HashMap<String, (String, u64)>,
+    /// Tracks (plugin_id, widget_id) -> callback_ref for UI message listeners.
+    pub ui_message_handlers: HashMap<(String, String), Vec<u64>>,
+    pub now_ms: u64,
+}
+
+impl Default for KernelInner {
+    fn default() -> Self {
+        Self {
+            registry: ServiceRegistry::new(),
+            hooks: HookRegistry::new(),
+            timers: TimerRegistry::new(),
+            lifecycles: HashMap::new(),
+            themes: HashMap::new(),
+            sources: HashMap::new(),
+            command_owners: HashMap::new(),
+            ui_message_handlers: HashMap::new(),
+            now_ms: 0,
+        }
+    }
+}
+
+pub(crate) struct KernelShared {
+    pub host: Arc<dyn HostApi>,
+    pub inner: Mutex<KernelInner>,
+    pub sandboxes: Mutex<HashMap<String, Arc<Mutex<PluginSandbox>>>>,
+}
+
+impl KernelShared {
+    pub fn check_permission(
+        &self,
+        plugin_id: &str,
+        perm: Permission,
+    ) -> Result<(), PluginError> {
+        let inner = self.inner.lock().unwrap();
+        let manifest = inner
+            .registry
+            .manifest(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        if manifest.has_permission(perm) {
+            Ok(())
+        } else {
+            Err(PluginError::PermissionDenied {
+                plugin_id: plugin_id.to_string(),
+                permission: perm.as_str().to_string(),
+            })
+        }
+    }
+
+    pub fn push_log(&self, plugin_id: &str, level: &str, msg: String) {
+        let mut inner = self.inner.lock().unwrap();
+        let ts_ms = inner.now_ms;
+        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+            lc.push_log(level, msg, ts_ms);
+        }
+    }
+
+    pub fn get_sandbox(&self, plugin_id: &str) -> Option<Arc<Mutex<PluginSandbox>>> {
+        self.sandboxes.lock().unwrap().get(plugin_id).cloned()
+    }
+
+    pub fn invoke_callback_shared(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        cb_ref: u64,
+        arg: serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        let start = Instant::now();
+        let res = if sandbox::is_active_on_current_thread(plugin_id) {
+            sandbox::invoke_reentrant_callback(plugin_id, cb_ref, arg)
+        } else {
+            let sb = self
+                .get_sandbox(plugin_id)
+                .ok_or_else(|| PluginError::NotActive(plugin_id.to_string()))?;
+            let guard = sb.lock().unwrap();
+            guard.invoke_callback(cb_ref, arg)
+        };
+        let elapsed_us = start.elapsed().as_micros() as u64;
+        if let Some(lc) = self.inner.lock().unwrap().lifecycles.get_mut(plugin_id) {
+            lc.last_exec_us = elapsed_us;
+        }
+        res
+    }
+
+    pub fn call_service_method_shared(
+        self: &Arc<Self>,
+        provider_id: &str,
+        service_name: &str,
+        method: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value, PluginError> {
+        if sandbox::is_active_on_current_thread(provider_id) {
+            sandbox::invoke_reentrant_service_method(provider_id, service_name, method, args)
+        } else {
+            let sb = self
+                .get_sandbox(provider_id)
+                .ok_or_else(|| PluginError::NotActive(provider_id.to_string()))?;
+            let guard = sb.lock().unwrap();
+            guard.call_service_method(service_name, method, args)
+        }
+    }
+}
+
+pub struct PluginKernel {
+    shared: Arc<KernelShared>,
+}
+
+impl PluginKernel {
+    pub fn new(host: Arc<dyn HostApi>) -> Self {
+        Self {
+            shared: Arc::new(KernelShared {
+                host,
+                inner: Mutex::new(KernelInner::default()),
+                sandboxes: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn host(&self) -> &Arc<dyn HostApi> {
+        &self.shared.host
+    }
+
+    /// Scans `plugins_dir` and loads manifests statically (**0 JS executed**).
+    /// Non-existent or empty directory succeeds cleanly with `0` plugins.
+    pub fn load_from_directory(&self, plugins_dir: &Path) -> Result<Vec<String>, PluginError> {
+        if !plugins_dir.exists() {
+            return self.register_packages(Vec::new());
+        }
+        let entries = std::fs::read_dir(plugins_dir)
+            .map_err(|e| PluginError::Io(format!("read_dir {}: {e}", plugins_dir.display())))?;
+
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+
+        let mut packages = Vec::new();
+        for dir in dirs {
+            let manifest_path = dir.join("manifest.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let raw_manifest = std::fs::read_to_string(&manifest_path).map_err(|e| {
+                PluginError::Io(format!("read {}: {e}", manifest_path.display()))
+            })?;
+            let manifest = PluginManifest::from_json_str(&raw_manifest)?;
+            let main_js = match &manifest.main {
+                Some(rel) => {
+                    let p = dir.join(rel);
+                    let src = std::fs::read_to_string(&p)
+                        .map_err(|e| PluginError::Io(format!("read {}: {e}", p.display())))?;
+                    Some(src)
+                }
+                None => None,
+            };
+            let theme_css = match &manifest.theme {
+                Some(rel) => {
+                    let p = dir.join(rel);
+                    let css = std::fs::read_to_string(&p)
+                        .map_err(|e| PluginError::Io(format!("read {}: {e}", p.display())))?;
+                    Some(css)
+                }
+                None => None,
+            };
+            packages.push(PluginPackage {
+                manifest,
+                main_js,
+                theme_css,
+                root_dir: Some(dir),
+            });
+        }
+
+        self.register_packages(packages)
+    }
+
+    /// Registers a batch of plugin packages statically (validates DAG, sanitizes CSS, 0 JS executed).
+    pub fn register_packages(&self, packages: Vec<PluginPackage>) -> Result<Vec<String>, PluginError> {
+        // Tear down any existing active plugins first in reverse order
+        let existing_active: Vec<String> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner
+                .registry
+                .load_order()
+                .iter()
+                .rev()
+                .filter(|id| inner.registry.is_active(id))
+                .cloned()
+                .collect()
+        };
+        for id in existing_active {
+            let _ = self.unload_plugin(&id);
+        }
+
+        let manifests: Vec<PluginManifest> = packages.iter().map(|p| p.manifest.clone()).collect();
+        let mut inner = self.shared.inner.lock().unwrap();
+        let order = inner.registry.register_manifests(manifests)?;
+
+        inner.hooks = HookRegistry::new();
+        inner.timers = TimerRegistry::new();
+        inner.lifecycles.clear();
+        inner.themes.clear();
+        inner.sources.clear();
+        inner.command_owners.clear();
+        inner.ui_message_handlers.clear();
+
+        for pkg in packages {
+            let id = pkg.manifest.id.clone();
+            if let Some(raw_css) = &pkg.theme_css {
+                let sanitized = sanitize_theme_css(raw_css);
+                inner.themes.insert(id.clone(), sanitized);
+            }
+            inner.lifecycles.insert(id.clone(), PluginLifecycleRecord::default());
+            inner.sources.insert(id, pkg);
+        }
+
+        Ok(order)
+    }
+
+    /// Activates all registered plugins matching an activation trigger (lazy: unactivated plugins keep 0 QuickJS RAM).
+    pub fn trigger_activation(&self, trigger: &ActivationTrigger) -> Result<Vec<String>, PluginError> {
+        let plan = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.registry.activation_plan_for_trigger(trigger)
+        };
+        let mut activated = Vec::with_capacity(plan.len());
+        for id in plan {
+            self.activate_plugin(&id)?;
+            activated.push(id);
+        }
+        Ok(activated)
+    }
+
+    /// Activates a specific plugin (and any inactive required dependency providers first).
+    pub fn activate_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
+        let plan = {
+            let inner = self.shared.inner.lock().unwrap();
+            if !inner.registry.manifest(plugin_id).is_some() {
+                return Err(PluginError::NotFound(plugin_id.to_string()));
+            }
+            if inner.registry.is_active(plugin_id) {
+                return Ok(());
+            }
+            inner
+                .registry
+                .expand_required_providers(&[plugin_id.to_string()])
+        };
+
+        for id in plan {
+            self.activate_single(&id)?;
+        }
+        Ok(())
+    }
+
+    fn activate_single(&self, plugin_id: &str) -> Result<(), PluginError> {
+        let pkg = {
+            let mut inner = self.shared.inner.lock().unwrap();
+            if inner.registry.is_active(plugin_id) {
+                return Ok(());
+            }
+            if !inner.registry.is_enabled(plugin_id) {
+                inner.registry.set_enabled(plugin_id, true);
+            }
+            let pkg = inner
+                .sources
+                .get(plugin_id)
+                .cloned()
+                .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+
+            // Ensure required services are currently active
+            for raw_inj in &pkg.manifest.inject {
+                let spec = InjectSpec::parse(raw_inj)?;
+                if !spec.optional && !inner.registry.has(raw_inj) {
+                    return Err(PluginError::MissingRequiredService {
+                        plugin_id: plugin_id.to_string(),
+                        service: raw_inj.clone(),
+                    });
+                }
+            }
+
+            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+                lc.last_error = None;
+                lc.transition(PluginState::Activating);
+            }
+            pkg
+        };
+
+        // CSS-only theme plugins never allocate a QuickJS Runtime/Context!
+        if pkg.manifest.is_css_only_theme() {
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.registry.mark_active(plugin_id);
+            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+                lc.transition(PluginState::Active);
+            }
+            return Ok(());
+        }
+
+        let main_js = pkg.main_js.as_deref().ok_or_else(|| {
+            PluginError::ManifestInvalid(format!("plugin '{plugin_id}' missing main script"))
+        })?;
+
+        let started = Instant::now();
+        let weak_shared: Weak<KernelShared> = Arc::downgrade(&self.shared);
+        let sandbox = match PluginSandbox::create_and_apply(
+            pkg.manifest.clone(),
+            main_js,
+            weak_shared,
+        ) {
+            Ok(sb) => sb,
+            Err(err) => {
+                self.handle_plugin_fault(plugin_id, &err);
+                return Err(err);
+            }
+        };
+
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        self.shared
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(plugin_id.to_string(), Arc::new(Mutex::new(sandbox)));
+
+        let mut inner = self.shared.inner.lock().unwrap();
+        inner.registry.mark_active(plugin_id);
+        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+            lc.last_exec_us = elapsed_us;
+            lc.transition(PluginState::Active);
+        }
+
+        Ok(())
+    }
+
+    /// Unloads an active plugin cleanly:
+    /// 1. Reactive cascade suspension of active dependents requiring its services.
+    /// 2. Runs plugin's `EffectStack` in exact **LIFO** order.
+    /// 3. Clears timers, hooks, UI widgets, commands, provided services, and `chart.clear_namespace(id)`.
+    /// 4. Drops QuickJS VM (0 heap).
+    pub fn unload_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
+        let dependents = {
+            let inner = self.shared.inner.lock().unwrap();
+            if inner.registry.manifest(plugin_id).is_none() {
+                return Err(PluginError::NotFound(plugin_id.to_string()));
+            }
+            inner.registry.cascade_dependents(plugin_id)
+        };
+
+        for dep in dependents {
+            self.teardown_single(&dep, PluginState::Registered, None);
+        }
+        self.teardown_single(plugin_id, PluginState::Registered, None);
+        Ok(())
+    }
+
+    /// Disables a plugin (cascade unloads dependents and marks disabled).
+    pub fn disable_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
+        self.unload_plugin(plugin_id)?;
+        let mut inner = self.shared.inner.lock().unwrap();
+        inner.registry.set_enabled(plugin_id, false);
+        Ok(())
+    }
+
+    /// Hot-reloads a plugin cleanly in < 50 ms (LIFO teardown -> re-read from disk if present -> re-activate).
+    pub fn reload_plugin(&self, plugin_id: &str) -> Result<ReloadReport, PluginError> {
+        let start = Instant::now();
+        let was_faulted_or_registered = {
+            let inner = self.shared.inner.lock().unwrap();
+            if inner.registry.manifest(plugin_id).is_none() {
+                return Err(PluginError::NotFound(plugin_id.to_string()));
+            }
+            inner.sources.get(plugin_id).and_then(|p| p.root_dir.clone())
+        };
+
+        // Cascade dependents before reloading
+        let dependents = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.registry.cascade_dependents(plugin_id)
+        };
+        for dep in &dependents {
+            self.teardown_single(dep, PluginState::Registered, None);
+        }
+        self.teardown_single(plugin_id, PluginState::Registered, None);
+
+        // If backed by a directory on disk, re-read manifest + main + theme
+        if let Some(dir) = was_faulted_or_registered {
+            let raw_manifest = std::fs::read_to_string(dir.join("manifest.json"))
+                .map_err(|e| PluginError::Io(e.to_string()))?;
+            let manifest = PluginManifest::from_json_str(&raw_manifest)?;
+            let main_js = match &manifest.main {
+                Some(rel) => Some(
+                    std::fs::read_to_string(dir.join(rel))
+                        .map_err(|e| PluginError::Io(e.to_string()))?,
+                ),
+                None => None,
+            };
+            let theme_css = match &manifest.theme {
+                Some(rel) => Some(
+                    std::fs::read_to_string(dir.join(rel))
+                        .map_err(|e| PluginError::Io(e.to_string()))?,
+                ),
+                None => None,
+            };
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.registry.upsert_manifest(manifest.clone())?;
+            if let Some(css) = &theme_css {
+                inner.themes.insert(plugin_id.to_string(), sanitize_theme_css(css));
+            } else {
+                inner.themes.remove(plugin_id);
+            }
+            inner.sources.insert(
+                plugin_id.to_string(),
+                PluginPackage {
+                    manifest,
+                    main_js,
+                    theme_css,
+                    root_dir: Some(dir),
+                },
+            );
+        }
+
+        self.activate_plugin(plugin_id)?;
+        // Re-activate cascaded dependents in forward load_order
+        let to_reactivate: Vec<String> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner
+                .registry
+                .load_order()
+                .iter()
+                .filter(|id| dependents.contains(id) && inner.registry.is_enabled(id))
+                .cloned()
+                .collect()
+        };
+        for dep in to_reactivate {
+            self.activate_plugin(&dep)?;
+        }
+
+        let state = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner
+                .lifecycles
+                .get(plugin_id)
+                .map_or(PluginState::Registered, |l| l.state)
+        };
+
+        Ok(ReloadReport {
+            plugin_id: plugin_id.to_string(),
+            duration_us: start.elapsed().as_micros() as u64,
+            state,
+        })
+    }
+
+    pub(crate) fn handle_plugin_fault(&self, plugin_id: &str, err: &PluginError) {
+        let dependents = {
+            let mut inner = self.shared.inner.lock().unwrap();
+            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+                lc.last_error = Some(err.to_string());
+                lc.transition(PluginState::Faulted);
+            }
+            inner.registry.cascade_dependents(plugin_id)
+        };
+        for dep in dependents {
+            self.teardown_single(&dep, PluginState::Registered, None);
+        }
+        self.teardown_single(plugin_id, PluginState::Faulted, Some(err.to_string()));
+    }
+
+    fn teardown_single(
+        &self,
+        plugin_id: &str,
+        final_state: PluginState,
+        fault_error: Option<String>,
+    ) {
+        let (actions, mut widgets, mut commands) = {
+            let mut inner = self.shared.inner.lock().unwrap();
+            let lc = match inner.lifecycles.get_mut(plugin_id) {
+                Some(lc) => lc,
+                None => return,
+            };
+            if lc.state == PluginState::Registered && fault_error.is_none() {
+                return;
+            }
+            lc.transition(PluginState::Suspending);
+            let actions = lc.effects.drain_lifo();
+            let widgets = std::mem::take(&mut lc.ui_widgets);
+            let commands = std::mem::take(&mut lc.commands);
+            (actions, widgets, commands)
+        };
+
+        let sandbox_opt = self.shared.sandboxes.lock().unwrap().remove(plugin_id);
+
+        // Execute all EffectStack disposers in exact LIFO order
+        for action in actions {
+            match action {
+                DisposerAction::JsEffect { effect_id } => {
+                    if let Some(sb) = &sandbox_opt {
+                        if let Err(e) = sb.lock().unwrap().run_disposer(effect_id) {
+                            self.shared.push_log(
+                                plugin_id,
+                                "error",
+                                format!("effect disposer #{effect_id} error: {e}"),
+                            );
+                        }
+                    }
+                }
+                DisposerAction::Timer { timer_id } => {
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .timers
+                        .cancel(plugin_id, timer_id);
+                }
+                DisposerAction::Hook { hook_id } => {
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .hooks
+                        .remove_hook(hook_id);
+                }
+                DisposerAction::UiWidget { widget_id } => {
+                    widgets.retain(|w| w != &widget_id);
+                    let _ = self.shared.host.ui_remove_widget(plugin_id, &widget_id);
+                }
+                DisposerAction::Service { .. } => {}
+                DisposerAction::Command { command_id } => {
+                    commands.retain(|c| c != &command_id);
+                    self.shared
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .command_owners
+                        .remove(&command_id);
+                    let _ = self.shared.host.unregister_command(plugin_id, &command_id);
+                }
+                DisposerAction::Custom(f) => f(),
+            }
+        }
+
+        // Sweep any remaining tracked resources for this plugin
+        {
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.hooks.remove_plugin_hooks(plugin_id);
+            inner.timers.remove_plugin_timers(plugin_id);
+            inner.registry.mark_inactive(plugin_id);
+            inner
+                .command_owners
+                .retain(|_, (owner, _)| owner != plugin_id);
+            inner
+                .ui_message_handlers
+                .retain(|(owner, _), _| owner != plugin_id);
+        }
+        for widget_id in widgets {
+            let _ = self.shared.host.ui_remove_widget(plugin_id, &widget_id);
+        }
+        for command_id in commands {
+            let _ = self.shared.host.unregister_command(plugin_id, &command_id);
+        }
+        let _ = self.shared.host.chart_clear_namespace(plugin_id);
+        self.shared.host.window_close_all_for_plugin(plugin_id);
+        self.shared.host.hotkey_unregister_all_for_plugin(plugin_id);
+
+        // Drop QuickJS sandbox cleanly (0 heap)
+        drop(sandbox_opt);
+
+        let mut inner = self.shared.inner.lock().unwrap();
+        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+            if let Some(err) = fault_error {
+                lc.last_error = Some(err);
+            }
+            lc.transition(final_state);
+        }
+    }
+
+    /// Emits an action event (`tick.batch`, `replay.state`, `session.restore`, `hotkey.pressed`, `onBeforeClose`).
+    /// Isolates plugin faults so Core and sibling plugins keep running!
+    pub fn emit_action(&self, event: &str, payload: &serde_json::Value) {
+        let handlers: Vec<HookEntry> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.hooks.actions_for(event)
+        };
+        for h in handlers {
+            if let Err(err) = self.invoke_callback(&h.plugin_id, h.callback_ref, payload.clone()) {
+                self.handle_plugin_fault(&h.plugin_id, &err);
+            }
+        }
+    }
+
+    /// Runs a priority-ordered waterfall filter (`session.collect`, `export.collect`).
+    pub fn apply_filter(
+        &self,
+        hook: &str,
+        initial: serde_json::Value,
+    ) -> serde_json::Value {
+        let handlers: Vec<HookEntry> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.hooks.filters_for(hook)
+        };
+        let mut current = initial;
+        for h in handlers {
+            match self.invoke_callback(&h.plugin_id, h.callback_ref, current.clone()) {
+                Ok(next) => {
+                    if !next.is_null() {
+                        current = next;
+                    }
+                }
+                Err(err) => {
+                    self.handle_plugin_fault(&h.plugin_id, &err);
+                }
+            }
+        }
+        current
+    }
+
+    /// Evaluates bail/veto interceptors (`beforeSeek`). First `Cancel(reason)` short-circuits.
+    pub fn evaluate_intercept(
+        &self,
+        guard: &str,
+        context: &serde_json::Value,
+    ) -> InterceptOutcome {
+        let handlers: Vec<HookEntry> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.hooks.intercepts_for(guard)
+        };
+        for h in handlers {
+            match self.invoke_callback(&h.plugin_id, h.callback_ref, context.clone()) {
+                Ok(val) => {
+                    if val.get("action").and_then(|v| v.as_str()) == Some("cancel") {
+                        let reason = val
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("cancelled by plugin")
+                            .to_string();
+                        return InterceptOutcome::Cancel(reason);
+                    }
+                }
+                Err(err) => {
+                    self.handle_plugin_fault(&h.plugin_id, &err);
+                }
+            }
+        }
+        InterceptOutcome::Continue
+    }
+
+    /// Invokes a contributed command handler (auto-activating `onCommand:<id>` plugins if needed).
+    pub fn dispatch_command(
+        &self,
+        command_id: &str,
+        args: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        let _ = self.trigger_activation(&ActivationTrigger::OnCommand(command_id.to_string()))?;
+        let owner = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.command_owners.get(command_id).cloned()
+        };
+        let Some((plugin_id, cb_ref)) = owner else {
+            return Err(PluginError::NotFound(format!("command '{command_id}'")));
+        };
+        if let Err(err) = self.invoke_callback(&plugin_id, cb_ref, args) {
+            self.handle_plugin_fault(&plugin_id, &err);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Delivers a message from a declarative or iframe UI widget to registered `ctx.ui.onMessage` handlers.
+    pub fn dispatch_ui_message(
+        &self,
+        plugin_id: &str,
+        widget_id: &str,
+        message: serde_json::Value,
+    ) -> Result<(), PluginError> {
+        let cbs = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner
+                .ui_message_handlers
+                .get(&(plugin_id.to_string(), widget_id.to_string()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        for cb_ref in cbs {
+            if let Err(err) = self.invoke_callback(plugin_id, cb_ref, message.clone()) {
+                self.handle_plugin_fault(plugin_id, &err);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Advances virtual/wall timer clock and fires due `setTimeout`/`setInterval` callbacks.
+    pub fn pump_timers(&self, now_ms: u64) {
+        let due = {
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.now_ms = now_ms;
+            inner.timers.collect_due(now_ms)
+        };
+        for timer in due {
+            if let Err(err) =
+                self.invoke_callback(&timer.plugin_id, timer.callback_ref, serde_json::Value::Null)
+            {
+                self.handle_plugin_fault(&timer.plugin_id, &err);
+            }
+        }
+    }
+
+    pub(crate) fn invoke_callback(
+        &self,
+        plugin_id: &str,
+        cb_ref: u64,
+        arg: serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        self.shared.invoke_callback_shared(plugin_id, cb_ref, arg)
+    }
+
+    pub fn call_service_method(
+        &self,
+        provider_id: &str,
+        service_name: &str,
+        method: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value, PluginError> {
+        self.shared
+            .call_service_method_shared(provider_id, service_name, method, args)
+    }
+
+    pub fn inspect_plugin(&self, plugin_id: &str) -> Result<PluginInspectorSnapshot, PluginError> {
+        let sandbox = self.shared.get_sandbox(plugin_id);
+        let heap_bytes = sandbox
+            .as_ref()
+            .map_or(0, |sb| sb.lock().unwrap().heap_bytes());
+
+        let inner = self.shared.inner.lock().unwrap();
+        let manifest = inner
+            .registry
+            .manifest(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        let lc = inner
+            .lifecycles
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+
+        Ok(PluginInspectorSnapshot {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            state: lc.state,
+            css_only: manifest.is_css_only_theme(),
+            summary: manifest.summary.clone(),
+            usage_guide: manifest.usage_guide.clone(),
+            license: manifest.license.clone(),
+            repository: manifest.repository.clone(),
+            homepage: manifest.homepage.clone(),
+            icon: manifest.icon.clone(),
+            cover: manifest.cover.clone(),
+            variants: manifest.variants.clone(),
+            provides: manifest.provides.clone(),
+            inject_status: inner.registry.inject_status(plugin_id),
+            permissions: manifest
+                .permissions
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .collect(),
+            activation: manifest.activation.clone(),
+            heap_bytes,
+            max_memory_bytes: u64::from(manifest.limits.max_memory_mb) * 1024 * 1024,
+            active_hooks: inner.hooks.active_count_for(plugin_id),
+            active_effects: lc.effects.len(),
+            last_exec_us: lc.last_exec_us,
+            last_error: lc.last_error.clone(),
+            logs: lc.logs.iter().cloned().collect(),
+        })
+    }
+
+    /// Global adaptive memory governor report (`<= 1 GB` ceiling: Normal < 750 MB, TrimCaches 750..950 MB, Throttle >= 950 MB).
+    pub fn memory_governor_report(&self, extra_shell_bytes: u64) -> MemoryGovernorSnapshot {
+        const BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
+        const TRIM_THRESHOLD: u64 = 750 * 1024 * 1024;
+        const THROTTLE_THRESHOLD: u64 = 950 * 1024 * 1024;
+
+        let all = self.inspect_all();
+        let mut total_heap = 0u64;
+        let mut per_plugin = Vec::with_capacity(all.len());
+        for snap in all {
+            total_heap = total_heap.saturating_add(snap.heap_bytes);
+            per_plugin.push(PluginMemoryEntry {
+                id: snap.id,
+                heap_bytes: snap.heap_bytes,
+                limit_bytes: snap.max_memory_bytes,
+            });
+        }
+        let combined = total_heap.saturating_add(extra_shell_bytes);
+        let pressure = if combined >= THROTTLE_THRESHOLD {
+            "Throttle"
+        } else if combined >= TRIM_THRESHOLD {
+            "TrimCaches"
+        } else {
+            "Normal"
+        }
+        .to_string();
+        MemoryGovernorSnapshot {
+            total_plugin_heap_bytes: total_heap,
+            budget_bytes: BUDGET_BYTES,
+            pressure,
+            per_plugin,
+        }
+    }
+
+    pub fn inspect_all(&self) -> Vec<PluginInspectorSnapshot> {
+        let ids: Vec<String> = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.registry.load_order().to_vec()
+        };
+        ids.into_iter()
+            .filter_map(|id| self.inspect_plugin(&id).ok())
+            .collect()
+    }
+
+    pub fn sanitized_theme_css(&self, plugin_id: &str) -> Option<SanitizedTheme> {
+        let inner = self.shared.inner.lock().unwrap();
+        inner.themes.get(plugin_id).cloned()
+    }
+
+    pub fn static_ui_for_slot(
+        &self,
+        slot: UiSlot,
+    ) -> Vec<(String, crate::manifest::UiContribution)> {
+        let inner = self.shared.inner.lock().unwrap();
+        inner
+            .registry
+            .static_ui_for_slot(slot)
+            .into_iter()
+            .map(|(m, ui)| (m.id.clone(), ui.clone()))
+            .collect()
+    }
+
+    pub fn is_active(&self, plugin_id: &str) -> bool {
+        self.shared.inner.lock().unwrap().registry.is_active(plugin_id)
+    }
+
+    pub fn has_sandbox(&self, plugin_id: &str) -> bool {
+        self.shared.get_sandbox(plugin_id).is_some()
+    }
+
+    pub fn load_order(&self) -> Vec<String> {
+        self.shared
+            .inner
+            .lock()
+            .unwrap()
+            .registry
+            .load_order()
+            .to_vec()
+    }
+
+    pub fn state_history(&self, plugin_id: &str) -> Vec<PluginState> {
+        self.shared
+            .inner
+            .lock()
+            .unwrap()
+            .lifecycles
+            .get(plugin_id)
+            .map_or_else(Vec::new, |lc| lc.state_history.clone())
+    }
+}

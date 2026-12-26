@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux WebKitGTK deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Validate shell scripts
+        run: |
+          sh -n packaging/linux/install-mt5.sh
+          sh -n packaging/linux/cleanreplay-wrapper.sh
+          sh -n scripts/pack-plugins.sh
+
+      - name: UI typecheck & production build
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run lint
+          npm --prefix ui run build
+
+      - name: Rust workspace tests
+        run: cargo test --workspace

@@ -1,0 +1,645 @@
+//! Complete Event Trace engine replacing the legacy flat logger.
+//!
+//! Features:
+//! - Structured correlated spans (`ts_utc_ns`, `seq`, `trace_id`, `span_id`, `parent_id`,
+//!   `level`, `source`, `plugin_id`, `event`, `duration_us`, `replay_utc_sec`, `replay_date`,
+//!   `symbol`, `payload_redacted`, `error`).
+//! - Non-blocking in-memory ring buffer (`6,000` spans) + dedicated background JSONL writer
+//!   (`try_send` so the tick replay pump never blocks on disk I/O).
+//! - Rotating JSONL (`5 MiB x 5` files) under `<AppData>/traces/`.
+//! - Normal mode persists `INFO/WARN/ERROR` to disk while holding `TRACE/DEBUG` in RAM;
+//!   automatically flushes the full correlated `trace_id` tree on any `WARN`/`ERROR`,
+//!   plus a toggleable `Record Full Trace` switch.
+//! - Redacts tokens/PATs and user home paths; exports clean diagnostic `.zip` archives
+//!   with trade history strictly opt-in.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+const MAX_TRACE_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_TRACE_FILES: usize = 5;
+const RING_CAPACITY: usize = 6_000;
+const WRITER_QUEUE_CAP: usize = 8_192;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceSpan {
+    pub seq: u64,
+    pub ts_utc_ns: u64,
+    pub ts_utc: String,
+    pub trace_id: String,
+    pub span_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub level: String, // TRACE | DEBUG | INFO | WARN | ERROR
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_utc_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload_redacted: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReplayContextMeta {
+    pub replay_utc_sec: Option<i64>,
+    pub replay_date: Option<String>,
+    pub symbol: Option<String>,
+}
+
+pub struct EventTracer {
+    traces_dir: PathBuf,
+    ring: Mutex<VecDeque<TraceSpan>>,
+    replay_ctx: Mutex<ReplayContextMeta>,
+    writer_tx: SyncSender<WriterMsg>,
+    next_seq: AtomicU64,
+    record_full_trace: AtomicBool,
+    dropped_disk_spans: AtomicU64,
+}
+
+enum WriterMsg {
+    WriteLine(String),
+    Clear,
+}
+
+fn now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+fn level_norm(level: &str) -> String {
+    match level.trim().to_ascii_uppercase().as_str() {
+        "TRACE" => "TRACE",
+        "DEBUG" => "DEBUG",
+        "WARN" | "WARNING" => "WARN",
+        "ERROR" | "ERR" => "ERROR",
+        _ => "INFO",
+    }
+    .to_string()
+}
+
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "ERROR" => 4,
+        "WARN" => 3,
+        "INFO" => 2,
+        "DEBUG" => 1,
+        _ => 0,
+    }
+}
+
+pub fn redact_string(input: &str) -> String {
+    let mut out = input.to_string();
+    // Redact GitHub PATs / Bearer tokens
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_"] {
+        while let Some(idx) = out.find(prefix) {
+            let end = out[idx..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map(|off| idx + off)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "[REDACTED_TOKEN]");
+        }
+    }
+    if let Some(pos) = out.to_ascii_lowercase().find("bearer ") {
+        let start = pos + 7;
+        let end = out[start..]
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .map(|off| start + off)
+            .unwrap_or(out.len());
+        if end > start {
+            out.replace_range(start..end, "[REDACTED]");
+        }
+    }
+    // Redact Windows user home path `C:\Users\<name>` or `C:/Users/<name>`
+    for needle in ["C:\\Users\\", "c:\\Users\\", "C:/Users/", "c:/Users/"] {
+        while let Some(idx) = out.find(needle) {
+            let name_start = idx + needle.len();
+            let sep_rel = out[name_start..]
+                .find(|c: char| c == '\\' || c == '/' || c.is_whitespace() || c == '"');
+            let name_end = sep_rel.map(|o| name_start + o).unwrap_or(out.len());
+            if out[name_start..name_end] == *"<USER>" {
+                break;
+            }
+            out.replace_range(name_start..name_end, "<USER>");
+        }
+    }
+    out
+}
+
+pub fn redact_json(val: Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(redact_string(&s)),
+        Value::Array(arr) => Value::Array(arr.into_iter().map(redact_json).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
+                if kl.contains("token")
+                    || kl.contains("password")
+                    || kl.contains("secret")
+                    || kl == "authorization"
+                    || kl == "pat"
+                {
+                    out.insert(k, Value::String("[REDACTED]".to_string()));
+                } else {
+                    out.insert(k, redact_json(v));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn current_trace_path(dir: &Path) -> PathBuf {
+    let day = Utc::now().format("%Y-%m-%d").to_string();
+    dir.join(format!("trace-{day}.jsonl"))
+}
+
+fn rotate_if_needed(dir: &Path, path: &Path) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < MAX_TRACE_FILE_BYTES {
+        return;
+    }
+    let stamp = Utc::now().format("%H%M%S").to_string();
+    let rotated = path.with_file_name(format!(
+        "{}-{stamp}.jsonl",
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("trace")
+    ));
+    let _ = fs::rename(path, rotated);
+    prune_old_files(dir);
+}
+
+fn prune_old_files(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let ext = p.extension().and_then(|x| x.to_str())?;
+            if ext != "jsonl" && ext != "log" {
+                return None;
+            }
+            let mtime = e.metadata().ok()?.modified().ok()?;
+            Some((mtime, p))
+        })
+        .collect();
+    if files.len() <= MAX_TRACE_FILES {
+        return;
+    }
+    files.sort_by_key(|(t, _)| *t);
+    let drop_n = files.len() - MAX_TRACE_FILES;
+    for (_, p) in files.into_iter().take(drop_n) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+impl EventTracer {
+    pub fn new(app_data_dir: &Path) -> Arc<Self> {
+        let traces_dir = app_data_dir.join("traces");
+        let _ = fs::create_dir_all(&traces_dir);
+        prune_old_files(&traces_dir);
+
+        let (tx, rx) = sync_channel::<WriterMsg>(WRITER_QUEUE_CAP);
+        let dir_bg = traces_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("mt5tickdesk-trace-writer".to_string())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        WriterMsg::WriteLine(line) => {
+                            let path = current_trace_path(&dir_bg);
+                            rotate_if_needed(&dir_bg, &path);
+                            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path)
+                            {
+                                let _ = f.write_all(line.as_bytes());
+                            }
+                        }
+                        WriterMsg::Clear => {
+                            if let Ok(rd) = fs::read_dir(&dir_bg) {
+                                for ent in rd.flatten() {
+                                    let p = ent.path();
+                                    if p.is_file()
+                                        && p.extension()
+                                            .and_then(|e| e.to_str())
+                                            .is_some_and(|e| e == "jsonl" || e == "log")
+                                    {
+                                        let _ = fs::remove_file(&p);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+        Arc::new(Self {
+            traces_dir,
+            ring: Mutex::new(VecDeque::with_capacity(RING_CAPACITY)),
+            replay_ctx: Mutex::new(ReplayContextMeta::default()),
+            writer_tx: tx,
+            next_seq: AtomicU64::new(1),
+            record_full_trace: AtomicBool::new(false),
+            dropped_disk_spans: AtomicU64::new(0),
+        })
+    }
+
+    pub fn traces_dir(&self) -> &Path {
+        &self.traces_dir
+    }
+
+    pub fn set_record_full_trace(&self, enabled: bool) {
+        self.record_full_trace.store(enabled, Ordering::Relaxed);
+        self.span(
+            "INFO",
+            "trace",
+            None,
+            "trace.modeChanged",
+            None,
+            None,
+            None,
+            Some(json!({ "recordFullTrace": enabled })),
+            None,
+        );
+    }
+
+    pub fn record_full_trace(&self) -> bool {
+        self.record_full_trace.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped_disk_spans(&self) -> u64 {
+        self.dropped_disk_spans.load(Ordering::Relaxed)
+    }
+
+    pub fn update_replay_context(
+        &self,
+        replay_utc_sec: Option<i64>,
+        replay_date: Option<String>,
+        symbol: Option<String>,
+    ) {
+        let mut ctx = self.replay_ctx.lock().unwrap();
+        ctx.replay_utc_sec = replay_utc_sec;
+        ctx.replay_date = replay_date;
+        ctx.symbol = symbol;
+    }
+
+    pub fn new_trace_id(&self) -> String {
+        let seq = self.next_seq.load(Ordering::Relaxed);
+        let ts = now_ns() & 0xFFFF_FFFF;
+        format!("tr-{ts:08x}-{seq:06x}")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn span(
+        &self,
+        level: &str,
+        source: &str,
+        plugin_id: Option<&str>,
+        event: &str,
+        trace_id: Option<&str>,
+        parent_id: Option<&str>,
+        duration_us: Option<u64>,
+        payload: Option<Value>,
+        error: Option<String>,
+    ) -> TraceSpan {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let lvl = level_norm(level);
+        let tr_id = trace_id
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("tr-{:08x}-{seq:06x}", now_ns() & 0xFFFF_FFFF));
+        let span_id = format!("sp-{seq:08x}");
+        let rctx = self.replay_ctx.lock().unwrap().clone();
+
+        let span = TraceSpan {
+            seq,
+            ts_utc_ns: now_ns(),
+            ts_utc: Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            trace_id: tr_id.clone(),
+            span_id,
+            parent_id: parent_id.map(str::to_string),
+            level: lvl.clone(),
+            source: source.trim().to_ascii_lowercase(),
+            plugin_id: plugin_id.map(str::to_string),
+            event: event.to_string(),
+            duration_us,
+            replay_utc_sec: rctx.replay_utc_sec,
+            replay_date: rctx.replay_date,
+            symbol: rctx.symbol,
+            payload_redacted: payload.map(redact_json),
+            error: error.map(|e| redact_string(&e)),
+        };
+
+        let is_warn_or_err = level_rank(&lvl) >= level_rank("WARN");
+        let full = self.record_full_trace.load(Ordering::Relaxed);
+
+        let mut to_flush: Vec<TraceSpan> = Vec::new();
+        {
+            let mut ring = self.ring.lock().unwrap();
+            if ring.len() >= RING_CAPACITY {
+                ring.pop_front();
+            }
+            if is_warn_or_err && !full {
+                // Auto-flush entire correlated trace tree from RAM so warnings/errors keep full root-cause context
+                for prev in ring.iter() {
+                    if prev.trace_id == tr_id {
+                        to_flush.push(prev.clone());
+                    }
+                }
+            }
+            ring.push_back(span.clone());
+        }
+
+        if full || level_rank(&lvl) >= level_rank("INFO") {
+            for prev in to_flush {
+                self.enqueue_span(&prev);
+            }
+            self.enqueue_span(&span);
+        }
+
+        span
+    }
+
+    /// Back-compatible convenience wrapper that writes a structured span.
+    pub fn log(&self, level: &str, source: &str, message: impl Into<String>, meta: Option<Value>) {
+        let msg = message.into();
+        let payload = match meta {
+            Some(Value::Object(mut m)) => {
+                m.entry("message".to_string()).or_insert(Value::String(msg.clone()));
+                Some(Value::Object(m))
+            }
+            Some(v) => Some(json!({ "message": msg, "meta": v })),
+            None => Some(json!({ "message": msg })),
+        };
+        let err = if level_norm(level) == "ERROR" {
+            Some(msg.clone())
+        } else {
+            None
+        };
+        self.span(level, source, None, &format!("{source}.event"), None, None, None, payload, err);
+    }
+
+    pub fn info(&self, source: &str, message: impl Into<String>) {
+        self.log("INFO", source, message, None);
+    }
+
+    pub fn warn(&self, source: &str, message: impl Into<String>) {
+        self.log("WARN", source, message, None);
+    }
+
+    pub fn error(&self, source: &str, message: impl Into<String>) {
+        self.log("ERROR", source, message, None);
+    }
+
+    fn enqueue_span(&self, span: &TraceSpan) {
+        if let Ok(mut line) = serde_json::to_string(span) {
+            line.push('\n');
+            if self.writer_tx.try_send(WriterMsg::WriteLine(line)).is_err() {
+                self.dropped_disk_spans.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list(
+        &self,
+        limit: usize,
+        level_filter: Option<&str>,
+        source_filter: Option<&str>,
+        plugin_filter: Option<&str>,
+        replay_date_filter: Option<&str>,
+        query: Option<&str>,
+        mt5_bridge_log: Option<&Path>,
+    ) -> Vec<TraceSpan> {
+        let mut items: Vec<TraceSpan> = self.ring.lock().unwrap().iter().cloned().collect();
+
+        if let Some(mp) = mt5_bridge_log {
+            items.extend(read_mt5_log_tail(mp, 250));
+        }
+
+        let lvl = level_filter
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty() && s != "ALL");
+        let src = source_filter
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let plg = plugin_filter
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let rdate = replay_date_filter
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let q = query
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        items.retain(|s| {
+            if let Some(ref l) = lvl {
+                if level_rank(&s.level) < level_rank(l) {
+                    return false;
+                }
+            }
+            if let Some(ref sf) = src {
+                if &s.source != sf {
+                    return false;
+                }
+            }
+            if let Some(ref pf) = plg {
+                let match_p = s
+                    .plugin_id
+                    .as_deref()
+                    .map(|id| id.to_ascii_lowercase() == *pf)
+                    .unwrap_or(false);
+                if !match_p {
+                    return false;
+                }
+            }
+            if let Some(ref rd) = rdate {
+                if s.replay_date.as_deref() != Some(rd.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(ref needle) = q {
+                let payload_s = s
+                    .payload_redacted
+                    .as_ref()
+                    .map(|p| p.to_string().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let err_s = s.error.as_deref().unwrap_or("").to_ascii_lowercase();
+                let plg_s = s.plugin_id.as_deref().unwrap_or("").to_ascii_lowercase();
+                if !s.event.to_ascii_lowercase().contains(needle)
+                    && !s.source.to_ascii_lowercase().contains(needle)
+                    && !s.trace_id.to_ascii_lowercase().contains(needle)
+                    && !plg_s.contains(needle)
+                    && !err_s.contains(needle)
+                    && !payload_s.contains(needle)
+                {
+                    return false;
+                }
+            }
+            true
+        });
+
+        items.sort_by(|a, b| a.ts_utc.cmp(&b.ts_utc).then_with(|| a.seq.cmp(&b.seq)));
+        let cap = limit.clamp(1, 3000);
+        if items.len() > cap {
+            items.drain(0..(items.len() - cap));
+        }
+        items
+    }
+
+    pub fn export_jsonl(&self, mt5_bridge_log: Option<&Path>) -> String {
+        let items = self.list(3000, None, None, None, None, None, mt5_bridge_log);
+        let mut out = String::new();
+        for s in items {
+            if let Ok(line) = serde_json::to_string(&s) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Exports a redacted diagnostic `.zip` containing trace JSONL, system info, bridge status,
+    /// plugin RAM breakdown, and — ONLY when `include_trades == true` — user journal trades.
+    pub fn export_diagnostic_zip(
+        &self,
+        out_path: &Path,
+        mt5_bridge_log: Option<&Path>,
+        meta_json: Value,
+        trades_json: Option<Value>,
+    ) -> Result<PathBuf, String> {
+        let file = fs::File::create(out_path)
+            .map_err(|e| format!("create diagnostic zip failed: {e}"))?;
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        let trace_text = self.export_jsonl(mt5_bridge_log);
+        zip.start_file("traces.jsonl", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(trace_text.as_bytes())
+            .map_err(|e| e.to_string())?;
+
+        let meta_clean = redact_json(meta_json);
+        let meta_bytes = serde_json::to_vec_pretty(&meta_clean).map_err(|e| e.to_string())?;
+        zip.start_file("diagnostics_meta.json", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&meta_bytes).map_err(|e| e.to_string())?;
+
+        // Build grouped trace summary by trace_id
+        let spans = self.list(3000, None, None, None, None, None, mt5_bridge_log);
+        let mut grouped: HashMap<String, usize> = HashMap::new();
+        for s in &spans {
+            *grouped.entry(s.trace_id.clone()).or_insert(0) += 1;
+        }
+        let summary_bytes = serde_json::to_vec_pretty(&json!({
+            "totalSpans": spans.len(),
+            "uniqueTraces": grouped.len(),
+            "droppedDiskSpans": self.dropped_disk_spans(),
+            "recordFullTrace": self.record_full_trace(),
+            "includesTrades": trades_json.is_some(),
+        }))
+        .map_err(|e| e.to_string())?;
+        zip.start_file("summary.json", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&summary_bytes).map_err(|e| e.to_string())?;
+
+        if let Some(trades) = trades_json {
+            let tb = serde_json::to_vec_pretty(&trades).map_err(|e| e.to_string())?;
+            zip.start_file("trades_opt_in.json", opts)
+                .map_err(|e| e.to_string())?;
+            zip.write_all(&tb).map_err(|e| e.to_string())?;
+        }
+
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(out_path.to_path_buf())
+    }
+
+    pub fn clear(&self, mt5_bridge_log: Option<&Path>) {
+        self.ring.lock().unwrap().clear();
+        let _ = self.writer_tx.try_send(WriterMsg::Clear);
+        if let Some(mp) = mt5_bridge_log {
+            let _ = fs::remove_file(mp);
+        }
+        self.info("trace", "Event traces cleared by user");
+    }
+}
+
+fn read_mt5_log_tail(path: &Path, max_lines: usize) -> Vec<TraceSpan> {
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let mut out = Vec::with_capacity(lines.len() - start);
+    for (idx, line) in lines[start..].iter().enumerate() {
+        let parts: Vec<&str> = line.splitn(3, '|').collect();
+        let (ts_utc, level, message) = if parts.len() == 3 {
+            (
+                parts[0].trim().to_string(),
+                level_norm(parts[1]),
+                redact_string(parts[2].trim()),
+            )
+        } else {
+            (
+                String::new(),
+                "INFO".to_string(),
+                redact_string(line.trim()),
+            )
+        };
+        let is_err = level == "ERROR";
+        out.push(TraceSpan {
+            seq: 1_000_000_000 + idx as u64,
+            ts_utc_ns: 0,
+            ts_utc,
+            trace_id: "mt5-bridge".to_string(),
+            span_id: format!("mt5-{idx:06}"),
+            parent_id: None,
+            level,
+            source: "mt5".to_string(),
+            plugin_id: None,
+            event: "mt5.bridge".to_string(),
+            duration_us: None,
+            replay_utc_sec: None,
+            replay_date: None,
+            symbol: None,
+            payload_redacted: Some(json!({ "message": message })),
+            error: if is_err { Some(message) } else { None },
+        });
+    }
+    out
+}

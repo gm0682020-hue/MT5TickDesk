@@ -1,0 +1,60 @@
+{
+    "id":  "multi-file-catalog",
+    "name":  "Multi-File Catalog",
+    "version":  "2.1.0",
+    "apiVersion":  "2.1",
+    "description":  "Scans and stitches split .ctf tick archives into seamless non-overlapping symbol timelines with gap transparency.",
+    "author":  "MT5TickDesk Official",
+    "permissions":  [
+                        "kernel:data-provider",
+                        "fs:ask",
+                        "storage:own",
+                        "ui:slots",
+                        "hotkey:register"
+                    ],
+    "activation":  [
+                       "onStartup",
+                       "onSlot:bar.left",
+                       "onSlot:settings.tabs",
+                       "onCommand:catalog.add-files"
+                   ],
+    "provides":  [
+                     "data.provider@1"
+                 ],
+    "main":  "index.js",
+    "limits":  {
+                   "maxMemoryMb":  32,
+                   "maxExecMs":  250
+               },
+    "contributes":  {
+                        "commands":  [
+                                         {
+                                             "id":  "catalog.add-files",
+                                             "title":  "Add .ctf Archive to Catalog"
+                                         },
+                                         {
+                                             "id":  "catalog.scan-folder",
+                                             "title":  "Scan Folder for .ctf Archives"
+                                         }
+                                     ],
+                        "ui":  [
+                                   {
+                                       "id":  "catalog-pill",
+                                       "slot":  "bar.left",
+                                       "mode":  "declarative",
+                                       "title":  "Catalog"
+                                   },
+                                   {
+                                       "id":  "catalog-settings",
+                                       "slot":  "settings.tabs",
+                                       "mode":  "iframe",
+                                       "entry":  "widget.html",
+                                       "title":  "Catalog"
+                                   }
+                               ]
+                    },
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/multi-file-catalog",
+    "icon":  "assets/icon.svg",
+    "usageGuide":  "Pick a folder of split .ctf tick archives to stitch them into one continuous timeline with transparent gap detection."
+}
