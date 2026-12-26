@@ -121,7 +121,7 @@ if (-not $VerifyOnly) {
     }
 
     $outDir = Split-Path -Parent $OutFile
-    if (-not (Test-Path $outDir)) {
+    if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not (Test-Path $outDir)) {
         New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
