@@ -683,7 +683,7 @@ pub fn resolve_load_order(manifests: &[PluginManifest]) -> Result<Vec<String>, P
     Ok(order)
 }
 
-fn is_valid_plugin_id(id: &str) -> bool {
+pub fn is_valid_plugin_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if bytes.len() < 2 || bytes.len() > 63 {
         return false;

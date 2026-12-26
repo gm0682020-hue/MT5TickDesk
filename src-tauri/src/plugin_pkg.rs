@@ -1,32 +1,21 @@
 //! `.mtdplug` package installer, GitHub URL (`mt5tickdesk-plugin.json`) descriptor resolver,
-//! remote/local icon cache, and **transactional self-cleaning atomic updater**.
-//!
-//! Security & Reliability Guarantees:
-//! - HTTPS-only downloads (`--proto =https`) with `20 MB` max package size cap.
-//! - Strict `zip-slip` validation on every ZIP entry before writing to disk.
-//! - `SHA-256` verification when descriptor supplies a digest.
-//! - Atomic self-cleaning update flow:
-//!   1. Download into `plugins/.staging/<id>-<ver>.part` (if offline -> remove `.part`, old plugin untouched!).
-//!   2. Extract & validate ZIP + `manifest.json` + matching `id` + JS present.
-//!   3. Move `plugins/<id>` -> `plugins/.rollback/<id>-<old>` (never touches `plugin-storage/<id>`!).
-//!   4. Swap staging dir -> `plugins/<id>`.
-//!   5. Caller runs health-probe activation:
-//!      - On success -> call `commit_update()` to **DELETE** `.rollback/<id>-<old>`.
-//!      - On failure -> call `rollback_update()` to restore `.rollback/<id>-<old>` -> `plugins/<id>`.
-//! - Startup `recover_interrupted_transactions()` cleans stale `.staging` & restores orphaned `.rollback` dirs.
+//! remote/local icon cache, and transactional atomic updater.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use cleanreplay_plugins::manifest::PluginManifest;
+use cleanreplay_plugins::manifest::{is_valid_plugin_id, PluginManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use url::Url;
 use zip::ZipArchive;
 
 pub const MAX_PACKAGE_BYTES: u64 = 20 * 1024 * 1024; // 20 MiB
 pub const MAX_ICON_BYTES: u64 = 1 * 1024 * 1024; // 1 MiB
+pub const MAX_ZIP_ENTRIES: usize = 1024;
+const GITHUB_PAT_HOSTS: &[&str] = &["github.com", "api.github.com", "raw.githubusercontent.com"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +71,10 @@ pub struct RemoteInstallPreview {
     pub descriptor: PluginPackageDescriptor,
     pub source_url: String,
     pub package_url: String,
+    pub sha256: String,
+    pub integrity_note: String,
     pub new_permissions: Vec<String>,
+    pub high_risk_permissions: Vec<String>,
     pub is_update: bool,
     pub installed_version: Option<String>,
 }
@@ -99,9 +91,76 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
+pub fn parse_strict_https_url(raw: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("plugin URL must use HTTPS (https://...)".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not embed credentials".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("URL is missing a host".to_string());
+    }
+    Ok(parsed)
+}
+
+pub fn should_send_pat(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lc = host.to_ascii_lowercase();
+    GITHUB_PAT_HOSTS.iter().any(|&allowed| host_lc == allowed)
+}
+
+pub fn validate_pat_token(token: &str) -> Result<&str, String> {
+    if token.is_empty() {
+        return Err("empty token".to_string());
+    }
+    if token
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'"' || b == b'\\')
+    {
+        return Err("PAT token contains invalid control, quote, whitespace, or backslash characters".to_string());
+    }
+    Ok(token)
+}
+
+pub fn validate_sha256_hex(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("SHA-256 digest must be exactly 64 hexadecimal characters".to_string());
+    }
+    Ok(s)
+}
+
+pub fn is_high_risk_permission(perm: &str) -> bool {
+    matches!(
+        perm,
+        "fs:ask"
+            | "net:fetch"
+            | "window:create"
+            | "replay:control"
+            | "kernel:data-provider"
+            | "kernel:time-projector"
+            | "theme:override"
+            | "chart:template"
+            | "chart:snap"
+            | "journal:write"
+    )
+}
+
 /// Validates that a ZIP entry name is strictly relative with zero `..`, drive letters, or absolute roots.
 fn validate_zip_entry_path(name: &str) -> Result<PathBuf, String> {
-    if name.contains(':') || name.starts_with('/') || name.starts_with('\\') {
+    if name.is_empty()
+        || name.contains('\0')
+        || name.contains(':')
+        || name.starts_with('/')
+        || name.starts_with('\\')
+    {
         return Err(format!("unsafe zip entry rejected (zip-slip): {name}"));
     }
     let normalized = name.replace('\\', "/");
@@ -119,19 +178,40 @@ fn validate_zip_entry_path(name: &str) -> Result<PathBuf, String> {
     Ok(rel)
 }
 
-/// Extracts a `.mtdplug` ZIP safely into `dest_dir` with zip-slip protection & `20 MiB` uncompressed cap.
+/// Extracts a `.mtdplug` ZIP safely into `dest_dir` with zip-slip protection, entry-count cap,
+/// and real copied-byte accounting capped at `MAX_PACKAGE_BYTES`.
 pub fn extract_mtdplug_zip(zip_path: &Path, dest_dir: &Path) -> Result<PluginManifest, String> {
+    let result = extract_mtdplug_zip_inner(zip_path, dest_dir);
+    if result.is_err() && dest_dir.exists() {
+        let _ = fs::remove_dir_all(dest_dir);
+    }
+    result
+}
+
+fn extract_mtdplug_zip_inner(zip_path: &Path, dest_dir: &Path) -> Result<PluginManifest, String> {
     let file = File::open(zip_path).map_err(|e| format!("open package failed: {e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("invalid .mtdplug ZIP: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "package contains too many entries ({} > max {MAX_ZIP_ENTRIES})",
+            archive.len()
+        ));
+    }
 
     if dest_dir.exists() {
         fs::remove_dir_all(dest_dir).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
 
-    let mut total_uncompressed: u64 = 0;
+    let mut total_written: u64 = 0;
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        // Reject POSIX symlinks encoded in ZIP external attributes
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err(format!("symlink entry rejected in .mtdplug: {}", entry.name()));
+            }
+        }
         let raw_name = entry.name().to_string();
         if raw_name.ends_with('/') || raw_name.ends_with('\\') {
             let safe = validate_zip_entry_path(raw_name.trim_end_matches(['/', '\\']))?;
@@ -139,9 +219,8 @@ pub fn extract_mtdplug_zip(zip_path: &Path, dest_dir: &Path) -> Result<PluginMan
             continue;
         }
         let safe_rel = validate_zip_entry_path(&raw_name)?;
-        total_uncompressed = total_uncompressed.saturating_add(entry.size());
-        if total_uncompressed > MAX_PACKAGE_BYTES {
-            let _ = fs::remove_dir_all(dest_dir);
+        let remaining = MAX_PACKAGE_BYTES.saturating_sub(total_written);
+        if remaining == 0 {
             return Err(format!(
                 "package exceeds max uncompressed size ({MAX_PACKAGE_BYTES} bytes)"
             ));
@@ -152,7 +231,14 @@ pub fn extract_mtdplug_zip(zip_path: &Path, dest_dir: &Path) -> Result<PluginMan
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut out = File::create(&target).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut out)
+            .map_err(|e| e.to_string())?;
+        total_written = total_written.saturating_add(copied);
+        if total_written > MAX_PACKAGE_BYTES {
+            return Err(format!(
+                "package exceeds max uncompressed size ({MAX_PACKAGE_BYTES} bytes)"
+            ));
+        }
     }
 
     // Handle optional single wrapping top-level folder inside ZIP
@@ -177,23 +263,18 @@ pub fn extract_mtdplug_zip(zip_path: &Path, dest_dir: &Path) -> Result<PluginMan
 
     let manifest_path = dest_dir.join("manifest.json");
     if !manifest_path.is_file() {
-        let _ = fs::remove_dir_all(dest_dir);
         return Err("package missing manifest.json".to_string());
     }
     let raw_manifest = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
     let manifest = PluginManifest::from_json_str(&raw_manifest).map_err(|e| e.to_string())?;
 
     if let Some(ref main_rel) = manifest.main {
-        let main_path = dest_dir.join(main_rel);
-        if !main_path.is_file() {
-            let _ = fs::remove_dir_all(dest_dir);
+        if !dest_dir.join(main_rel).is_file() {
             return Err(format!("package missing main script '{main_rel}'"));
         }
     }
     if let Some(ref theme_rel) = manifest.theme {
-        let theme_path = dest_dir.join(theme_rel);
-        if !theme_path.is_file() {
-            let _ = fs::remove_dir_all(dest_dir);
+        if !dest_dir.join(theme_rel).is_file() {
             return Err(format!("package missing theme CSS '{theme_rel}'"));
         }
     }
@@ -204,18 +285,19 @@ pub fn extract_mtdplug_zip(zip_path: &Path, dest_dir: &Path) -> Result<PluginMan
 /// Converts a GitHub repo URL, `/tree/<branch>/<subdir>` URL, or direct descriptor URL
 /// into candidate raw `mt5tickdesk-plugin.json` descriptor URL(s).
 pub fn resolve_descriptor_urls(input: &str) -> Result<Vec<String>, String> {
-    let trimmed = input.trim().trim_end_matches('/');
-    if !trimmed.starts_with("https://") {
-        return Err("plugin URL must use HTTPS (https://...)".to_string());
-    }
-    if trimmed.ends_with(".mtdplug") || trimmed.ends_with(".zip") {
+    let parsed = parse_strict_https_url(input)?;
+    let trimmed = parsed.as_str().trim_end_matches('/');
+    let path = parsed.path().trim_end_matches('/');
+
+    if path.ends_with(".mtdplug") || path.ends_with(".zip") || path.ends_with("mt5tickdesk-plugin.json") {
         return Ok(vec![trimmed.to_string()]);
     }
-    if trimmed.ends_with("mt5tickdesk-plugin.json") {
-        return Ok(vec![trimmed.to_string()]);
-    }
-    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
-        let parts: Vec<&str> = rest.split('/').collect();
+    if parsed
+        .host_str()
+        .map(|h| h.eq_ignore_ascii_case("github.com"))
+        .unwrap_or(false)
+    {
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         if parts.len() >= 4 && parts[2] == "tree" {
             let owner = parts[0];
             let repo = parts[1].trim_end_matches(".git");
@@ -229,7 +311,7 @@ pub fn resolve_descriptor_urls(input: &str) -> Result<Vec<String>, String> {
                 "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{sub}mt5tickdesk-plugin.json"
             )]);
         }
-        if parts.len() == 2 {
+        if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
             let owner = parts[0];
             let repo = parts[1].trim_end_matches(".git");
             return Ok(vec![
@@ -241,17 +323,28 @@ pub fn resolve_descriptor_urls(input: &str) -> Result<Vec<String>, String> {
     Err("unsupported URL: provide a GitHub repo URL, /tree/<branch>/<subdir>, mt5tickdesk-plugin.json, or .mtdplug URL".to_string())
 }
 
-/// Downloads an HTTPS URL securely to `dest_part_path` using OS `curl` (no shell, token via stdin config).
-/// Guarantees `dest_part_path` is deleted if download fails (offline-proof!).
+fn build_curl_pat_config(url: &Url, pat_token: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw_tok) = pat_token.filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let tok = validate_pat_token(raw_tok)?;
+    if !should_send_pat(url) {
+        return Ok(None);
+    }
+    Ok(Some(format!("header = \"Authorization: Bearer {tok}\"\n")))
+}
+
+/// Downloads an HTTPS URL securely to `dest_part_path` using OS `curl`.
+/// Authorization header is sent ONLY to exact GitHub allowlisted hosts, never interpolated unsafely.
 pub fn download_https_to_file(
     url: &str,
     dest_part_path: &Path,
     max_bytes: u64,
     pat_token: Option<&str>,
 ) -> Result<u64, String> {
-    if !url.starts_with("https://") {
-        return Err("refusing non-HTTPS URL".to_string());
-    }
+    let parsed = parse_strict_https_url(url)?;
+    let cfg_stdin = build_curl_pat_config(&parsed, pat_token)?;
+
     if let Some(parent) = dest_part_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -265,7 +358,11 @@ pub fn download_https_to_file(
         "--location",
         "--proto",
         "=https",
+        "--proto-redir",
+        "=https",
         "--tlsv1.2",
+        "--max-redirs",
+        "5",
         "--max-time",
         "45",
         "--max-filesize",
@@ -273,12 +370,10 @@ pub fn download_https_to_file(
         "--output",
     ])
     .arg(dest_part_path)
-    .arg(url);
+    .arg(parsed.as_str());
 
-    let mut cfg_stdin = None;
-    if let Some(tok) = pat_token.filter(|t| !t.trim().is_empty()) {
+    if cfg_stdin.is_some() {
         cmd.args(["--config", "-"]);
-        cfg_stdin = Some(format!("header = \"Authorization: Bearer {tok}\"\n"));
         cmd.stdin(Stdio::piped());
     }
     cmd.stdout(Stdio::null());
@@ -288,7 +383,9 @@ pub fn download_https_to_file(
         .spawn()
         .map_err(|e| format!("failed to invoke curl for HTTPS download: {e}"))?;
     if let (Some(cfg), Some(mut stdin)) = (cfg_stdin, child.stdin.take()) {
-        let _ = stdin.write_all(cfg.as_bytes());
+        stdin
+            .write_all(cfg.as_bytes())
+            .map_err(|e| format!("failed to pass curl auth config: {e}"))?;
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
@@ -325,6 +422,9 @@ pub fn fetch_descriptor(
                 let _ = fs::remove_file(&tmp_file);
                 let desc: PluginPackageDescriptor =
                     serde_json::from_str(&text).map_err(|e| format!("invalid descriptor JSON: {e}"))?;
+                if !is_valid_plugin_id(&desc.id) {
+                    return Err(format!("descriptor contains invalid plugin id '{}'", desc.id));
+                }
                 return Ok((desc, cand));
             }
             Err(e) => {
@@ -335,15 +435,76 @@ pub fn fetch_descriptor(
     Err(last_err)
 }
 
+/// Inspects a downloaded `.mtdplug` archive's real `manifest.json` after verifying SHA-256
+/// without modifying `plugins/`.
+pub fn inspect_mtdplug_manifest(
+    zip_path: &Path,
+    expected_sha256: Option<&str>,
+    require_sha256: bool,
+    expected_id: Option<&str>,
+    staging_dir: &Path,
+) -> Result<PluginManifest, String> {
+    if let Some(exp_id) = expected_id {
+        if !is_valid_plugin_id(exp_id) {
+            return Err(format!("invalid plugin id '{exp_id}'"));
+        }
+    }
+    let mut raw_bytes = Vec::new();
+    File::open(zip_path)
+        .map_err(|e| format!("open .mtdplug failed: {e}"))?
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| e.to_string())?;
+    if raw_bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err("package exceeds 20 MiB limit".to_string());
+    }
+    let exp_opt = expected_sha256.filter(|s| !s.trim().is_empty());
+    if require_sha256 && exp_opt.is_none() {
+        return Err("remote plugin install requires a 64-hex SHA-256 digest".to_string());
+    }
+    if let Some(exp) = exp_opt {
+        let exp_norm = validate_sha256_hex(exp)?;
+        let actual = sha256_hex(&raw_bytes);
+        if actual != exp_norm {
+            return Err(format!("SHA-256 mismatch: expected {exp_norm}, got {actual}"));
+        }
+    }
+
+    let probe_dir = staging_dir.join(format!("inspect-{}", std::process::id()));
+    let manifest = extract_mtdplug_zip(zip_path, &probe_dir)?;
+    let _ = fs::remove_dir_all(&probe_dir);
+    if let Some(exp_id) = expected_id {
+        if manifest.id != exp_id {
+            return Err(format!(
+                "package id '{}' does not match expected '{exp_id}'",
+                manifest.id
+            ));
+        }
+    }
+    Ok(manifest)
+}
+
 /// Begins a transactional atomic install/update from a local `.mtdplug` archive.
-/// Caller MUST invoke `commit_update(&plugins_dir, &tx)` on health-probe success,
-/// or `rollback_update(&plugins_dir, &tx)` on activation failure!
 pub fn stage_and_swap_mtdplug(
     plugins_dir: &Path,
     zip_path: &Path,
     expected_sha256: Option<&str>,
     expected_id: Option<&str>,
 ) -> Result<(PluginManifest, PendingUpdateTx), String> {
+    stage_and_swap_mtdplug_ex(plugins_dir, zip_path, expected_sha256, false, expected_id)
+}
+
+pub fn stage_and_swap_mtdplug_ex(
+    plugins_dir: &Path,
+    zip_path: &Path,
+    expected_sha256: Option<&str>,
+    require_sha256: bool,
+    expected_id: Option<&str>,
+) -> Result<(PluginManifest, PendingUpdateTx), String> {
+    if let Some(exp_id) = expected_id {
+        if !is_valid_plugin_id(exp_id) {
+            return Err(format!("invalid plugin id '{exp_id}'"));
+        }
+    }
     let mut raw_bytes = Vec::new();
     File::open(zip_path)
         .map_err(|e| format!("open .mtdplug failed: {e}"))?
@@ -353,10 +514,15 @@ pub fn stage_and_swap_mtdplug(
         return Err("package exceeds 20 MiB limit".to_string());
     }
 
-    if let Some(exp) = expected_sha256.filter(|s| !s.trim().is_empty()) {
+    let exp_opt = expected_sha256.filter(|s| !s.trim().is_empty());
+    if require_sha256 && exp_opt.is_none() {
+        return Err("remote plugin install requires a 64-hex SHA-256 digest".to_string());
+    }
+    if let Some(exp) = exp_opt {
+        let exp_norm = validate_sha256_hex(exp)?;
         let actual = sha256_hex(&raw_bytes);
-        if !actual.eq_ignore_ascii_case(exp.trim()) {
-            return Err(format!("SHA-256 mismatch: expected {exp}, got {actual}"));
+        if actual != exp_norm {
+            return Err(format!("SHA-256 mismatch: expected {exp_norm}, got {actual}"));
         }
     }
 
@@ -388,7 +554,7 @@ pub fn stage_and_swap_mtdplug(
             }
         }
         let rb = rollback_root.join(format!(
-            "{}-{}",
+            "{}__{}",
             manifest.id,
             old_version.as_deref().unwrap_or("prev")
         ));
@@ -400,7 +566,6 @@ pub fn stage_and_swap_mtdplug(
     }
 
     if let Err(e) = fs::rename(&stage_dir, &target_dir) {
-        // Restore immediately if swap itself failed
         if let Some(ref rb) = rollback_dir {
             let _ = fs::rename(rb, &target_dir);
         }
@@ -417,7 +582,6 @@ pub fn stage_and_swap_mtdplug(
     Ok((manifest, tx))
 }
 
-/// Self-cleans the old rollback folder after health-probe activation succeeds!
 pub fn commit_update(plugins_dir: &Path, tx: &PendingUpdateTx) {
     if let Some(ref rb) = tx.rollback_dir {
         let p = Path::new(rb);
@@ -431,7 +595,6 @@ pub fn commit_update(plugins_dir: &Path, tx: &PendingUpdateTx) {
     }
 }
 
-/// Restores the previous plugin version from `.rollback/` when health-probe activation fails.
 pub fn rollback_update(plugins_dir: &Path, tx: &PendingUpdateTx) -> Result<(), String> {
     let target_dir = plugins_dir.join(&tx.plugin_id);
     if let Some(ref rb_str) = tx.rollback_dir {
@@ -463,16 +626,24 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
                 let p = ent.path();
                 if p.is_dir() {
                     let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if let Some((pid, _ver)) = fname.rsplit_once('-') {
-                        let target = plugins_dir.join(pid);
-                        if !target.exists() {
-                            if fs::rename(&p, &target).is_ok() {
-                                notes.push(format!("recovered interrupted plugin '{pid}' from rollback"));
-                            }
-                        } else {
-                            let _ = fs::remove_dir_all(&p);
-                            notes.push(format!("removed stale rollback directory for '{pid}'"));
+                    let pid = if let Some((id, _ver)) = fname.split_once("__") {
+                        id
+                    } else if let Some((id, _ver)) = fname.rsplit_once('-') {
+                        id
+                    } else {
+                        continue;
+                    };
+                    if !is_valid_plugin_id(pid) {
+                        continue;
+                    }
+                    let target = plugins_dir.join(pid);
+                    if !target.exists() {
+                        if fs::rename(&p, &target).is_ok() {
+                            notes.push(format!("recovered interrupted plugin '{pid}' from rollback"));
                         }
+                    } else {
+                        let _ = fs::remove_dir_all(&p);
+                        notes.push(format!("removed stale rollback directory for '{pid}'"));
                     }
                 }
             }
@@ -482,26 +653,29 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
     notes
 }
 
-/// Caches a local or remote HTTPS plugin icon into `<app_data>/icon-cache/<plugin_id>.<ext>`.
 pub fn cache_plugin_icon(
     icon_cache_dir: &Path,
     plugin_dir: &Path,
     plugin_id: &str,
     icon_ref: &str,
 ) -> Option<PathBuf> {
-    if icon_ref.trim().is_empty() {
+    if icon_ref.trim().is_empty() || !is_valid_plugin_id(plugin_id) {
         return None;
     }
     let _ = fs::create_dir_all(icon_cache_dir);
     if !icon_ref.starts_with("https://") {
-        let local = plugin_dir.join(icon_ref);
+        let local = cleanreplay_core::seams::safe_join_relative(plugin_dir, icon_ref).ok()?;
         if local.is_file() {
             return Some(local);
         }
         return None;
     }
-    let ext = if icon_ref.to_ascii_lowercase().ends_with(".png") {
+    let parsed = parse_strict_https_url(icon_ref).ok()?;
+    let path_lc = parsed.path().to_ascii_lowercase();
+    let ext = if path_lc.ends_with(".png") {
         "png"
+    } else if path_lc.ends_with(".jpg") || path_lc.ends_with(".jpeg") {
+        "jpg"
     } else {
         "svg"
     };
@@ -510,11 +684,87 @@ pub fn cache_plugin_icon(
         return Some(dst);
     }
     let part = icon_cache_dir.join(format!("{plugin_id}.{ext}.part"));
-    if download_https_to_file(icon_ref, &part, MAX_ICON_BYTES, None).is_ok() {
+    if download_https_to_file(parsed.as_str(), &part, MAX_ICON_BYTES, None).is_ok() {
         let _ = fs::rename(&part, &dst);
         if dst.is_file() {
             return Some(dst);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn test_pat_host_allowlist_and_injection_rejection() {
+        let gh = parse_strict_https_url("https://github.com/org/repo").unwrap();
+        let api = parse_strict_https_url("https://api.github.com/repos/org/repo").unwrap();
+        let raw = parse_strict_https_url("https://raw.githubusercontent.com/org/repo/main/a.json").unwrap();
+        let evil1 = parse_strict_https_url("https://evil.example/a.mtdplug").unwrap();
+        let evil2 = parse_strict_https_url("https://github.com.evil.example/a.mtdplug").unwrap();
+        let evil3 = parse_strict_https_url("https://raw.githubusercontent.com.evil/x").unwrap();
+
+        assert!(should_send_pat(&gh));
+        assert!(should_send_pat(&api));
+        assert!(should_send_pat(&raw));
+        assert!(!should_send_pat(&evil1));
+        assert!(!should_send_pat(&evil2));
+        assert!(!should_send_pat(&evil3));
+
+        assert!(build_curl_pat_config(&evil1, Some("ghp_valid123")).unwrap().is_none());
+        assert!(build_curl_pat_config(&evil2, Some("ghp_valid123")).unwrap().is_none());
+        assert!(build_curl_pat_config(&gh, Some("ghp_valid123")).unwrap().is_some());
+
+        // Curl config injection payloads
+        assert!(validate_pat_token("tok\noutput = /tmp/pwn").is_err());
+        assert!(validate_pat_token("tok\r\nheader = x").is_err());
+        assert!(validate_pat_token("tok\" quote").is_err());
+        assert!(validate_pat_token("tok\\slash").is_err());
+        assert!(parse_strict_https_url("http://github.com/org/repo").is_err());
+        assert!(parse_strict_https_url("https://user:pass@github.com/org/repo").is_err());
+    }
+
+    #[test]
+    fn test_invalid_expected_id_and_sha256_rejected() {
+        let tmp = std::env::temp_dir().join(format!("cr_pkg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let dummy = tmp.join("dummy.mtdplug");
+        fs::write(&dummy, b"not-a-zip").unwrap();
+
+        for bad in ["../x", "C:\\Windows\\x", "a\\b", "a/b", "", "BadID"] {
+            assert!(stage_and_swap_mtdplug_ex(&tmp, &dummy, None, false, Some(bad)).is_err());
+        }
+        assert!(stage_and_swap_mtdplug_ex(&tmp, &dummy, None, true, Some("valid-id")).is_err());
+        assert!(validate_sha256_hex("deadbeef").is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_extract_zip_entry_count_cap() {
+        let tmp = std::env::temp_dir().join(format!("cr_zip_cap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let zip_path = tmp.join("many.mtdplug");
+        let dest = tmp.join("out");
+
+        let mut buf = Cursor::new(Vec::<u8>::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            for i in 0..(MAX_ZIP_ENTRIES + 5) {
+                zw.start_file(format!("f{i}.txt"), opts).unwrap();
+                zw.write_all(b"x").unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        fs::write(&zip_path, buf.into_inner()).unwrap();
+        assert!(extract_mtdplug_zip(&zip_path, &dest).is_err());
+        assert!(!dest.exists(), "staging dest must be removed on extraction error");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

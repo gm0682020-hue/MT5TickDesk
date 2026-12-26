@@ -19,8 +19,10 @@ use crate::trace::TraceSpan;
 use crate::win32_anchor::{apply_window_anchor, clamp_rect_to_monitors, AnchorResult, ScreenRect};
 use crate::workspace::{SavePluginsConfig, WorkspaceBackupEntry, WorkspaceSaveSummary, WorkspaceStatusDto};
 use crate::plugin_pkg::{
-    cache_plugin_icon, commit_update, download_https_to_file, fetch_descriptor, rollback_update,
-    stage_and_swap_mtdplug, RemoteInstallPreview, MAX_PACKAGE_BYTES,
+    cache_plugin_icon, commit_update, download_https_to_file, fetch_descriptor,
+    inspect_mtdplug_manifest, is_high_risk_permission, parse_strict_https_url, rollback_update,
+    stage_and_swap_mtdplug, stage_and_swap_mtdplug_ex, validate_sha256_hex, RemoteInstallPreview,
+    MAX_PACKAGE_BYTES,
 };
 use cleanreplay_plugins::inspector::MemoryGovernorSnapshot;
 
@@ -1429,21 +1431,60 @@ pub async fn plugin_preview_remote(
     let manifests_copy = state.shared.manifests.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (desc, source_url) = fetch_descriptor(&url, &staging, pat_token.as_deref())?;
-        let pkg_url = desc
+        let pkg_url_raw = desc
             .package_url
             .clone()
             .ok_or_else(|| "descriptor missing packageUrl (.mtdplug asset)".to_string())?;
-        if !pkg_url.starts_with("https://") {
-            return Err("packageUrl must use HTTPS".to_string());
-        }
+        let parsed_pkg = parse_strict_https_url(&pkg_url_raw)?;
+        let sha_raw = desc
+            .sha256
+            .clone()
+            .ok_or_else(|| "remote descriptor must provide a 64-hex sha256 digest".to_string())?;
+        let sha256 = validate_sha256_hex(&sha_raw)?;
+
+        // Download & verify real archive manifest permissions BEFORE user confirms install
+        let preview_part = staging.join(format!("{}.preview.mtdplug.part", desc.id));
+        download_https_to_file(
+            parsed_pkg.as_str(),
+            &preview_part,
+            MAX_PACKAGE_BYTES,
+            pat_token.as_deref(),
+        )?;
+        let manifest_res = inspect_mtdplug_manifest(
+            &preview_part,
+            Some(&sha256),
+            true,
+            Some(&desc.id),
+            &staging,
+        );
+        let _ = fs::remove_file(&preview_part);
+        let manifest = manifest_res?;
+
         let installed = manifests_copy.get(&desc.id);
         let is_update = installed.is_some();
         let installed_version = installed.map(|m| m.version.clone());
+        let installed_perms: std::collections::BTreeSet<String> = installed
+            .map(|m| m.permissions.iter().map(|p| p.as_str().to_string()).collect())
+            .unwrap_or_default();
+        let mut new_permissions = Vec::new();
+        let mut high_risk_permissions = Vec::new();
+        for p in &manifest.permissions {
+            let ps = p.as_str().to_string();
+            if !installed_perms.contains(&ps) {
+                if is_high_risk_permission(&ps) {
+                    high_risk_permissions.push(ps.clone());
+                }
+                new_permissions.push(ps);
+            }
+        }
         Ok(RemoteInstallPreview {
             descriptor: desc,
             source_url,
-            package_url: pkg_url,
-            new_permissions: Vec::new(),
+            package_url: parsed_pkg.to_string(),
+            sha256,
+            integrity_note: "SHA-256 from the same source verifies file integrity only, not publisher identity.".to_string(),
+            new_permissions,
+            high_risk_permissions,
             is_update,
             installed_version,
         })
@@ -1459,30 +1500,87 @@ pub async fn plugin_install_remote(
     expected_id: String,
     expected_sha256: Option<String>,
     pat_token: Option<String>,
+    approved_permissions: Option<Vec<String>>,
 ) -> Result<PluginInspectorSnapshot, String> {
+    if !cleanreplay_plugins::manifest::is_valid_plugin_id(&expected_id) {
+        return Err(format!("invalid plugin id '{expected_id}'"));
+    }
+    let sha_req = expected_sha256
+        .as_deref()
+        .ok_or_else(|| "remote plugin install requires a 64-hex SHA-256 digest".to_string())?;
+    let sha_norm = validate_sha256_hex(sha_req)?;
+    let parsed_pkg = parse_strict_https_url(&package_url)?;
+
     let plugins_dir = state.shared.plugins_dir.clone();
     let staging = plugins_dir.join(".staging");
     let part_file = staging.join(format!("{expected_id}.mtdplug.part"));
+    let installed_perms: std::collections::BTreeSet<String> = state
+        .shared
+        .manifests
+        .lock()
+        .unwrap()
+        .get(&expected_id)
+        .map(|m| m.permissions.iter().map(|p| p.as_str().to_string()).collect())
+        .unwrap_or_default();
 
-    let downloaded = tauri::async_runtime::spawn_blocking(move || {
-        download_https_to_file(&package_url, &part_file, MAX_PACKAGE_BYTES, pat_token.as_deref())?;
-        Ok::<PathBuf, String>(part_file)
+    let part_clone = part_file.clone();
+    let sha_clone = sha_norm.clone();
+    let exp_id_clone = expected_id.clone();
+    let staging_clone = staging.clone();
+    let downloaded_manifest = tauri::async_runtime::spawn_blocking(move || {
+        download_https_to_file(
+            parsed_pkg.as_str(),
+            &part_clone,
+            MAX_PACKAGE_BYTES,
+            pat_token.as_deref(),
+        )?;
+        let m = inspect_mtdplug_manifest(
+            &part_clone,
+            Some(&sha_clone),
+            true,
+            Some(&exp_id_clone),
+            &staging_clone,
+        );
+        if m.is_err() {
+            let _ = fs::remove_file(&part_clone);
+        }
+        m
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    let (manifest, tx) = match stage_and_swap_mtdplug(
+    // Require explicit approval for any newly requested permissions before swapping/activating
+    let approved_set: std::collections::BTreeSet<String> = approved_permissions
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let unapproved: Vec<String> = downloaded_manifest
+        .permissions
+        .iter()
+        .map(|p| p.as_str().to_string())
+        .filter(|p| !installed_perms.contains(p) && !approved_set.contains(p))
+        .collect();
+    if !unapproved.is_empty() {
+        let _ = fs::remove_file(&part_file);
+        return Err(format!(
+            "explicit permission approval required before activating: {}",
+            unapproved.join(", ")
+        ));
+    }
+
+    let (manifest, tx) = match stage_and_swap_mtdplug_ex(
         &plugins_dir,
-        &downloaded,
-        expected_sha256.as_deref(),
+        &part_file,
+        Some(&sha_norm),
+        true,
         Some(&expected_id),
     ) {
         Ok(res) => {
-            let _ = fs::remove_file(&downloaded);
+            let _ = fs::remove_file(&part_file);
             res
         }
         Err(e) => {
-            let _ = fs::remove_file(&downloaded);
+            let _ = fs::remove_file(&part_file);
             return Err(e);
         }
     };

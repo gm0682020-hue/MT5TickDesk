@@ -57,9 +57,20 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
   const [remoteUrl, setRemoteUrl] = useState('');
   const [remotePat, setRemotePat] = useState('');
   const [remotePreview, setRemotePreview] = useState<RemoteInstallPreview | null>(null);
+  const [remotePermsApproved, setRemotePermsApproved] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteErr, setRemoteErr] = useState<string | null>(null);
   const remoteDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const safeHttpsUrl = (raw?: string | null): string | null => {
+    if (!raw) return null;
+    try {
+      const u = new URL(raw.trim());
+      return u.protocol === 'https:' ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  };
 
   // Capability confirmation modal state
   const [pendingEnable, setPendingEnable] = useState<PluginSummaryDto | null>(null);
@@ -227,6 +238,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
         remoteUrl.trim(),
         remotePat.trim() || undefined
       );
+      setRemotePermsApproved(prev.newPermissions.length === 0);
       setRemotePreview(prev);
     } catch (err) {
       setRemoteErr(err instanceof Error ? err.message : String(err));
@@ -237,19 +249,25 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
   const handleConfirmRemoteInstall = async () => {
     if (!remotePreview) return;
+    if (remotePreview.newPermissions.length > 0 && !remotePermsApproved) {
+      setRemoteErr('Please review and approve the new permissions before installing.');
+      return;
+    }
     setRemoteBusy(true);
     setRemoteErr(null);
     try {
       const snap = await ipc.pluginInstallRemote({
         packageUrl: remotePreview.packageUrl,
         expectedId: remotePreview.descriptor.id,
-        expectedSha256: remotePreview.descriptor.sha256 ?? undefined,
+        expectedSha256: remotePreview.sha256,
         patToken: remotePat.trim() || undefined,
+        approvedPermissions: remotePermsApproved ? remotePreview.newPermissions : [],
       });
       setRemoteModalOpen(false);
       setRemoteUrl('');
       setRemotePat('');
       setRemotePreview(null);
+      setRemotePermsApproved(false);
       setStatusMsg(`Installed/Updated ${snap.name} v${snap.version}`);
       window.setTimeout(() => setStatusMsg(null), 3500);
       await onRefreshPlugins();
@@ -542,9 +560,9 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {selectedPlugin.repository && (
+                        {safeHttpsUrl(selectedPlugin.repository) && (
                           <a
-                            href={selectedPlugin.repository}
+                            href={safeHttpsUrl(selectedPlugin.repository)!}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-ink)]"
@@ -841,7 +859,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
               </div>
             )}
             {remotePreview && (
-              <div className="p-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] text-xs space-y-1">
+              <div className="p-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] text-xs space-y-2">
                 <div className="font-semibold text-[var(--cr-ink)]">
                   {remotePreview.descriptor.name} v{remotePreview.descriptor.version}
                   {remotePreview.isUpdate && remotePreview.installedVersion
@@ -851,8 +869,47 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 <div className="text-[11px] font-mono text-[var(--cr-muted)]">
                   License: {remotePreview.descriptor.license || 'unspecified'} · ID: {remotePreview.descriptor.id}
                 </div>
+                <div className="text-[10px] font-mono text-[var(--cr-muted)] break-all">
+                  SHA-256: {remotePreview.sha256}
+                </div>
+                <div className="text-[11px] text-[var(--cr-ink-secondary)]">
+                  {remotePreview.integrityNote}
+                </div>
                 {remotePreview.descriptor.description && (
                   <p className="text-[var(--cr-ink-secondary)]">{remotePreview.descriptor.description}</p>
+                )}
+                {remotePreview.newPermissions.length > 0 && (
+                  <div className="p-2 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] space-y-1.5">
+                    <div className="font-semibold text-[11px] text-[var(--cr-ink)]">
+                      New permissions requested ({remotePreview.newPermissions.length}):
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {remotePreview.newPermissions.map((perm) => {
+                        const isHigh = remotePreview.highRiskPermissions.includes(perm);
+                        return (
+                          <span
+                            key={perm}
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                              isHigh
+                                ? 'bg-[var(--cr-sl-bg)] text-[var(--cr-sl)]'
+                                : 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink-secondary)]'
+                            }`}
+                          >
+                            {perm}{isHigh ? ' (high-risk)' : ''}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    <label className="flex items-start gap-2 pt-1 text-[11px] text-[var(--cr-ink)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={remotePermsApproved}
+                        onChange={(e) => setRemotePermsApproved(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>I reviewed and approve these permissions for this plugin.</span>
+                    </label>
+                  </div>
                 )}
               </div>
             )}
@@ -870,12 +927,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                   disabled={remoteBusy}
                   className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
-                  {remoteBusy ? 'Checking...' : 'Fetch Descriptor'}
+                  {remoteBusy ? 'Checking...' : 'Fetch & Inspect'}
                 </button>
               ) : (
                 <button
                   type="button"
-                  disabled={remoteBusy}
+                  disabled={remoteBusy || (remotePreview.newPermissions.length > 0 && !remotePermsApproved)}
                   onClick={() => void handleConfirmRemoteInstall()}
                   className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer disabled:opacity-50"
                 >

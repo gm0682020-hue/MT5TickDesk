@@ -273,7 +273,10 @@ export interface RemoteInstallPreview {
   };
   sourceUrl: string;
   packageUrl: string;
+  sha256: string;
+  integrityNote: string;
   newPermissions: string[];
+  highRiskPermissions: string[];
   isUpdate: boolean;
   installedVersion?: string | null;
 }

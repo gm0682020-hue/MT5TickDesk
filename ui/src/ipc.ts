@@ -512,8 +512,9 @@ export const ipc = {
   pluginInstallRemote: (params: {
     packageUrl: string;
     expectedId: string;
-    expectedSha256?: string;
+    expectedSha256: string;
     patToken?: string;
+    approvedPermissions?: string[];
   }) => tauriInvoke<PluginInspectorSnapshot>('plugin_install_remote', params),
   pluginIconDataUrl: (pluginId: string) =>
     tauriInvoke<string | null>('plugin_icon_data_url', { pluginId }),

@@ -665,17 +665,28 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {activePlugin?.repository && (
-                      <a
-                        key={`${activePlugin.id}:${activePlugin.repository}`}
-                        href={activePlugin.repository}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] underline"
-                      >
-                        GitHub
-                      </a>
-                    )}
+                    {(() => {
+                      let safeRepo: string | null = null;
+                      if (activePlugin?.repository) {
+                        try {
+                          const u = new URL(activePlugin.repository.trim());
+                          if (u.protocol === 'https:') safeRepo = u.toString();
+                        } catch {
+                          safeRepo = null;
+                        }
+                      }
+                      return safeRepo ? (
+                        <a
+                          key={`${activePlugin!.id}:${safeRepo}`}
+                          href={safeRepo}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] underline"
+                        >
+                          GitHub
+                        </a>
+                      ) : null;
+                    })()}
                     <button
                       type="button"
                       onClick={() => onSelectTab('plugins')}
