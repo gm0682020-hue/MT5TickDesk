@@ -789,17 +789,25 @@ fn parse_token_seq(token: &str) -> Option<u64> {
     token.rsplit('_').next()?.parse::<u64>().ok()
 }
 
+fn is_windows_reserved_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamError> {
-    if rel_path.is_empty() || rel_path.contains('\0') {
+    if rel_path.is_empty() || rel_path.contains('\0') || rel_path.contains(':') {
         return Err(SeamError::PathTraversal(rel_path.to_string()));
     }
     // Reject absolute/UNC/drive-prefixed paths identically on Windows and POSIX
     // (std::path::Path on Linux does not classify `C:/...` or `C:\...` as absolute).
     let bytes = rel_path.as_bytes();
-    if bytes[0] == b'/'
-        || bytes[0] == b'\\'
-        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-    {
+    if bytes[0] == b'/' || bytes[0] == b'\\' {
         return Err(SeamError::PathTraversal(rel_path.to_string()));
     }
     let normalized = rel_path.replace('\\', "/");
@@ -813,6 +821,10 @@ pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamEr
     for comp in candidate.components() {
         match comp {
             Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                if s.ends_with('.') || s.ends_with(' ') || is_windows_reserved_name(&s) {
+                    return Err(SeamError::PathTraversal(rel_path.to_string()));
+                }
                 joined.push(part);
                 depth += 1;
             }
@@ -826,8 +838,42 @@ pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamEr
     if depth == 0 {
         return Err(SeamError::PathTraversal(rel_path.to_string()));
     }
+    verify_no_symlink_escape(root, &joined, rel_path)?;
     Ok(joined)
 }
+
+/// Ensures neither an existing target nor any existing ancestor resolves via symlink/junction
+/// outside `root`.
+fn verify_no_symlink_escape(root: &Path, target: &Path, raw: &str) -> Result<(), SeamError> {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Ok(());
+    };
+    let mut probe = target.to_path_buf();
+    while !probe.exists() && fs::symlink_metadata(&probe).is_err() {
+        if !probe.pop() {
+            break;
+        }
+    }
+    if probe.starts_with(root) || probe == root {
+        if let Ok(meta) = fs::symlink_metadata(&probe) {
+            if meta.file_type().is_symlink() {
+                let resolved = fs::canonicalize(&probe)
+                    .map_err(|_| SeamError::PathTraversal(raw.to_string()))?;
+                if !resolved.starts_with(&canon_root) {
+                    return Err(SeamError::PathTraversal(raw.to_string()));
+                }
+            }
+        }
+        if let Ok(canon_probe) = fs::canonicalize(&probe) {
+            if !canon_probe.starts_with(&canon_root) {
+                return Err(SeamError::PathTraversal(raw.to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn atomic_write_path(target: &Path, bytes: &[u8]) -> Result<(), SeamError> {
     if let Some(parent) = target.parent() {
@@ -835,20 +881,35 @@ pub fn atomic_write_path(target: &Path, bytes: &[u8]) -> Result<(), SeamError> {
             fs::create_dir_all(parent)?;
         }
     }
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err(SeamError::PathTraversal(target.display().to_string()));
+        }
+    }
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let tmp_path = target.with_file_name(format!(".{}.{}.tmp", file_name, std::process::id()));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = target.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        file_name,
+        std::process::id(),
+        seq
+    ));
 
-    {
+    let write_res = (|| -> Result<(), std::io::Error> {
         let mut f = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .open(&tmp_path)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SeamError::Io(e));
     }
 
     // Windows AV/indexer transient lock retry: 5x over 2, 4, 6, 8, 10 ms
@@ -874,15 +935,42 @@ fn collect_dir_entries(
     ext_filter: Option<&str>,
     out: &mut Vec<DirEntryInfo>,
 ) -> Result<(), SeamError> {
+    let mut visited = std::collections::HashSet::new();
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    visited.insert(canon_root.clone());
+    collect_dir_entries_inner(&canon_root, root, cur, recursive, ext_filter, 0, &mut visited, out)
+}
+
+fn collect_dir_entries_inner(
+    canon_root: &Path,
+    root: &Path,
+    cur: &Path,
+    recursive: bool,
+    ext_filter: Option<&str>,
+    depth: usize,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<DirEntryInfo>,
+) -> Result<(), SeamError> {
+    if depth > 32 {
+        return Ok(());
+    }
     for entry_res in fs::read_dir(cur)? {
         let entry = entry_res?;
         let path = entry.path();
-        let meta = entry.metadata()?;
-        let is_dir = meta.is_dir();
+        let sym_meta = fs::symlink_metadata(&path)?;
+        if sym_meta.file_type().is_symlink() {
+            // Never traverse symlinks/junctions during directory listing
+            continue;
+        }
+        let is_dir = sym_meta.is_dir();
 
         if is_dir {
             if recursive {
-                collect_dir_entries(root, &path, true, ext_filter, out)?;
+                let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if !canon.starts_with(canon_root) || !visited.insert(canon) {
+                    continue;
+                }
+                collect_dir_entries_inner(canon_root, root, &path, true, ext_filter, depth + 1, visited, out)?;
             } else {
                 let rel = path
                     .strip_prefix(root)
@@ -914,7 +1002,7 @@ fn collect_dir_entries(
             out.push(DirEntryInfo {
                 name: rel,
                 is_dir: false,
-                size: meta.len(),
+                size: sym_meta.len(),
             });
         }
     }
@@ -1010,6 +1098,30 @@ mod tests {
         ));
         assert!(matches!(
             reg.read_in_dir(&dtok, "sub\\..\\..\\escape.txt"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "CON", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "sub/NUL.txt", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "foo:stream", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "foo::$DATA", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "trailing.", b"bad"),
+            Err(SeamError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            reg.write_atomic_in_dir(&dtok, "trailing ", b"bad"),
             Err(SeamError::PathTraversal(_))
         ));
         assert!(matches!(

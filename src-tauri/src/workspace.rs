@@ -45,6 +45,15 @@ fn sanitize_slug(name: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed.contains("..") {
         return Err("invalid save/template name".to_string());
     }
+    let stem = trimmed.split('.').next().unwrap_or(&trimmed).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        return Err("reserved Windows device name not allowed".to_string());
+    }
     Ok(trimmed.chars().take(64).collect())
 }
 
