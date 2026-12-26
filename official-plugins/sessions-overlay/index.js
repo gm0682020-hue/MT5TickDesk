@@ -3,16 +3,17 @@ function hmsToMin(hms) {
   return (p[0] || 0) * 60 + (p[1] || 0);
 }
 
-function activeSessionsAt(ctx, utcSec) {
-  const tyo = hmsToMin(ctx.tz.convert(utcSec, "Asia/Tokyo").time_hms);
-  const lon = hmsToMin(ctx.tz.convert(utcSec, "Europe/London").time_hms);
-  const ny = hmsToMin(ctx.tz.convert(utcSec, "America/New_York").time_hms);
-
-  const list = [];
-  if (tyo >= 540 && tyo < 1080) list.push({ id: "asia", name: "Asia", remMin: 1080 - tyo, color: "#6B7280" });
-  if (lon >= 480 && lon < 990) list.push({ id: "london", name: "London", remMin: 990 - lon, color: "#047857" });
-  if (ny >= 480 && ny < 1020) list.push({ id: "ny", name: "NY", remMin: 1020 - ny, color: "#B45309" });
-  return list;
+/** Finds exact UTC epoch for `localTodMin` on `dateIso` in an IANA zone (DST-aware). */
+function ianaTodToUtc(ctx, dateIso, ianaZone, localTodMin) {
+  const parts = String(dateIso).split("-").map(Number);
+  const baseUtc = Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2], 0, 0, 0) / 1000) + localTodMin * 60;
+  const c1 = ctx.tz.convert(baseUtc, ianaZone);
+  let utc = baseUtc - (c1.offset_minutes || 0) * 60;
+  const c2 = ctx.tz.convert(utc, ianaZone);
+  if (hmsToMin(c2.time_hms) !== localTodMin || c2.offset_minutes !== c1.offset_minutes) {
+    utc = baseUtc - (c2.offset_minutes || 0) * 60;
+  }
+  return utc;
 }
 
 export default function apply(ctx) {
@@ -32,18 +33,16 @@ export default function apply(ctx) {
     const cur = projectUtc(utcSec);
     if (drawLines && cur.date_iso !== lastDayKey) {
       lastDayKey = cur.date_iso;
-      const parts = cur.date_iso.split("-").map(Number);
-      const dayMidnightUtc = Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 1000);
       const markers = [
-        { id: "asia", label: "Asia Open", chartSec: projectUtc(dayMidnightUtc).chart_sec, color: "#6B7280" },
-        { id: "london", label: "London Open", chartSec: projectUtc(dayMidnightUtc + 8 * 3600).chart_sec, color: "#047857" },
-        { id: "ny", label: "NY Open", chartSec: projectUtc(dayMidnightUtc + 13 * 3600).chart_sec, color: "#B45309" }
+        { id: "asia", label: "Asia Open (09:00 JST)", utcSec: ianaTodToUtc(ctx, cur.date_iso, "Asia/Tokyo", 9 * 60), color: "#6B7280" },
+        { id: "london", label: "London Open (08:00 LDN)", utcSec: ianaTodToUtc(ctx, cur.date_iso, "Europe/London", 8 * 60), color: "#047857" },
+        { id: "ny", label: "NY Open (08:00 NY)", utcSec: ianaTodToUtc(ctx, cur.date_iso, "America/New_York", 8 * 60), color: "#B45309" }
       ];
       for (const m of markers) {
         ctx.chart.setObject(ctx.pluginId, {
           id: m.id,
           type: "vline",
-          time_chart_sec: m.chartSec,
+          time_chart_sec: projectUtc(m.utcSec).chart_sec,
           color: m.color,
           style: "dot",
           width: 1,
@@ -68,7 +67,7 @@ export default function apply(ctx) {
         {
           kind: "checkbox",
           id: "sess-lines",
-          label: "Draw subtle Asia / London / NY open hairlines on MT5 chart",
+          label: "Draw subtle Asia / London / NY open hairlines on MT5 chart (DST-aware)",
           checked: drawLines,
           action: "toggle-lines"
         }
@@ -90,6 +89,11 @@ export default function apply(ctx) {
 
   ctx.on("tick.batch", (b) => updateAt(b ? b.last_utc_sec : 0));
   ctx.on("replay.state", (e) => updateAt(e ? e.utc_sec : 0));
+  ctx.on("timezone.changed", () => {
+    lastDayKey = null;
+    const snap = ctx.replay.state();
+    updateAt(snap ? snap.utc_sec : 0);
+  });
 
   ctx.effect(() => {
     renderSettings();

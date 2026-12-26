@@ -87,7 +87,15 @@ export default function apply(ctx) {
       const hideStartSec = targetTodSec - hideSec;
 
       let state = "PassedDay";
-      if (curTodSec < hideStartSec) {
+      if (hideStartSec < 0) {
+        // Hide window wraps past midnight (e.g. target 00:02 with 5m hide -> 23:57..00:02)
+        const wrappedStart = 86400 + hideStartSec;
+        if (curTodSec < targetTodSec || curTodSec >= wrappedStart) {
+          state = "HiddenPreTarget";
+        } else {
+          state = "ArmedVisible";
+        }
+      } else if (curTodSec < hideStartSec) {
         state = "ArmedVisible";
       } else if (curTodSec < targetTodSec) {
         state = "HiddenPreTarget";

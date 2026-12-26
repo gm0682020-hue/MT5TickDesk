@@ -2,7 +2,7 @@
   "id": "template-plugin",
   "name": "CleanReplay Plugin Template",
   "version": "1.0.0",
-  "apiVersion": "2.0",
+  "apiVersion": "2.1",
   "description": "Minimal starter template demonstrating Cordis DI, LIFO effects, declarative UI, and session hooks.",
   "author": "CleanReplay",
   "permissions": [

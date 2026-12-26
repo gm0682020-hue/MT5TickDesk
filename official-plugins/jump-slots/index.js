@@ -301,7 +301,11 @@ export default function apply(ctx) {
   ctx.on("session.restore", (plugins) => {
     const saved = plugins && plugins[ctx.pluginId];
     if (saved) {
-      if (Array.isArray(saved.slots)) slots = saved.slots;
+      if (Array.isArray(saved.slots)) {
+        slots = [...saved.slots].sort(
+          (a, b) => (parseTimeToSec(a.time) ?? 0) - (parseTimeToSec(b.time) ?? 0)
+        );
+      }
       if (typeof saved.autoPauseOnJump === "boolean") autoPauseOnJump = saved.autoPauseOnJump;
       if (typeof saved.nextDayFallbackWhenEmpty === "boolean") {
         nextDayFallbackWhenEmpty = saved.nextDayFallbackWhenEmpty;

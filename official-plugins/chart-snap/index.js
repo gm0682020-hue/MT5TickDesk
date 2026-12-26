@@ -23,7 +23,12 @@ function base64ToBytes(b64) {
 function makeStamp() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+  const ms = String(d.getUTCMilliseconds()).padStart(3, "0");
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}_${ms}`;
+}
+
+function safeFileSegment(s) {
+  return String(s || "SYMBOL").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 64) || "SYMBOL";
 }
 
 export default function apply(ctx) {
@@ -118,14 +123,14 @@ export default function apply(ctx) {
       return;
     }
     const pngBytes = base64ToBytes(trimmed);
-    const fname = `${sym}_${reason || "snap"}_${makeStamp()}`;
+    const fname = `${safeFileSegment(sym)}_${safeFileSegment(reason || "snap")}_${makeStamp()}`;
     let savedPath = "";
     try {
       if (ctx.workspace && typeof ctx.workspace.saveSnapshotPng === "function") {
         savedPath = ctx.workspace.saveSnapshotPng(fname, pngBytes);
       }
-    } catch (_e) {
-      ctx.notice("Select/create a save in Session & Bridge to store PNG snapshots");
+    } catch (e) {
+      ctx.notice(`Snapshot save failed: ${e && e.message ? e.message : "select a save first"}`);
       return;
     }
     snapIndex.push({

@@ -5,7 +5,6 @@
   <title>Quick Journal</title>
   <style>
     :root {
-      color-scheme: light;
       font-family: var(--cr-font-sans, "Plus Jakarta Sans", -apple-system, sans-serif);
       background: var(--cr-surface, #FFFFFF);
       color: var(--cr-ink, #111827);
@@ -278,11 +277,32 @@
       document.getElementById("editDlg").close();
     });
 
+    const isTextEl = (el) => {
+      if (!el) return false;
+      const tag = (el.tagName || "").toUpperCase();
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    window.addEventListener("focusin", (ev) => {
+      if (isTextEl(ev.target)) post({ type: "cr:focus", focused: true });
+    });
+    window.addEventListener("focusout", (ev) => {
+      if (isTextEl(ev.target)) post({ type: "cr:focus", focused: false });
+    });
+    window.addEventListener("blur", () => post({ type: "cr:focus", focused: false }));
+
+    function normEventKey(ev) {
+      if (ev.code && ev.code.startsWith("Key") && ev.code.length === 4) return ev.code.slice(3).toUpperCase();
+      if (ev.code && ev.code.startsWith("Digit") && ev.code.length === 6) return ev.code.slice(5);
+      if (ev.code === "Period") return ".";
+      if (ev.code === "Space") return "Space";
+      return ev.key;
+    }
+
     window.addEventListener("keydown", (ev) => {
       if (document.getElementById("editDlg").open) return;
-      const tag = (ev.target && ev.target.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
+      if (isTextEl(ev.target)) return;
+      const k = normEventKey(ev);
+      if (ev.ctrlKey && k.toLowerCase() === "z") {
         ev.preventDefault();
         post({ type: "undo" });
         return;
@@ -292,11 +312,12 @@
         post({ type: "hotkey", key: ev.key, ctrl: ev.ctrlKey, shift: ev.shiftKey, alt: ev.altKey });
         return;
       }
-      if (!ev.ctrlKey && !ev.altKey && ev.key.length === 1) {
-        post({ type: "hotkey", key: ev.key, ctrl: false, shift: ev.shiftKey, alt: false });
+      if (!ev.ctrlKey && !ev.altKey && k.length === 1) {
+        post({ type: "hotkey", key: k, ctrl: false, shift: ev.shiftKey, alt: false });
       }
     });
 
+    let lastDraftLevel = 0;
     window.addEventListener("message", (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
@@ -306,13 +327,20 @@
         }
       } else if (msg.type === "state") {
         view = msg.view;
-        // Mirror live keyboard FSM draft into corner journal controls immediately!
-        if (view && view.draft && view.draft.level > 0) {
-          if (view.draft.directionLabel) draft.direction = view.draft.directionLabel;
-          if (Array.isArray(view.draft.setupSegments)) {
-            draft.setups = view.draft.setupSegments.map((s) => s.label);
+        // Mirror live keyboard FSM draft into corner journal controls and clear on reset!
+        if (view && view.draft) {
+          if (view.draft.level > 0) {
+            draft.direction = view.draft.directionLabel || "";
+            draft.setups = Array.isArray(view.draft.setupSegments)
+              ? view.draft.setupSegments.map((s) => s.label)
+              : [];
+            draft.result = view.draft.resultLabel || "";
+          } else if (lastDraftLevel > 0) {
+            draft.direction = "";
+            draft.setups = [];
+            draft.result = "";
           }
-          if (view.draft.resultLabel) draft.result = view.draft.resultLabel;
+          lastDraftLevel = view.draft.level || 0;
         }
         render();
       } else if (msg.type === "requestSave") {

@@ -18,7 +18,7 @@ Options:
   --dry-run               Print planned actions without modifying any files
   --terminal-dir <path>   Target a specific MT5 terminal data directory
   --resources-dir <path>  Directory containing MT5TickDesk.ex5 & CleanReplayHelper.ex5
-  --app-path <path>       Optional CleanReplay binary path to write into install_path.txt
+  --app-path <path>       Deprecated (no-op): install_path.txt auto-launch is disabled for security
   --uninstall             Remove CleanReplay .ex5 bridge files (preserves sessions & accounts)
   -h, --help              Show this help message
 EOF
@@ -251,8 +251,9 @@ for term in $FOUND_LIST; do
       cp -f "$EX5_DIR/CleanReplayHelper.ex5" "$indicators_dst/CleanReplayHelper.ex5"
       rm -f "$experts_dst/MT5TickDeck.ex5" "$legacy_experts_dst/CleanReplayBridge.ex5"
       rmdir "$legacy_experts_dst" 2>/dev/null || true
+      rm -f "$common_cleanreplay/install_path.txt"
       if [ -n "$APP_PATH" ]; then
-        printf '%s' "$APP_PATH" > "$common_cleanreplay/install_path.txt"
+        printf '  note: --app-path is deprecated and ignored (install_path.txt disabled for security)\n'
       fi
       printf '  installed MT5TickDesk.ex5 -> %s\n' "$experts_dst"
       printf '  installed CleanReplayHelper.ex5 -> %s\n' "$indicators_dst"

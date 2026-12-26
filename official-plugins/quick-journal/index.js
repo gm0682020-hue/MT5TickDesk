@@ -543,12 +543,14 @@ export default function apply(ctx) {
       pushLiveView();
       return;
     }
-    addTrade({
+    const added = addTrade({
       direction: dirObj.label,
       setups: setupObjs.map((s) => s.label),
       result: outObj.label
     });
-    resetDraft("committed");
+    if (added) {
+      resetDraft("committed");
+    }
     pushLiveView();
   };
 
@@ -700,6 +702,11 @@ export default function apply(ctx) {
   ctx.on("session.restore", (plugins) => {
     const saved = plugins && plugins[ctx.pluginId];
     if (saved) {
+      if (undoTimer !== null) {
+        ctx.clearTimeout(undoTimer);
+        undoTimer = null;
+      }
+      undoSnapshot = null;
       if (saved.schema) schema = sanitizeSchema(saved.schema);
       if (Array.isArray(saved.trades)) trades = saved.trades;
       if (typeof saved.nextSeq === "number") nextSeq = saved.nextSeq;

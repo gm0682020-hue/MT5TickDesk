@@ -1,7 +1,8 @@
 function formatStamp() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+  const ms = String(d.getUTCMilliseconds()).padStart(3, "0");
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}_${ms}`;
 }
 
 function parseChecksumFile(text) {
@@ -29,7 +30,11 @@ export default function apply(ctx) {
       ctx.storage.set("dirToken", null);
     }
   }
-  let intervalSec = Math.max(15, Math.min(3600, Number(ctx.storage.get("intervalSec") || 60)));
+  const rawInterval = ctx.storage.get("intervalSec");
+  let intervalSec =
+    rawInterval === 0 || rawInterval === "0"
+      ? 0
+      : Math.max(15, Math.min(3600, Number(rawInterval ?? 60)));
   let keepBackups = Math.max(1, Math.min(50, Number(ctx.storage.get("keepBackups") || 10)));
   let dirty = false;
   let statusText = "Idle";
@@ -92,7 +97,7 @@ export default function apply(ctx) {
         {
           kind: "input",
           id: "sp-interval",
-          label: "Auto-Save Interval (seconds, 15..3600)",
+          label: "Auto-Save Interval (seconds, 0=off, 15..3600)",
           value: String(intervalSec),
           inputType: "number",
           action: "set-interval"
@@ -288,9 +293,11 @@ export default function apply(ctx) {
       ctx.clearInterval(autoTimerId);
       autoTimerId = null;
     }
-    autoTimerId = ctx.setInterval(() => {
-      if (dirty && dirToken) saveNow();
-    }, intervalSec * 1000);
+    if (intervalSec > 0) {
+      autoTimerId = ctx.setInterval(() => {
+        if (dirty && dirToken) saveNow();
+      }, intervalSec * 1000);
+    }
   };
 
   ctx.provide("session.manager@1", {
@@ -343,7 +350,12 @@ export default function apply(ctx) {
     } else if (msg.action === "load-now") {
       loadNow();
     } else if (msg.action === "set-interval") {
-      intervalSec = Math.max(15, Math.min(3600, Math.trunc(Number(msg.value) || 60)));
+      const parsed = Math.trunc(Number(msg.value));
+      intervalSec = !Number.isFinite(parsed)
+        ? 60
+        : parsed <= 0
+          ? 0
+          : Math.max(15, Math.min(3600, parsed));
       ctx.storage.set("intervalSec", intervalSec);
       resetAutoSaveTimer();
       renderUi();

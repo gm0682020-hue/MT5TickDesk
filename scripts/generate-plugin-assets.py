@@ -6,7 +6,8 @@ from pathlib import Path
 import json
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(r"E:\upsss\CleanReplay")
+ROOT = Path(__file__).resolve().parent.parent
+APP_VERSION = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")).get("version", "2.1.1")
 INK = (23, 23, 23, 255)
 INK_SOFT = (75, 85, 99, 255)
 MUTED = (107, 114, 128, 255)
@@ -42,6 +43,8 @@ def load_font(size: int, bold: bool = False):
     candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
     for p in candidates:
         if Path(p).is_file():
@@ -208,7 +211,7 @@ def draw_preview_png(path: Path, icon_path: Path, title: str, cat: str, accent: 
 
     # Footer
     d.line([(48, 248), (350, 248)], fill=BORDER, width=1)
-    d.text((48, 262), "MT5TickDesk Official Plugin  ·  v2.1.1", fill=MUTED, font=f_foot)
+    d.text((48, 262), f"MT5TickDesk Official Plugin  ·  v{APP_VERSION}", fill=MUTED, font=f_foot)
 
     # Right schematic mock panel
     d.rounded_rectangle([394, 52, 592, 268], radius=14, fill=SUBTLE, outline=BORDER, width=2)

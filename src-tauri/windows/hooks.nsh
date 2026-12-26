@@ -64,7 +64,7 @@ Var cr_SelPlg13
   ${If} "${PLUGIN_ID}" == "news-calendar"
     ${If} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
       CreateDirectory "$APPDATA\CleanReplay\plugins\news-calendar\data"
-      CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data\default_news.crnews"
+      CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data"
     ${EndIf}
   ${EndIf}
 !macroend
@@ -316,7 +316,7 @@ FunctionEnd
     Pop $cr_BtnBrowseMt5
     ${NSD_OnClick} $cr_BtnBrowseMt5 cr_OnBrowseMt5
 
-    ${NSD_CreateLabel} 0u 113u 100% 24u "Tip: Launch MT5TickDesk anytime from MT5 Navigator -> Expert Advisors -> MT5TickDesk (enable 'Allow DLL imports' in the EA Common tab). Existing accounts and EAs are never touched."
+    ${NSD_CreateLabel} 0u 113u 100% 24u "Tip: Launch MT5TickDesk anytime from the Start Menu or desktop shortcut, then attach Expert Advisors -> MT5TickDesk in MT5 (zero DLL imports required). Existing accounts and EAs are never touched."
     Pop $R0
 
     nsDialogs::Show
@@ -487,21 +487,17 @@ FunctionEnd
 !macro NSIS_HOOK_POSTINSTALL
   SetShellVarContext current
 
-  ; In silent or passive installs, seed Official Plugins Pack non-destructively
-  ; and enable auto-discovery for MT5 terminals
+  ; In silent, passive, or update installs, refresh Official Plugins Pack non-destructively
+  ; (user settings live in plugin-storage/ and are untouched) and auto-discover MT5 terminals.
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
     StrCpy $cr_UseAutoMt5 ${BST_CHECKED}
     Call cr_InstallAllOfficialPlugins
   ${EndIf}
 
-  ; Always write install_path.txt so CleanReplayBridge.ex5 can auto-launch CleanReplay
-  CreateDirectory "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay"
-  FileOpen $R6 "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt" w
-  ${If} $R6 != ""
-    FileWrite $R6 "$INSTDIR\cleanreplay.exe"
-    FileClose $R6
-  ${EndIf}
+  ; Security: do not write install_path.txt (auto-launch from Common\Files is disabled by default).
+  Delete "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt"
 
   StrCpy $R8 0
   FileOpen $R9 "$INSTDIR\installed_mt5_paths.txt" w
