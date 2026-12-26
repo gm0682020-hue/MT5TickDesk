@@ -33,6 +33,8 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
 }) => {
   const drawerTabs = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    const policy = savePluginsCfg?.plugins?.[plugin.id];
+    if (policy && (!policy.enabled || !policy.drawer)) return [];
     return plugin.contributes.ui
       .filter((u) => u.slot === 'drawer.tabs')
       .map((u) => ({

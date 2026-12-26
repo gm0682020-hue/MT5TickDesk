@@ -72,6 +72,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [scanning, setScanning] = useState(false);
   const [selectedPath, setSelectedPath] = useState(appSettings.lastCtfPath || '');
   const [profile, setProfile] = useState<CtfProfileDto | null>(null);
+  const [inspectError, setInspectError] = useState<string | null>(null);
   const [profiling, setProfiling] = useState(false);
   const [startDate, setStartDate] = useState(appSettings.lastStartDate || '');
   const [timeframe, setTimeframe] = useState(appSettings.lastTimeframe || 'M5');
@@ -95,12 +96,19 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     appSettings.lastWarmupDays,
   ]);
 
-  const inspectFile = async (path: string) => {
-    if (!path || !isTauriRuntime()) {
+  const inspectFile = async (path: string): Promise<CtfProfileDto | null> => {
+    if (!path) {
       setProfile(null);
-      return;
+      setInspectError(null);
+      return null;
+    }
+    if (!isTauriRuntime()) {
+      setProfile(null);
+      setInspectError(null);
+      return null;
     }
     setProfiling(true);
+    setInspectError(null);
     try {
       const p = await ipc.replayInspectCtfProfile(path);
       setProfile(p);
@@ -108,30 +116,58 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
       if (p.recommendedTz && p.recommendedTz !== tzMode && (p.is24_7 || p.clockGuess === 'possible_broker_shifted')) {
         setTzMode(p.recommendedTz);
       }
-      if (!startDate && p.firstDateIso && p.lastDateIso) {
-        setStartDate(defaultMidDate(p.firstDateIso, p.lastDateIso));
+      if (p.firstDateIso && p.lastDateIso) {
+        setStartDate((prev) => {
+          if (!prev || prev < p.firstDateIso || prev > p.lastDateIso) {
+            return defaultMidDate(p.firstDateIso, p.lastDateIso);
+          }
+          return prev;
+        });
       }
-    } catch {
+      return p;
+    } catch (err) {
       setProfile(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      setInspectError(msg || 'Failed to read .ctf file');
+      void ipc.logUiEvent('WARN', `CTF inspect failed (${path}): ${msg}`, 'replay');
+      return null;
     } finally {
       setProfiling(false);
     }
   };
 
-  const scanArchives = async (extraDir?: string) => {
+  const scanArchives = async (extraDir?: string, preserveSelected = false) => {
     setScanning(true);
     try {
-      const list = await ipc.replayScanLocalCtfs(extraDir);
+      const targetDir = extraDir ?? appSettings.lastCtfDir ?? undefined;
+      const list = await ipc.replayScanLocalCtfs(targetDir);
       setArchives(list);
-      if (list.length > 0 && !selectedPath) {
-        const remembered = appSettings.lastCtfPath
-          ? list.find((a) => a.path === appSettings.lastCtfPath)
-          : undefined;
-        const picked = remembered ?? list[0];
-        setSelectedPath(picked.path);
-        setStartDate(defaultMidDate(picked.startDate, picked.endDate));
-        void inspectFile(picked.path);
+      if (preserveSelected && selectedPath) {
+        return;
       }
+      if (list.length > 0) {
+        const curExists = selectedPath ? list.some((a) => a.path === selectedPath) : false;
+        if (!curExists && !profile) {
+          const remembered = appSettings.lastCtfPath
+            ? list.find((a) => a.path === appSettings.lastCtfPath)
+            : undefined;
+          const picked = remembered ?? list[0];
+          setSelectedPath(picked.path);
+          setStartDate(defaultMidDate(picked.startDate, picked.endDate));
+          void inspectFile(picked.path);
+        } else if (selectedPath && !profile && isTauriRuntime()) {
+          void inspectFile(selectedPath);
+        }
+      } else if (selectedPath && isTauriRuntime()) {
+        const p = await inspectFile(selectedPath);
+        if (!p) {
+          setSelectedPath('');
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      void ipc.logUiEvent('WARN', `CTF scan failed: ${msg}`, 'replay');
+      setInspectError(msg);
     } finally {
       setScanning(false);
     }
@@ -150,8 +186,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   };
 
   useEffect(() => {
-    if (view === 'new' && archives.length === 0) {
-      void scanArchives();
+    if (view === 'new') {
+      void scanArchives(appSettings.lastCtfDir ?? undefined);
     } else if (view === 'load') {
       void loadSaves();
     }
@@ -159,6 +195,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
   const handleSelectArchive = (path: string) => {
     setSelectedPath(path);
+    setProfile(null);
+    setInspectError(null);
     const entry = archives.find((a) => a.path === path);
     if (entry) {
       setStartDate(defaultMidDate(entry.startDate, entry.endDate));
@@ -173,6 +211,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     }
     const picked = await ipc.fsPickFolder(t(lang, 'browseFolder'));
     if (picked) {
+      void onUpdateSettings({ lastCtfDir: picked.path });
       await scanArchives(picked.path);
     }
   };
@@ -188,14 +227,30 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     );
     if (picked) {
       setSelectedPath(picked.path);
-      void inspectFile(picked.path);
+      setProfile(null);
+      setInspectError(null);
+      const parentDir = picked.path.replace(/[\\/][^\\/]+$/, '');
+      if (parentDir && parentDir !== picked.path) {
+        void onUpdateSettings({ lastCtfDir: parentDir });
+      }
+      const p = await inspectFile(picked.path);
+      if (parentDir && parentDir !== picked.path) {
+        void scanArchives(parentDir, Boolean(p));
+      }
     }
   };
 
   const handleStart = async (overridePath?: string) => {
     const targetPath = overridePath ?? selectedPath;
     if (!targetPath) {
-      void handleBrowseFile();
+      setView('new');
+      setWizardStep(1);
+      setInspectError(t(lang, 'noFilesFound'));
+      return;
+    }
+    if (!overridePath && isTauriRuntime() && !profile) {
+      setWizardStep(1);
+      setInspectError(inspectError || t(lang, 'noFilesFound'));
       return;
     }
     setStarting(true);
@@ -227,6 +282,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const mt5Connected = bridgeStatus.status === 'Connected';
   const canRepeat = Boolean(appSettings.lastCtfPath);
   const selectedEntry = archives.find((a) => a.path === selectedPath) ?? null;
+
+  const canAdvanceStep1 = Boolean(selectedPath && !profiling && (!isTauriRuntime() || profile));
 
   return (
     <div className="h-full w-full bg-[var(--cr-bg)] text-[var(--cr-ink)] flex flex-col overflow-hidden">
@@ -395,27 +452,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         {view === 'new' && (
           <div className="w-full max-w-2xl rounded-2xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-6 space-y-5">
             {/* Stepper Header */}
-            <div className="flex items-center gap-2 text-xs">
-              {([1, 2, 3] as const).map((step) => (
-                <button
-                  key={step}
-                  type="button"
-                  onClick={() => step <= wizardStep && setWizardStep(step)}
-                  className={`flex-1 py-2 px-2 rounded-lg text-center font-medium transition-colors ${
-                    wizardStep === step
-                      ? 'bg-[var(--cr-primary)] text-[var(--cr-primary-ink)]'
-                      : step < wizardStep
-                        ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] cursor-pointer'
-                        : 'bg-[var(--cr-surface-inset)] text-[var(--cr-subtle-ink)]'
-                  }`}
-                >
-                  {step === 1
-                    ? t(lang, 'step1Title')
-                    : step === 2
-                      ? t(lang, 'step2Title')
-                      : t(lang, 'step3Title')}
-                </button>
-              ))}
+                <div className="flex items-center gap-2 text-xs">
+              {([1, 2, 3] as const).map((step) => {
+                const reachable = step === 1 || canAdvanceStep1;
+                return (
+                  <button
+                    key={step}
+                    type="button"
+                    disabled={!reachable}
+                    onClick={() => step <= wizardStep && reachable && setWizardStep(step)}
+                    className={`flex-1 py-2 px-2 rounded-lg text-center font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                      wizardStep === step
+                        ? 'bg-[var(--cr-primary)] text-[var(--cr-primary-ink)]'
+                        : step < wizardStep
+                          ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] cursor-pointer'
+                          : 'bg-[var(--cr-surface-inset)] text-[var(--cr-subtle-ink)]'
+                    }`}
+                  >
+                    {step === 1
+                      ? t(lang, 'step1Title')
+                      : step === 2
+                        ? t(lang, 'step2Title')
+                        : t(lang, 'step3Title')}
+                  </button>
+                );
+              })}
             </div>
 
             {wizardStep === 1 && (
@@ -521,12 +582,32 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   </div>
                 )}
 
+                {inspectError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] text-[var(--cr-sl)] text-xs flex items-start gap-2"
+                  >
+                    <TriangleAlert size={14} className="mt-0.5 shrink-0" />
+                    <div className="min-w-0 break-words">
+                      <div className="font-semibold">
+                        {lang === 'fa' ? 'فایل .ctf معتبر نیست یا خوانده نشد' : 'Invalid or unreadable .ctf file'}
+                      </div>
+                      <div className="font-mono text-[11px] opacity-90 mt-0.5" dir="ltr">
+                        {inspectError}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    disabled={!selectedPath}
-                    onClick={() => setWizardStep(2)}
-                    className="h-9 px-5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-semibold cursor-pointer disabled:opacity-40"
+                    disabled={!canAdvanceStep1}
+                    onClick={() => {
+                      if (!canAdvanceStep1) return;
+                      setWizardStep(2);
+                    }}
+                    className="h-9 px-5 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {t(lang, 'next')}
                   </button>

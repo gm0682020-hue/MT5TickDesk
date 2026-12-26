@@ -392,7 +392,13 @@ export default function apply(ctx) {
     if (dirObj) tokens.push({ label: dirObj.label, color: dirObj.color });
     for (const s of setupObjs) tokens.push({ label: s.label, color: s.color });
     if (outObj) tokens.push({ label: outObj.label, color: outObj.color });
-    lastCommit = { seq: lastCommit.seq + 1, tokens };
+    lastCommit = {
+      seq: lastCommit.seq + 1,
+      tokens,
+      directionColor: dirObj ? dirObj.color : null,
+      setupSegments: setupObjs.map((s) => ({ label: s.label, color: s.color })),
+      resultColor: outObj ? outObj.color : null
+    };
     renderRail();
     // Pure colored labels — zero numbers, zero keybinds, zero prefix labels!
     ctx.emit("journal.commitToast", { tokens });

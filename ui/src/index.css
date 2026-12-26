@@ -202,6 +202,34 @@ html[lang="fa"] {
   border-block-end: 2px solid var(--cr-ink);
 }
 
+@keyframes cr-rail-glow {
+  0% {
+    filter: brightness(1.0);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--cr-glow-color, #16A34A) 0%, transparent);
+    transform: scaleY(1);
+  }
+  20% {
+    filter: brightness(1.45) saturate(1.4);
+    box-shadow: 0 0 12px 2px color-mix(in srgb, var(--cr-glow-color, #16A34A) 90%, transparent);
+    transform: scaleY(1.35);
+  }
+  65% {
+    filter: brightness(1.25) saturate(1.2);
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--cr-glow-color, #16A34A) 65%, transparent);
+    transform: scaleY(1.2);
+  }
+  100% {
+    filter: brightness(1.0);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--cr-glow-color, #16A34A) 0%, transparent);
+    transform: scaleY(1);
+  }
+}
+
+.cr-rail-segment-glow {
+  animation: cr-rail-glow 900ms ease-out both;
+  transform-origin: center bottom;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

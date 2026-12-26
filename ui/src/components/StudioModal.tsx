@@ -321,25 +321,25 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
                   <div className="text-[11px] text-[var(--cr-muted)]">Symbol</div>
-                  <div className="font-mono font-semibold text-[var(--cr-ink)] mt-0.5">
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] mt-0.5" dir="ltr">
                     {snapshot.symbol ?? 'None'}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
                   <div className="text-[11px] text-[var(--cr-muted)]">Chart Clock</div>
-                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
                   <div className="text-[11px] text-[var(--cr-muted)]">Ticks Emitted</div>
-                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {snapshot.total_ticks_emitted.toLocaleString()}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
                   <div className="text-[11px] text-[var(--cr-muted)]">5310 Clamps</div>
-                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5">
+                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {snapshot.clamped_5310_count}
                   </div>
                 </div>
@@ -388,6 +388,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 <input
                   id="bridge-path-input"
                   type="text"
+                  dir="ltr"
                   value={commonPathDraft}
                   onChange={(e) => setCommonPathDraft(e.target.value)}
                   placeholder="C:\Users\...\MetaQuotes\Terminal\Common\Files"
@@ -430,6 +431,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   </label>
                   <select
                     id="studio-tz-select"
+                    dir="ltr"
                     value={appSettings.tzMode}
                     onChange={(e) => void onTimezoneChange(e.target.value, appSettings.customTzOffsetMinutes)}
                     className="w-full h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)] cursor-pointer"
@@ -449,6 +451,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     <input
                       id="studio-tz-offset"
                       type="number"
+                      dir="ltr"
                       min={-720}
                       max={840}
                       value={appSettings.customTzOffsetMinutes}

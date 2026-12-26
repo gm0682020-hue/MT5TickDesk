@@ -10,6 +10,7 @@ import type {
   AppSettings,
   BridgeStatusDto,
   DrawerLayout,
+  JournalRailFlash,
   JournalRailState,
   NewsEdgeStripeItem,
   OutboxFailureInfo,
@@ -316,16 +317,30 @@ export const App: React.FC = () => {
     savePluginsCfg?.dockPresets.find((p) => p.id === savePluginsCfg.dockStyleId) ??
     savePluginsCfg?.dockPresets[0];
 
-  // Derive 3-segment Journal rail state & trigger click-through sibling toast on new commit
+  // Derive 3-segment Journal rail state & flash all 3 committed colors right in the rail on Enter!
   const lastCommitSeqRef = useRef(0);
+  const initializedCommitRef = useRef(false);
+  const [journalFlash, setJournalFlash] = useState<JournalRailFlash | null>(null);
   const journalPlugin = plugins.find((p) => p.id === 'quick-journal' && p.enabled);
   const rawRailText = (journalPlugin?.widgets['journal-rail'] as { text?: string } | undefined)?.text;
   let journalRail: JournalRailState = { level: 0, setupSegments: [] };
-  let parsedCommit: { seq?: number; tokens?: Array<{ label: string; color: string }> } | null = null;
+  let parsedCommit: {
+    seq?: number;
+    tokens?: Array<{ label: string; color: string }>;
+    directionColor?: string | null;
+    setupSegments?: Array<{ label: string; color: string }>;
+    resultColor?: string | null;
+  } | null = null;
   if (rawRailText) {
     try {
       const p = JSON.parse(rawRailText) as JournalRailState & {
-        lastCommit?: { seq?: number; tokens?: Array<{ label: string; color: string }> };
+        lastCommit?: {
+          seq?: number;
+          tokens?: Array<{ label: string; color: string }>;
+          directionColor?: string | null;
+          setupSegments?: Array<{ label: string; color: string }>;
+          resultColor?: string | null;
+        };
       };
       journalRail = p;
       parsedCommit = p.lastCommit ?? null;
@@ -335,10 +350,36 @@ export const App: React.FC = () => {
   }
   useEffect(() => {
     const seq = parsedCommit?.seq ?? 0;
+    if (!initializedCommitRef.current) {
+      initializedCommitRef.current = true;
+      lastCommitSeqRef.current = seq;
+      return;
+    }
     const tokens = parsedCommit?.tokens ?? [];
     if (seq > lastCommitSeqRef.current && tokens.length > 0) {
       lastCommitSeqRef.current = seq;
-      void ipc.dockToastShow(tokens, 2000).catch(() => {});
+      const dirColor =
+        parsedCommit?.directionColor !== undefined
+          ? parsedCommit.directionColor
+          : (tokens[0]?.color ?? null);
+      const resColor =
+        parsedCommit?.resultColor !== undefined
+          ? parsedCommit.resultColor
+          : (tokens.length >= 2 ? tokens[tokens.length - 1]?.color ?? null : null);
+      const setupSegs =
+        Array.isArray(parsedCommit?.setupSegments)
+          ? parsedCommit.setupSegments
+          : tokens.length >= 3
+            ? tokens.slice(1, -1)
+            : [];
+      setJournalFlash({
+        seq,
+        directionColor: dirColor,
+        setupSegments: setupSegs,
+        resultColor: resColor,
+      });
+      const timer = window.setTimeout(() => setJournalFlash(null), 950);
+      return () => window.clearTimeout(timer);
     }
   }, [parsedCommit?.seq]);
 
@@ -724,6 +765,7 @@ export const App: React.FC = () => {
             onDismissToast={() => setToastText(null)}
             dockPreset={activeDockPreset}
             journalRail={journalRail}
+            journalFlash={journalFlash}
             newsEdgeItems={newsEdgeItems}
             showMiniNext={showMiniNext}
             onMiniNext={handleMiniNext}

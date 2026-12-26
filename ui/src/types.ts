@@ -125,6 +125,7 @@ export interface AppSettings {
   tzMode: string;
   customTzOffsetMinutes: number;
   lastCtfPath: string | null;
+  lastCtfDir?: string | null;
   lastTimeframe: string;
   lastWarmupDays: number;
   journalX: number | null;
@@ -206,6 +207,13 @@ export interface JournalRailState {
   setupSegments: Array<{ label: string; color: string }>;
   resultColor?: string | null;
   resultLabel?: string | null;
+}
+
+export interface JournalRailFlash {
+  seq: number;
+  directionColor: string | null;
+  setupSegments: Array<{ label: string; color: string }>;
+  resultColor: string | null;
 }
 
 export interface NewsEdgeStripeItem {

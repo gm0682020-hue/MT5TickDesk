@@ -82,7 +82,7 @@ export const JournalCornerWindow: React.FC = () => {
   return (
     <div className="h-full w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-xl overflow-hidden select-none">
       {/* Slim draggable corner header */}
-      <header className="h-7 px-1.5 border-b border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-1 shrink-0">
+      <header dir="ltr" className="h-7 px-1.5 border-b border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-1 shrink-0">
         <div
           data-tauri-drag-region
           className="flex items-center gap-1 min-w-0 flex-1 h-full cursor-grab"

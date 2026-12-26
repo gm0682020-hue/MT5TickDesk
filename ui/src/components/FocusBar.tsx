@@ -18,6 +18,7 @@ import {
 import type {
   AppSettings,
   BridgeStatusDto,
+  JournalRailFlash,
   JournalRailState,
   MiniDockStylePreset,
   NewsEdgeStripeItem,
@@ -83,6 +84,7 @@ interface FocusBarProps {
   onDismissToast?: () => void;
   dockPreset?: MiniDockStylePreset;
   journalRail?: JournalRailState;
+  journalFlash?: JournalRailFlash | null;
   newsEdgeItems?: NewsEdgeStripeItem[];
   showMiniNext?: boolean;
   onMiniNext?: () => void;
@@ -126,6 +128,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   onDismissToast,
   dockPreset,
   journalRail,
+  journalFlash = null,
   newsEdgeItems = [],
   showMiniNext = true,
   onMiniNext,
@@ -332,6 +335,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     return (
       <div
         id="cr-help-tray"
+        dir="auto"
         className="w-full px-3 py-2 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] grid grid-cols-2 gap-x-4 gap-y-1 text-[10px]"
       >
         <div className="font-semibold text-[var(--cr-ink)] mb-0.5">Controls</div>
@@ -373,19 +377,35 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   };
 
   const renderJournalRail = () => {
-    const thickness = Math.max(4, Math.min(8, dockPreset?.railThicknessPx ?? 5));
-    const dirColor = journalRail?.directionColor || null;
-    const setupSegs = journalRail?.setupSegments ?? [];
-    const resColor = journalRail?.resultColor || null;
+    const thickness = Math.max(5, Math.min(8, dockPreset?.railThicknessPx ?? 6));
+    const flashing = Boolean(journalFlash);
+    const dirColor = flashing
+      ? journalFlash?.directionColor || null
+      : journalRail?.directionColor || null;
+    const setupSegs = flashing
+      ? (journalFlash?.setupSegments ?? [])
+      : (journalRail?.setupSegments ?? []);
+    const resColor = flashing
+      ? journalFlash?.resultColor || null
+      : journalRail?.resultColor || null;
+    const flashKey = flashing ? `flash-${journalFlash!.seq}` : 'idle';
     return (
       <div
+        key={flashKey}
+        dir="ltr"
         aria-label="Journal selection progress"
-        className="w-full flex items-stretch gap-1 px-2 pb-1 pt-0.5 bg-[var(--cr-surface)] rounded-b-xl shrink-0"
+        className="w-full flex items-stretch gap-1 px-2 pb-1.5 pt-0.5 bg-[var(--cr-surface)] rounded-b-xl shrink-0"
       >
         <div
           title={journalRail?.directionLabel ? `Direction: ${journalRail.directionLabel}` : 'Direction (1=Sell, 2=Buy)'}
-          className="flex-1 rounded-full bg-[var(--cr-border-soft)] overflow-hidden transition-colors"
-          style={{ height: `${thickness}px`, backgroundColor: dirColor ?? undefined }}
+          className={`flex-1 rounded-full bg-[var(--cr-border)] overflow-hidden transition-colors ${
+            flashing && dirColor ? 'cr-rail-segment-glow' : ''
+          }`}
+          style={{
+            height: `${thickness}px`,
+            backgroundColor: dirColor ?? undefined,
+            ['--cr-glow-color' as string]: dirColor ?? undefined,
+          }}
         />
         <div
           title={
@@ -393,8 +413,13 @@ export const FocusBar: React.FC<FocusBarProps> = ({
               ? `Setup: ${setupSegs.map((s) => s.label).join(', ')}`
               : 'Setup (Q/W/E/R)'
           }
-          className="flex-[1.35] rounded-full bg-[var(--cr-border-soft)] overflow-hidden flex items-stretch"
-          style={{ height: `${thickness}px` }}
+          className={`flex-[1.35] rounded-full bg-[var(--cr-border)] overflow-hidden flex items-stretch ${
+            flashing && setupSegs.length > 0 ? 'cr-rail-segment-glow' : ''
+          }`}
+          style={{
+            height: `${thickness}px`,
+            ['--cr-glow-color' as string]: setupSegs[0]?.color ?? undefined,
+          }}
         >
           {setupSegs.map((seg, i) => (
             <div
@@ -406,8 +431,14 @@ export const FocusBar: React.FC<FocusBarProps> = ({
         </div>
         <div
           title={journalRail?.resultLabel ? `Result: ${journalRail.resultLabel}` : 'Result (A=TP, S=SL, D=BE)'}
-          className="flex-1 rounded-full bg-[var(--cr-border-soft)] overflow-hidden transition-colors"
-          style={{ height: `${thickness}px`, backgroundColor: resColor ?? undefined }}
+          className={`flex-1 rounded-full bg-[var(--cr-border)] overflow-hidden transition-colors ${
+            flashing && resColor ? 'cr-rail-segment-glow' : ''
+          }`}
+          style={{
+            height: `${thickness}px`,
+            backgroundColor: resColor ?? undefined,
+            ['--cr-glow-color' as string]: resColor ?? undefined,
+          }}
         />
       </div>
     );
@@ -419,6 +450,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     const radius = dockPreset?.radiusPx ?? 12;
     return (
       <div
+        dir="ltr"
         role="toolbar"
         aria-label="Focus Bar (mini)"
         className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] select-none overflow-hidden shadow-sm"
@@ -513,6 +545,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   if (isDock) {
     return (
       <div
+        dir="ltr"
         role="toolbar"
         aria-label="Focus Bar (dock)"
         className="w-full px-1.5 py-1 flex flex-col gap-1 bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-lg select-none shrink-0"
@@ -610,6 +643,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
 
   return (
     <div
+      dir="ltr"
       role="toolbar"
       aria-label="Focus Bar"
       className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-xl select-none shrink-0 overflow-hidden shadow-sm"
@@ -761,6 +795,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                 {toastText && (
                   <button
                     type="button"
+                    dir="auto"
                     onClick={onDismissToast}
                     title={toastText}
                     className="px-2 py-0.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] truncate max-w-[160px] cursor-pointer"

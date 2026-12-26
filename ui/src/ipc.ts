@@ -306,12 +306,12 @@ async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       const dims: Record<WindowMode, [number, number]> = {
         WorkspaceHome: [920, 620],
         FocusBar: [
-          collapsed ? 206 : extraBar ? 840 : 560,
-          collapsed ? 38 : helpTray ? (extraBar ? 214 : 178) : speedTray ? (extraBar ? 212 : 176) : extraBar ? 74 : 38,
+          collapsed ? 416 : extraBar ? 564 : 512,
+          collapsed ? 66 : helpTray ? (extraBar ? 248 : 212) : speedTray ? (extraBar ? 252 : 214) : extraBar ? 108 : 66,
         ],
         FocusBarWithDrawer:
-          drawerLayout === 'dock' ? [246, 408] : [extraBar ? 840 : 560, extraBar ? 418 : 382],
-        StudioModal: [1040, 700],
+          drawerLayout === 'dock' ? [260, 428] : [564, extraBar ? 446 : 408],
+        StudioModal: [1080, 720],
       };
       const [width, height] = dims[mode];
       previewState.windowMode = {
