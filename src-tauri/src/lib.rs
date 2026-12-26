@@ -30,6 +30,10 @@ pub fn run() {
     let app_data_dir = default_app_data_dir();
     let plugins_dir = resolve_plugins_dir(&args, &app_data_dir);
     let app_state = AppState::new(plugins_dir, app_data_dir);
+    let panic_tracer = app_state.shared.logger.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        panic_tracer.write_crash_report(info);
+    }));
 
     tauri::Builder::default()
         .register_uri_scheme_protocol("crplugin", |ctx, request| {
@@ -224,8 +228,8 @@ pub fn run() {
                     "fa" | "ar" | "he" | "ur" => "rtl",
                     _ => "ltr",
                 };
-                let disabled = state.shared.disabled_plugins.lock().unwrap();
                 let manifests = state.shared.manifests.lock().unwrap();
+                let disabled = state.shared.disabled_plugins.lock().unwrap();
                 for (pid, m) in manifests.iter() {
                     if disabled.contains(pid) {
                         continue;

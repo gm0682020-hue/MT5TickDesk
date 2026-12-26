@@ -9,6 +9,7 @@
 //! - `drawings/`             (drawing dump snapshots)
 //! - `templates/`            (chart `.tpl` snapshots)
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -182,6 +183,7 @@ pub struct Mailbox {
     next_cmd_seq: u64,
     last_evt_seq: u64,
     ea_instance_id: Option<i64>,
+    retired_ea_instance_ids: VecDeque<i64>,
     ea_restarted: bool,
     last_heartbeat: Option<BridgeHeartbeat>,
     stale_after_ms: i64,
@@ -224,6 +226,7 @@ impl Mailbox {
             next_cmd_seq: 1,
             last_evt_seq: 0,
             ea_instance_id: None,
+            retired_ea_instance_ids: VecDeque::with_capacity(32),
             ea_restarted: false,
             last_heartbeat: None,
             stale_after_ms: DEFAULT_WATCHDOG_STALE_MS,
@@ -363,6 +366,33 @@ impl Mailbox {
             epoch_ms.max(max_cmd.saturating_add(1))
         };
         self.ea_restarted = false;
+        self.retired_ea_instance_ids.clear();
+    }
+
+    fn observe_ea_instance(&mut self, inst: i64, reset_evt_seq_to: Option<u64>) -> bool {
+        match self.ea_instance_id {
+            None => {
+                self.ea_instance_id = Some(inst);
+                true
+            }
+            Some(cur) if cur == inst => true,
+            Some(cur) => {
+                // Never flip back to an already-retired EA instance (prevents stale evt_*.json storms)
+                if self.retired_ea_instance_ids.contains(&inst) {
+                    return false;
+                }
+                if self.retired_ea_instance_ids.len() >= 32 {
+                    self.retired_ea_instance_ids.pop_front();
+                }
+                self.retired_ea_instance_ids.push_back(cur);
+                self.ea_instance_id = Some(inst);
+                if let Some(seq) = reset_evt_seq_to {
+                    self.last_evt_seq = seq;
+                }
+                self.ea_restarted = true;
+                true
+            }
+        }
     }
 
     /// Returns `true` once if the MT5 EA restarted (new `ea_instance_id` observed).
@@ -446,14 +476,12 @@ impl Mailbox {
                 continue;
             }
 
-            // If MT5 EA restarted (different ea_instance_id), accept its fresh sequence from 1.
+            // If MT5 EA restarted (new non-retired ea_instance_id), accept its fresh sequence;
+            // discard lingering events from an already-retired EA instance.
             if let Some(inst) = event.ea_instance_id {
-                if self.ea_instance_id.is_some_and(|prev| prev != inst) {
-                    self.ea_instance_id = Some(inst);
-                    self.last_evt_seq = 0;
-                    self.ea_restarted = true;
-                } else if self.ea_instance_id.is_none() {
-                    self.ea_instance_id = Some(inst);
+                if !self.observe_ea_instance(inst, Some(0)) {
+                    let _ = remove_file_with_retry(&path);
+                    continue;
                 }
             }
 
@@ -490,12 +518,12 @@ impl Mailbox {
         };
         let hb: BridgeHeartbeat = serde_json::from_slice(&bytes)?;
         if let Some(inst) = hb.ea_instance_id {
-            if self.ea_instance_id.is_some_and(|prev| prev != inst) {
-                self.ea_instance_id = Some(inst);
-                self.last_evt_seq = 0;
-                self.ea_restarted = true;
-            } else if self.ea_instance_id.is_none() {
-                self.ea_instance_id = Some(inst);
+            // Only lower last_evt_seq on heartbeat when the new EA explicitly reports a smaller counter.
+            let next_evt_floor = hb
+                .last_evt_seq
+                .filter(|&s| s < self.last_evt_seq);
+            if !self.observe_ea_instance(inst, next_evt_floor) {
+                return Ok(self.last_heartbeat.clone());
             }
         }
         if let Some(last_cmd) = hb.last_cmd_seq {

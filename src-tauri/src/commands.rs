@@ -258,56 +258,62 @@ pub async fn replay_start_simulation(
         None,
     );
     tauri::async_runtime::spawn_blocking(move || {
-        let mut snap = shared.open_ctf_file(Path::new(&path))?;
-        let sym = snap
-            .symbol
-            .clone()
-            .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
-        let tf = timeframe
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "M5".to_string());
-        let wu = warmup_days.unwrap_or(7).min(60);
+        let snap = {
+            let _io_guard = shared.replay_io_lock.lock().unwrap();
+            let mut snap = shared.open_ctf_file_unlocked(Path::new(&path))?;
+            let sym = snap
+                .symbol
+                .clone()
+                .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
+            let tf = timeframe
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "M5".to_string());
+            let wu = warmup_days.unwrap_or(7).min(60);
 
-        if let Some(date_str) = start_date.filter(|s| !s.trim().is_empty()) {
-            if let Some(target_day_raw) = iso_to_days(&date_str) {
-                let target_day = target_day_raw.clamp(snap.start_day, snap.end_day);
-                let warmup_day = target_day.saturating_sub(wu).max(snap.start_day);
-                let target_utc = i64::from(target_day) * 86_400;
+            if let Some(date_str) = start_date.filter(|s| !s.trim().is_empty()) {
+                if let Some(target_day_raw) = iso_to_days(&date_str) {
+                    let target_day = target_day_raw.clamp(snap.start_day, snap.end_day);
+                    let warmup_day = target_day.saturating_sub(wu).max(snap.start_day);
+                    let target_utc = i64::from(target_day) * 86_400;
 
-                let batches = {
-                    let mut r = shared.replay.lock().unwrap();
-                    if let Some(mut cur) = r.get_cursor() {
-                        cur.day = warmup_day;
-                        cur.tick_in_day = 0;
-                        cur.unix_sec = 0;
-                        cur.seq_in_sec = 0;
-                        cur.last_emitted_ms = None;
-                        let _ = r.restore_cursor(cur);
-                    }
-                    let bs = r
-                        .seek_utc(
-                            target_utc,
-                            SeekOpts {
-                                pause_after: true,
-                                bulk: true,
-                            },
-                        )
-                        .unwrap_or_default();
-                    snap = r.snapshot();
-                    bs
-                };
-                let _ = shared.dispatch_batches(&batches);
+                    let batches = {
+                        let mut r = shared.replay.lock().unwrap();
+                        if let Some(mut cur) = r.get_cursor() {
+                            cur.day = warmup_day;
+                            cur.tick_in_day = 0;
+                            cur.unix_sec = 0;
+                            cur.seq_in_sec = 0;
+                            cur.last_emitted_ms = None;
+                            let _ = r.restore_cursor(cur);
+                        }
+                        let bs = r
+                            .seek_utc_with_warmup(
+                                target_utc,
+                                wu,
+                                SeekOpts {
+                                    pause_after: true,
+                                    bulk: true,
+                                },
+                            )
+                            .map(|res| res.batches)
+                            .unwrap_or_default();
+                        snap = r.snapshot();
+                        bs
+                    };
+                    let _ = shared.dispatch_batches(&batches);
+                }
             }
-        }
 
-        let _ = shared.send_ipc_command(
-            cleanreplay_bridge::IpcAction::OpenChart,
-            &cleanreplay_bridge::OpenChartPayload {
-                symbol: mt5_symbol_name(&sym),
-                timeframe: tf,
-                template_opt: None,
-            },
-        );
+            let _ = shared.send_ipc_command(
+                cleanreplay_bridge::IpcAction::OpenChart,
+                &cleanreplay_bridge::OpenChartPayload {
+                    symbol: mt5_symbol_name(&sym),
+                    timeframe: tf,
+                    template_opt: None,
+                },
+            );
+            snap
+        };
         shared
             .plugin_sync_dirty
             .store(true, std::sync::atomic::Ordering::Release);
@@ -371,9 +377,9 @@ pub fn app_settings_update(
                     "fa" | "ar" | "he" | "ur" => "rtl",
                     _ => "ltr",
                 };
-                // Allow enabled language-pack plugins to declare exact direction
-                let disabled = state.shared.disabled_plugins.lock().unwrap();
+                // Lock order matches state.rs::plugin_summaries: manifests -> disabled_plugins
                 let manifests = state.shared.manifests.lock().unwrap();
+                let disabled = state.shared.disabled_plugins.lock().unwrap();
                 for (pid, m) in manifests.iter() {
                     if disabled.contains(pid) {
                         continue;
@@ -468,18 +474,22 @@ pub fn replay_step(
     bar_end: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
     let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap().bar_step_at_end);
-    let (batches, snap) = {
-        let mut r = state.shared.replay.lock().unwrap();
-        let batches = if let Some(b) = bars.filter(|&v| v > 0) {
-            r.step_bars_mode(b, tf_seconds.unwrap_or(60), at_bar_end)
-                .map_err(|e| e.to_string())?
-        } else {
-            r.step_ticks(ticks.unwrap_or(1))
-                .map_err(|e| e.to_string())?
+    let snap = {
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let (batches, snap) = {
+            let mut r = state.shared.replay.lock().unwrap();
+            let batches = if let Some(b) = bars.filter(|&v| v > 0) {
+                r.step_bars_mode(b, tf_seconds.unwrap_or(60), at_bar_end)
+                    .map_err(|e| e.to_string())?
+            } else {
+                r.step_ticks(ticks.unwrap_or(1))
+                    .map_err(|e| e.to_string())?
+            };
+            (batches, r.snapshot())
         };
-        (batches, r.snapshot())
+        state.shared.dispatch_batches(&batches)?;
+        snap
     };
-    state.shared.dispatch_batches(&batches)?;
     state
         .shared
         .plugin_sync_dirty
@@ -531,12 +541,10 @@ pub fn replay_seek_utc(
         bulk: bulk.unwrap_or(true),
     };
 
-    let (from_utc_sec, symbol, needs_reset) = {
+    let (from_utc_sec, symbol) = {
         let r = state.shared.replay.lock().unwrap();
         let snap = r.snapshot();
-        let rewind = snap.total_ticks_emitted > 0
-            && u32::try_from(utc_sec).is_ok_and(|target| snap.utc_sec > target);
-        (snap.utc_sec, snap.symbol, rewind)
+        (snap.utc_sec, snap.symbol)
     };
 
     let intercept_ctx = json!({
@@ -554,42 +562,52 @@ pub fn replay_seek_utc(
         return Err(reason);
     }
 
-    if needs_reset {
-        if let Some(sym) = symbol {
-            state.shared.logger.log(
-                "INFO",
-                "replay",
-                format!("Rewind reset_symbol -> {sym} (from_utc={from_utc_sec} -> target_utc={utc_sec})"),
-                None,
-            );
-            let _ = state.shared.send_ipc_command(
-                cleanreplay_bridge::IpcAction::ResetSymbol,
-                &cleanreplay_bridge::ResetSymbolPayload {
-                    symbol: mt5_symbol_name(&sym),
-                },
-            );
+    let warmup_days = state.shared.settings.lock().unwrap().last_warmup_days.min(60);
+    let snap = {
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let res = {
+            let mut r = state.shared.replay.lock().unwrap();
+            r.seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
+                .map_err(|e| e.to_string())?
+        };
+        let snap = state.shared.replay.lock().unwrap().snapshot();
+        if res.is_rewind {
+            state.shared.outbox.lock().unwrap().clear();
+            *state.shared.last_outbox_error.lock().unwrap() = None;
             state
                 .shared
                 .last_dispatched_ms
                 .store(0, std::sync::atomic::Ordering::SeqCst);
+            if let Some(sym) = symbol.or_else(|| snap.symbol.clone()) {
+                state.shared.logger.log(
+                    "INFO",
+                    "replay",
+                    format!(
+                        "Rewind reset_symbol -> {sym} (from_utc={from_utc_sec} -> target_utc={utc_sec}, warmup_days={warmup_days})"
+                    ),
+                    None,
+                );
+                let _ = state.shared.send_ipc_command(
+                    cleanreplay_bridge::IpcAction::ResetSymbol,
+                    &cleanreplay_bridge::ResetSymbolPayload {
+                        symbol: mt5_symbol_name(&sym),
+                    },
+                );
+            }
+        } else {
+            state.shared.logger.log(
+                "INFO",
+                "replay",
+                format!(
+                    "Seek UTC {from_utc_sec} -> {utc_sec} (pause_after={}, bulk={})",
+                    seek_opts.pause_after, seek_opts.bulk
+                ),
+                None,
+            );
         }
-    } else {
-        state.shared.logger.log(
-            "INFO",
-            "replay",
-            format!("Seek UTC {from_utc_sec} -> {utc_sec} (pause_after={}, bulk={})", seek_opts.pause_after, seek_opts.bulk),
-            None,
-        );
-    }
-
-    let (batches, snap) = {
-        let mut r = state.shared.replay.lock().unwrap();
-        let batches = r
-            .seek_utc(utc_sec, seek_opts)
-            .map_err(|e| e.to_string())?;
-        (batches, r.snapshot())
+        state.shared.dispatch_batches(&res.batches)?;
+        snap
     };
-    state.shared.dispatch_batches(&batches)?;
     state
         .shared
         .plugin_sync_dirty
@@ -608,14 +626,30 @@ pub fn replay_restore_cursor(
     state: State<'_, AppState>,
     cursor: TickCursor,
 ) -> Result<ReplaySnapshot, String> {
-    let sym = cursor.symbol.clone();
-    let digits = cursor.digits;
+    let warmup_days = state.shared.settings.lock().unwrap().last_warmup_days.min(60);
     let snap = {
-        let mut r = state.shared.replay.lock().unwrap();
-        r.restore_cursor(cursor).map_err(|e| e.to_string())?;
-        r.snapshot()
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let sym_digits = {
+            let mut r = state.shared.replay.lock().unwrap();
+            r.restore_cursor(cursor.clone()).map_err(|e| e.to_string())?;
+            let s = r.snapshot();
+            (s.symbol, s.digits)
+        };
+        let (sym_opt, digits) = sym_digits;
+        state.shared.outbox.lock().unwrap().clear();
+        *state.shared.last_outbox_error.lock().unwrap() = None;
+        if let Some(sym) = sym_opt {
+            let _ = state.shared.notify_mt5_init_symbol(&sym, digits);
+        }
+        // Re-hydrate warmup bars up to exact restored cursor tick_in_day (zero mid-second shift)
+        let reseed = {
+            let mut r = state.shared.replay.lock().unwrap();
+            r.rehydrate_to_cursor(&cursor, warmup_days)
+                .unwrap_or_default()
+        };
+        let _ = state.shared.dispatch_batches(&reseed);
+        state.shared.replay.lock().unwrap().snapshot()
     };
-    let _ = state.shared.notify_mt5_init_symbol(&sym, digits);
     state
         .shared
         .plugin_sync_dirty

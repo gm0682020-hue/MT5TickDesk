@@ -184,7 +184,17 @@ bool CrWriteFileAtomicUtf8(const string commonRelPath, const string content)
 bool CrReadFileUtf8(const string commonRelPath, string &outContent)
 {
    outContent = "";
-   int h = FileOpen(commonRelPath, FILE_READ | FILE_BIN | FILE_COMMON);
+   int h = INVALID_HANDLE;
+   for(int attempt = 0; attempt < 5; attempt++)
+   {
+      ResetLastError();
+      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
+      if(h != INVALID_HANDLE)
+         break;
+#ifdef CR_IS_EXPERT
+      Sleep(2);
+#endif
+   }
    if(h == INVALID_HANDLE)
       return false;
 
@@ -362,7 +372,17 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
       return false;
    }
 
-   int h = FileOpen(commonRelPath, FILE_READ | FILE_BIN | FILE_COMMON);
+   int h = INVALID_HANDLE;
+   for(int attempt = 0; attempt < 5; attempt++)
+   {
+      ResetLastError();
+      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
+      if(h != INVALID_HANDLE)
+         break;
+#ifdef CR_IS_EXPERT
+      Sleep(2);
+#endif
+   }
    if(h == INVALID_HANDLE)
    {
       outErr = StringFormat("FileOpen failed err=%d", GetLastError());

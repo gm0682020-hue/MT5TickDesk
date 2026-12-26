@@ -512,6 +512,8 @@ dependencies = [
  "cleanreplay-bridge",
  "cleanreplay-core",
  "cleanreplay-plugins",
+ "flate2",
+ "png",
  "serde",
  "serde_json",
  "sha2 0.10.9",

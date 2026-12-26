@@ -15,21 +15,25 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-const MAX_TRACE_FILE_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_TRACE_FILES: usize = 5;
+const MAX_TRACE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TRACE_AGE_DAYS: u64 = 30;
+const MAX_TRACE_TOTAL_BYTES: u64 = 250 * 1024 * 1024;
 const RING_CAPACITY: usize = 6_000;
 const WRITER_QUEUE_CAP: usize = 8_192;
 
@@ -205,6 +209,35 @@ fn current_trace_path(dir: &Path) -> PathBuf {
     dir.join(format!("trace-{day}.jsonl"))
 }
 
+fn compress_to_gz(src: &Path) -> Option<PathBuf> {
+    if src.extension().and_then(|e| e.to_str()) == Some("gz") {
+        return Some(src.to_path_buf());
+    }
+    let gz_path = PathBuf::from(format!("{}.gz", src.display()));
+    let mut input = fs::File::open(src).ok()?;
+    let tmp = PathBuf::from(format!("{}.gz.tmp", src.display()));
+    {
+        let out = fs::File::create(&tmp).ok()?;
+        let mut enc = GzEncoder::new(out, Compression::fast());
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let n = input.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            enc.write_all(&buf[..n]).ok()?;
+        }
+        enc.finish().ok()?;
+    }
+    if fs::rename(&tmp, &gz_path).is_ok() {
+        let _ = fs::remove_file(src);
+        Some(gz_path)
+    } else {
+        let _ = fs::remove_file(&tmp);
+        None
+    }
+}
+
 fn rotate_if_needed(dir: &Path, path: &Path) {
     let Ok(meta) = fs::metadata(path) else {
         return;
@@ -219,36 +252,85 @@ fn rotate_if_needed(dir: &Path, path: &Path) {
             .and_then(|s| s.to_str())
             .unwrap_or("trace")
     ));
-    let _ = fs::rename(path, rotated);
+    if fs::rename(path, &rotated).is_ok() {
+        let _ = compress_to_gz(&rotated);
+    }
     prune_old_files(dir);
 }
 
-fn prune_old_files(dir: &Path) {
+fn compress_prior_day_files(dir: &Path) {
+    let today_name = current_trace_path(dir)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(SystemTime, PathBuf)> = rd
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("trace-") && name.ends_with(".jsonl") && name != today_name {
+            let _ = compress_to_gz(&p);
+        }
+    }
+}
+
+fn is_trace_file(p: &Path) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.ends_with(".jsonl")
+        || name.ends_with(".jsonl.gz")
+        || name.ends_with(".log")
+        || name.starts_with("crash-")
+}
+
+fn prune_old_files(dir: &Path) {
+    compress_prior_day_files(dir);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(MAX_TRACE_AGE_DAYS * 86_400))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if !p.is_file() {
+            if !p.is_file() || !is_trace_file(&p) {
                 return None;
             }
-            let ext = p.extension().and_then(|x| x.to_str())?;
-            if ext != "jsonl" && ext != "log" {
-                return None;
-            }
-            let mtime = e.metadata().ok()?.modified().ok()?;
-            Some((mtime, p))
+            let meta = e.metadata().ok()?;
+            let mtime = meta.modified().ok()?;
+            Some((mtime, meta.len(), p))
         })
         .collect();
-    if files.len() <= MAX_TRACE_FILES {
+
+    // 1. Remove files older than 30 days
+    let mut total_bytes = 0u64;
+    let mut kept = Vec::with_capacity(files.len());
+    for (mtime, sz, p) in files.drain(..) {
+        if mtime < cutoff {
+            let _ = fs::remove_file(&p);
+        } else {
+            total_bytes = total_bytes.saturating_add(sz);
+            kept.push((mtime, sz, p));
+        }
+    }
+    if total_bytes <= MAX_TRACE_TOTAL_BYTES {
         return;
     }
-    files.sort_by_key(|(t, _)| *t);
-    let drop_n = files.len() - MAX_TRACE_FILES;
-    for (_, p) in files.into_iter().take(drop_n) {
-        let _ = fs::remove_file(p);
+    // 2. Enforce 250 MiB total disk safety cap (oldest first)
+    kept.sort_by_key(|(t, _, _)| *t);
+    for (_, sz, p) in kept {
+        if total_bytes <= MAX_TRACE_TOTAL_BYTES {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total_bytes = total_bytes.saturating_sub(sz);
+        }
     }
 }
 
@@ -277,11 +359,7 @@ impl EventTracer {
                             if let Ok(rd) = fs::read_dir(&dir_bg) {
                                 for ent in rd.flatten() {
                                     let p = ent.path();
-                                    if p.is_file()
-                                        && p.extension()
-                                            .and_then(|e| e.to_str())
-                                            .is_some_and(|e| e == "jsonl" || e == "log")
-                                    {
+                                    if p.is_file() && is_trace_file(&p) {
                                         let _ = fs::remove_file(&p);
                                     }
                                 }
@@ -297,7 +375,7 @@ impl EventTracer {
             replay_ctx: Mutex::new(ReplayContextMeta::default()),
             writer_tx: tx,
             next_seq: AtomicU64::new(1),
-            record_full_trace: AtomicBool::new(false),
+            record_full_trace: AtomicBool::new(true),
             dropped_disk_spans: AtomicU64::new(0),
         })
     }
@@ -610,8 +688,74 @@ impl EventTracer {
             zip.write_all(&tb).map_err(|e| e.to_string())?;
         }
 
+        // Attach recent crash reports and compressed 30-day archive files (bounded to latest 10 archives)
+        if let Ok(rd) = fs::read_dir(&self.traces_dir) {
+            let mut extras: Vec<(SystemTime, PathBuf)> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if !p.is_file() {
+                        return None;
+                    }
+                    let name = p.file_name().and_then(|n| n.to_str())?;
+                    if !(name.starts_with("crash-") || name.ends_with(".jsonl.gz")) {
+                        return None;
+                    }
+                    Some((e.metadata().ok()?.modified().ok()?, p))
+                })
+                .collect();
+            extras.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, p) in extras.into_iter().take(10) {
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.ends_with(".gz") {
+                    if let Ok(f) = fs::File::open(&p) {
+                        let mut dec = GzDecoder::new(f);
+                        let mut text = String::new();
+                        if dec.read_to_string(&mut text).is_ok() {
+                            let clean = redact_string(&text);
+                            let entry = format!("archive/{}", name.trim_end_matches(".gz"));
+                            if zip.start_file(entry, opts).is_ok() {
+                                let _ = zip.write_all(clean.as_bytes());
+                            }
+                        }
+                    }
+                } else if let Ok(text) = fs::read_to_string(&p) {
+                    let clean = redact_string(&text);
+                    if zip.start_file(format!("crash/{name}"), opts).is_ok() {
+                        let _ = zip.write_all(clean.as_bytes());
+                    }
+                }
+            }
+        }
+
         zip.finish().map_err(|e| e.to_string())?;
         Ok(out_path.to_path_buf())
+    }
+
+    /// Writes a panic/crash report safely without allocating through poisoned mutexes.
+    pub fn write_crash_report(&self, info: &std::panic::PanicHookInfo<'_>) {
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let path = self.traces_dir.join(format!("crash-{stamp}.log"));
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let bt = std::backtrace::Backtrace::force_capture();
+        let body = redact_string(&format!(
+            "MT5TickDesk Panic Report\nts_utc: {}\nthread: {}\nlocation: {loc}\nmessage: {msg}\nbacktrace:\n{bt}\n",
+            Utc::now().to_rfc3339(),
+            std::thread::current().name().unwrap_or("unnamed"),
+        ));
+        let _ = fs::write(&path, body.as_bytes());
     }
 
     pub fn clear(&self, mt5_bridge_log: Option<&Path>) {

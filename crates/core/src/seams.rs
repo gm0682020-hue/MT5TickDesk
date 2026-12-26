@@ -332,7 +332,15 @@ impl StitchedDataProvider {
                 if eff_from <= pe {
                     // Trim overlap cleanly: previous segment owns through pe
                     eff_from = pe + 1;
-                } else if eff_from > pe + 1 {
+                }
+            }
+
+            if eff_from > eff_to {
+                continue;
+            }
+
+            if let Some(pe) = prev_end {
+                if eff_from > pe + 1 {
                     let gap_from = pe + 1;
                     let gap_to = eff_from - 1;
                     gaps.push(CatalogGap {
@@ -343,15 +351,11 @@ impl StitchedDataProvider {
                 }
             }
 
-            if eff_from > eff_to {
-                continue;
-            }
-
             prev_end = Some(eff_to);
             opened.push(OpenedSegment {
                 from_day: eff_from,
                 to_day: eff_to,
-                digits: seg.digits.min(6),
+                digits: hdr.digits.min(6),
                 reader: Mutex::new(reader),
             });
         }

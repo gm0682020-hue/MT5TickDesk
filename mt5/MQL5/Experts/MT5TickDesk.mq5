@@ -28,10 +28,20 @@ struct CrManagedChart
    ENUM_TIMEFRAMES tf;
 };
 
-CrManagedChart  g_charts[];
-CrHotkeyBinding g_hotkeys[];
-long            g_last_cmd_seq      = 0;
-long            g_evt_seq           = 0;
+struct CrPendingTplAttach
+{
+   long   chart_id;
+   string local_tmp;
+   ulong  ready_at_ms;
+};
+
+CrManagedChart     g_charts[];
+CrPendingTplAttach g_pending_tpl[];
+CrHotkeyBinding    g_hotkeys[];
+long               g_last_cmd_seq      = 0;
+long               g_unreadable_seq    = -1;
+int                g_unreadable_tries  = 0;
+long               g_evt_seq           = 0;
 long            g_ea_instance_id    = 0;
 bool            g_ticks_dirty       = false;
 string          g_active_symbol     = "";
@@ -139,6 +149,11 @@ void CrSyncM1RatesFromTicks(const string sym, const MqlTick &ticks[], const uint
          g_cur_bar.tick_volume++;
          if(spPts < g_cur_bar.spread) g_cur_bar.spread = spPts;
       }
+      else
+      {
+         CrLogBridge("WARN", StringFormat("CrSyncM1RatesFromTicks skipped out-of-order tick sym=%s bar=%I64d cur=%I64d",
+                                          sym, (long)barTime, (long)g_cur_bar.time));
+      }
    }
 
    if(g_has_cur_bar)
@@ -210,6 +225,24 @@ void CrLogBridge(const string level, const string msg)
    FileClose(h);
 }
 
+void CrHydrateM1FromSymbol(const string sym)
+{
+   CrResetM1Accumulator(sym);
+   g_active_point = SymbolInfoDouble(sym, SYMBOL_POINT);
+   if(g_active_point <= 0.0)
+      g_active_point = 0.00001;
+   MqlRates existing[];
+   ArraySetAsSeries(existing, false);
+   int copied = CopyRates(sym, PERIOD_M1, 0, 5000, existing);
+   if(copied > 0)
+   {
+      for(int i = 0; i < copied; i++)
+         CrPushM1HistoryBar(existing[i]);
+      g_cur_bar = existing[copied - 1];
+      g_has_cur_bar = true;
+   }
+}
+
 void CrRecoverOpenReplayCharts()
 {
    long cid = ChartFirst();
@@ -223,6 +256,7 @@ void CrRecoverOpenReplayCharts()
          if(StringLen(g_active_symbol) == 0)
          {
             g_active_symbol = sym;
+            CrHydrateM1FromSymbol(sym);
             MqlTick lastTick;
             if(SymbolInfoTick(sym, lastTick) && lastTick.time_msc > 0)
                g_last_time_msc = lastTick.time_msc;
@@ -343,16 +377,40 @@ bool CrApplyTemplateToChart(const long cid, const string tplInput, string &outEr
    }
 
    // ChartApplyTemplate executes asynchronously on the chart thread and strips indicators;
-   // flush chart queue before deleting temp file and re-attaching CleanReplayHelper.
+   // queue a non-blocking re-attach handled by OnTimer() instead of blocking Sleep(300).
    ChartRedraw(cid);
-   Sleep(300);
-   FileDelete(localTmp);
-
-   string sym = ChartSymbol(cid);
-   ENUM_TIMEFRAMES tf = ChartPeriod(cid);
-   if(StringLen(sym) > 0)
-      CrEnsureHelperAttached(cid, sym, tf);
+   int pn = ArraySize(g_pending_tpl);
+   ArrayResize(g_pending_tpl, pn + 1);
+   g_pending_tpl[pn].chart_id = cid;
+   g_pending_tpl[pn].local_tmp = localTmp;
+   g_pending_tpl[pn].ready_at_ms = GetTickCount64() + 350;
    return true;
+}
+
+void CrProcessPendingTemplateAttaches()
+{
+   int n = ArraySize(g_pending_tpl);
+   if(n == 0) return;
+   ulong nowMs = GetTickCount64();
+   int writeIdx = 0;
+   for(int i = 0; i < n; i++)
+   {
+      if(nowMs >= g_pending_tpl[i].ready_at_ms)
+      {
+         FileDelete(g_pending_tpl[i].local_tmp);
+         string sym = ChartSymbol(g_pending_tpl[i].chart_id);
+         ENUM_TIMEFRAMES tf = ChartPeriod(g_pending_tpl[i].chart_id);
+         if(StringLen(sym) > 0)
+            CrEnsureHelperAttached(g_pending_tpl[i].chart_id, sym, tf);
+      }
+      else
+      {
+         g_pending_tpl[writeIdx] = g_pending_tpl[i];
+         writeIdx++;
+      }
+   }
+   if(writeIdx != n)
+      ArrayResize(g_pending_tpl, writeIdx);
 }
 
 //+------------------------------------------------------------------+
@@ -1119,6 +1177,8 @@ void OnTimer()
    if(g_timer_ms <= 20 && (nowMs - g_last_batch_ms) >= 3000)
       CrSetTimerCadence(200);
 
+   CrProcessPendingTemplateAttaches();
+
    int processed = 0;
    int bulkProcessed = 0;
    while(processed < 16 && bulkProcessed < 4)
@@ -1130,6 +1190,22 @@ void OnTimer()
 
       string cmdJson = "";
       bool readOk = CrReadFileUtf8(cmdPath, cmdJson);
+      if(!readOk)
+      {
+         if(g_unreadable_seq != cmdSeq)
+         {
+            g_unreadable_seq = cmdSeq;
+            g_unreadable_tries = 1;
+            break; // retry on next timer tick before deleting
+         }
+         if(g_unreadable_tries < 3)
+         {
+            g_unreadable_tries++;
+            break;
+         }
+      }
+      g_unreadable_seq = -1;
+      g_unreadable_tries = 0;
       FileDelete(cmdPath, FILE_COMMON);
       g_last_cmd_seq = cmdSeq;
 
