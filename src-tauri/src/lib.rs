@@ -140,17 +140,17 @@ pub fn run() {
                 state.shared.logger.warn("plugin_pkg", note);
             }
 
-            // Spawn focus-scoped CapsLock hook (swallows ONLY when bound + focused + not text input)
-            let (caps_tx, caps_rx) = std::sync::mpsc::channel::<()>();
+            // Spawn focus-scoped CapsLock & Journal Enter hook (swallows ONLY when armed + focused + not text input)
+            let (caps_tx, caps_rx) = std::sync::mpsc::channel::<capslock_hook::HookKeyEvent>();
             capslock_hook::spawn_capslock_hook(state.shared.capslock_guard.clone(), caps_tx);
             let caps_handle = handle.clone();
             let caps_stop = state.pump_stop.clone();
             std::thread::Builder::new()
-                .name("mt5tickdesk-capslock-dispatch".to_string())
+                .name("mt5tickdesk-keyboard-dispatch".to_string())
                 .spawn(move || {
                     while !caps_stop.load(Ordering::Relaxed) {
                         match caps_rx.recv_timeout(Duration::from_millis(100)) {
-                            Ok(()) => {
+                            Ok(capslock_hook::HookKeyEvent::CapsLock) => {
                                 let st = caps_handle.state::<AppState>();
                                 let cmd_opt = {
                                     let cache = st.shared.hotkeys_cache.lock().unwrap();
@@ -183,6 +183,28 @@ pub fn run() {
                                         &cmd_id,
                                     );
                                 }
+                            }
+                            Ok(capslock_hook::HookKeyEvent::Enter) => {
+                                let st = caps_handle.state::<AppState>();
+                                st.shared.logger.span(
+                                    "INFO",
+                                    "hotkey",
+                                    Some("quick-journal"),
+                                    "hotkey.enterIntercept",
+                                    None,
+                                    None,
+                                    None,
+                                    Some(serde_json::json!({ "commandId": "journal.save" })),
+                                    None,
+                                );
+                                let _ = st.shared.dispatch_hotkey_event(
+                                    &st.kernel,
+                                    "Enter",
+                                    false,
+                                    false,
+                                    false,
+                                    "journal.save",
+                                );
                             }
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

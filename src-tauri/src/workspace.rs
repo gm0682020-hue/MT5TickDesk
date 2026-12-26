@@ -269,6 +269,24 @@ impl WorkspaceManager {
         self.save_dir(name)
     }
 
+    /// Ensures an active save directory exists and returns its path.
+    /// Reuses existing `"default"` save if present, otherwise creates one without overwriting.
+    pub fn ensure_active_save(&mut self) -> Result<PathBuf, String> {
+        if let Some(ref active) = self.active_save {
+            let dir = self.save_dir(active)?;
+            if dir.is_dir() {
+                return Ok(dir);
+            }
+        }
+        let default_dir = self.save_dir("default")?;
+        if default_dir.is_dir() {
+            self.active_save = Some("default".to_string());
+            return Ok(default_dir);
+        }
+        let summary = self.create_save("default", None)?;
+        Ok(PathBuf::from(summary.path))
+    }
+
     pub fn create_save(
         &mut self,
         raw_name: &str,
@@ -409,11 +427,11 @@ impl WorkspaceManager {
         Ok(Some(bytes))
     }
 
-    pub fn save_snapshot_png(&self, raw_name: &str, bytes: &[u8]) -> Result<String, String> {
+    pub fn save_snapshot_png(&mut self, raw_name: &str, bytes: &[u8]) -> Result<String, String> {
         if !bytes.starts_with(b"\x89PNG") {
             return Err("snapshot data is not a valid PNG".to_string());
         }
-        let dir = self.active_save_dir()?;
+        let dir = self.ensure_active_save()?;
         let snaps_dir = dir.join("snapshots");
         fs::create_dir_all(&snaps_dir).map_err(|e| e.to_string())?;
         let base = raw_name.trim_end_matches(".png").trim_end_matches(".PNG");

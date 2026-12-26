@@ -755,6 +755,18 @@ impl HostApi for AppHostApi {
     }
 
     fn ui_render(&self, plugin_id: &str, widget_id: &str, spec: Value) -> Result<(), PluginError> {
+        if plugin_id == "quick-journal" && widget_id == "journal-rail" {
+            let level = spec
+                .get("text")
+                .and_then(|v| v.as_str())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.get("level").and_then(|l| l.as_u64()))
+                .unwrap_or(0);
+            self.shared
+                .capslock_guard
+                .journal_ready_for_enter
+                .store(level == 3, Ordering::Release);
+        }
         self.shared
             .widgets
             .lock()
@@ -775,6 +787,12 @@ impl HostApi for AppHostApi {
     }
 
     fn ui_remove_widget(&self, plugin_id: &str, widget_id: &str) -> Result<(), PluginError> {
+        if plugin_id == "quick-journal" && widget_id == "journal-rail" {
+            self.shared
+                .capslock_guard
+                .journal_ready_for_enter
+                .store(false, Ordering::Release);
+        }
         self.shared
             .widgets
             .lock()
@@ -1240,12 +1258,23 @@ impl HostApi for AppHostApi {
         name: &str,
         bytes: &[u8],
     ) -> Result<String, PluginError> {
-        self.shared
-            .workspace
-            .lock()
-            .unwrap()
-            .save_snapshot_png(name, bytes)
-            .map_err(PluginError::HostError)
+        let (path, status_opt) = {
+            let mut ws = self.shared.workspace.lock().unwrap();
+            let had_active = ws.active_save.is_some();
+            let p = ws
+                .save_snapshot_png(name, bytes)
+                .map_err(PluginError::HostError)?;
+            let status_opt = if !had_active && ws.active_save.is_some() {
+                Some(ws.status())
+            } else {
+                None
+            };
+            (p, status_opt)
+        };
+        if let Some(status) = status_opt {
+            self.shared.emit_json("workspace:changed", json!(status));
+        }
+        Ok(path)
     }
 
     // Kernel v3: Sandboxed DB (`db:own`)

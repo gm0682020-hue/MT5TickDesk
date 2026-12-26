@@ -1189,3 +1189,76 @@ fn test_quick_journal_fsm_and_mixed_multi_exclusive() {
     let s = kernel.call_service_method("quick-journal", "journal@1", "pressKey", vec![json!("Q")]).unwrap();
     assert_eq!(s["level"], 0);
 }
+
+#[test]
+fn test_snap_auto_creates_default_save_when_none_selected() {
+    let tmp = TempDir::new("snap_auto_save");
+    let mut ws = crate::workspace::WorkspaceManager::new(tmp.path.join("ws"));
+    assert!(ws.active_save.is_none());
+    let fake_png = b"\x89PNG\r\n\x1a\nfake-png-payload";
+    let saved_path = ws
+        .save_snapshot_png("DJI30_manual_1", fake_png)
+        .expect("snap must succeed without pre-selected save");
+    assert_eq!(ws.active_save.as_deref(), Some("default"));
+    assert!(std::path::Path::new(&saved_path).is_file());
+    assert_eq!(fs::read(&saved_path).unwrap(), fake_png);
+
+    // Calling again reuses existing default save cleanly
+    let saved_path_2 = ws
+        .save_snapshot_png("DJI30_manual_2", fake_png)
+        .expect("second snap succeeds");
+    assert_eq!(ws.active_save.as_deref(), Some("default"));
+    assert!(std::path::Path::new(&saved_path_2).is_file());
+}
+
+#[test]
+fn test_journal_ready_for_enter_armed_only_at_level_3() {
+    let tmp = TempDir::new("enter_arm");
+    let state = AppState::new(tmp.path.join("plugins"), tmp.path.join("appdata"));
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("official-plugins")
+        .join("quick-journal");
+    let dst_dir = tmp.path.join("plugins").join("quick-journal");
+    fs::create_dir_all(&dst_dir).unwrap();
+    for file in ["manifest.json", "index.js", "widget.html"] {
+        fs::copy(src_dir.join(file), dst_dir.join(file)).unwrap();
+    }
+    state.initialize_plugins().unwrap();
+
+    let armed = || {
+        state
+            .shared
+            .capslock_guard
+            .journal_ready_for_enter
+            .load(Ordering::Acquire)
+    };
+    assert!(!armed(), "Enter must NOT be armed at L0");
+
+    state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, "");
+    assert!(!armed(), "Enter must NOT be armed at L1");
+
+    state.shared.dispatch_hotkey_event(&state.kernel, "Q", false, false, false, "");
+    assert!(!armed(), "Enter must NOT be armed at L2");
+
+    state.shared.dispatch_hotkey_event(&state.kernel, "A", false, false, false, "");
+    assert!(armed(), "Enter MUST be armed at L3 so MT5 fast-nav is swallowed");
+
+    // Backward step clears Enter arm immediately
+    state.shared.dispatch_hotkey_event(&state.kernel, "1", false, false, false, "");
+    assert!(!armed(), "Enter must disarm after resetting to L0");
+}
+
+#[test]
+fn test_app_settings_last_ctf_dir_roundtrip() {
+    let legacy_json = r#"{"tzMode":"UTC","customTzOffsetMinutes":0,"lastCtfPath":null,"lastTimeframe":"M5","lastWarmupDays":7,"journalX":null,"journalY":null,"journalTopmost":false}"#;
+    let parsed: crate::state::AppSettings = serde_json::from_str(legacy_json).unwrap();
+    assert!(parsed.last_ctf_dir.is_none());
+
+    let mut with_dir = parsed;
+    with_dir.last_ctf_dir = Some(r"E:\data\ticks".to_string());
+    let rt: crate::state::AppSettings =
+        serde_json::from_str(&serde_json::to_string(&with_dir).unwrap()).unwrap();
+    assert_eq!(rt.last_ctf_dir.as_deref(), Some(r"E:\data\ticks"));
+}

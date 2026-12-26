@@ -128,12 +128,26 @@ fn collect_ctf_files_shallow(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Scans common local folders for `.ctf` historical data headers (`< 1 ms` per file).
+/// Scans common & remembered local folders for `.ctf` historical data headers (`< 1 ms` per file).
 #[tauri::command]
-pub fn replay_scan_local_ctfs(extra_dir: Option<String>) -> Vec<LocalCtfEntry> {
+pub fn replay_scan_local_ctfs(
+    state: State<'_, AppState>,
+    extra_dir: Option<String>,
+) -> Vec<LocalCtfEntry> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(ed) = extra_dir.filter(|s| !s.trim().is_empty()) {
         roots.push(PathBuf::from(ed));
+    }
+    {
+        let s = state.shared.settings.lock().unwrap();
+        if let Some(ref d) = s.last_ctf_dir.as_ref().filter(|x| !x.trim().is_empty()) {
+            roots.push(PathBuf::from(d));
+        }
+        if let Some(ref p) = s.last_ctf_path.as_ref().filter(|x| !x.trim().is_empty()) {
+            if let Some(parent) = Path::new(p).parent() {
+                roots.push(parent.to_path_buf());
+            }
+        }
     }
     if let Some(env_dir) = std::env::var_os("MT5TD_CTF_DIR").filter(|s| !s.is_empty()) {
         roots.push(PathBuf::from(env_dir));
@@ -142,6 +156,8 @@ pub fn replay_scan_local_ctfs(extra_dir: Option<String>) -> Vec<LocalCtfEntry> {
         let home_pb = PathBuf::from(home);
         roots.push(home_pb.join("Documents").join("MT5TickDesk"));
         roots.push(home_pb.join("Documents"));
+        roots.push(home_pb.join("Downloads"));
+        roots.push(home_pb.join("Desktop"));
     }
 
     let mut seen = std::collections::HashSet::new();
@@ -215,6 +231,12 @@ pub async fn replay_start_simulation(
     {
         let mut s = shared.settings.lock().unwrap();
         s.last_ctf_path = Some(path.clone());
+        if let Some(parent) = Path::new(&path).parent() {
+            let pstr = parent.to_string_lossy().to_string();
+            if !pstr.trim().is_empty() {
+                s.last_ctf_dir = Some(pstr);
+            }
+        }
         if let Some(ref tf) = timeframe.clone().filter(|t| !t.trim().is_empty()) {
             s.last_timeframe = tf.clone();
         }
@@ -397,6 +419,13 @@ pub fn app_settings_update(
         }
         if let Some(v) = patch.get("autoPauseOnHighNews").and_then(|v| v.as_bool()) {
             s.auto_pause_on_high_news = v;
+        }
+        if patch.get("lastCtfDir").is_some() {
+            s.last_ctf_dir = patch
+                .get("lastCtfDir")
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
         }
         s.clone()
     };
@@ -643,15 +672,15 @@ pub fn window_set_mode(
         WindowMode::StudioModal => (1080, 720),
         WindowMode::FocusBar => {
             if prefs.collapsed {
-                (452, 68)
+                (416, 66)
             } else if help_tray {
-                (564, if extra_bar { 244 } else { 208 })
+                (564, if extra_bar { 248 } else { 212 })
             } else if speed_tray {
-                (564, if extra_bar { 248 } else { 210 })
+                (564, if extra_bar { 252 } else { 214 })
             } else if extra_bar {
-                (564, 104)
+                (564, 108)
             } else {
-                (524, 68)
+                (512, 66)
             }
         }
         WindowMode::FocusBarWithDrawer => match prefs.drawer_layout {
@@ -691,11 +720,48 @@ pub fn window_set_mode(
         prefs.focus_x = Some(cx);
         prefs.focus_y = Some(cy);
 
-        let _ = window.set_decorations(false);
+        let _ = window.set_min_size(Some(LogicalSize::new(200.0, 40.0)));
+        if !was_focus {
+            let _ = window.set_decorations(false);
+        }
+        let allow_resize = matches!(mode, WindowMode::FocusBarWithDrawer);
+        let _ = window.set_resizable(allow_resize);
         let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
         let _ = window.set_position(LogicalPosition::new(cx as f64, cy as f64));
 
-        // Activate smart Z-order (topmost above MT5, visible on MT5 minimize, behind other apps!)
+        #[cfg(windows)]
+        if let Ok(hwnd) = window.hwnd() {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let px = (cx as f64 * scale).round() as i32;
+            let py = (cy as f64 * scale).round() as i32;
+            let pw = (width as f64 * scale).round() as i32;
+            let ph = (height as f64 * scale).round() as i32;
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+                };
+                SetWindowPos(
+                    hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    std::ptr::null_mut(),
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+
+        let actual_sz = window.outer_size().ok();
+        state.shared.logger.info(
+            "window",
+            format!(
+                "Window mode -> {mode:?} collapsed={} req=({width}x{height})@({cx},{cy}) actual={actual_sz:?}",
+                prefs.collapsed
+            ),
+        );
+
+        // Activate smart Z-order (topmost above MT5, hide on MT5 minimize, behind other apps!)
         state
             .shared
             .smart_z_order
@@ -723,8 +789,11 @@ pub fn window_set_mode(
         state.shared.smart_z_order.reset_cache();
         let _ = apply_window_anchor(&window, false);
         let _ = window.set_always_on_top(false);
+        let _ = window.set_min_size(Some(LogicalSize::new(640.0, 480.0)));
         let _ = window.set_resizable(true);
-        let _ = window.set_decorations(true);
+        if was_focus {
+            let _ = window.set_decorations(true);
+        }
         let _ = window.unminimize();
         let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
         let _ = window.center();
@@ -829,6 +898,13 @@ pub fn plugin_toggle(
             .activate_plugin(&plugin_id)
             .map_err(|e| e.to_string())?;
     } else {
+        if plugin_id == "quick-journal" {
+            state
+                .shared
+                .capslock_guard
+                .journal_ready_for_enter
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         state
             .kernel
             .disable_plugin(&plugin_id)
@@ -937,6 +1013,13 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
         return Err(format!("invalid plugin id: '{plugin_id}'"));
     }
 
+    if plugin_id == "quick-journal" {
+        state
+            .shared
+            .capslock_guard
+            .journal_ready_for_enter
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
     let _ = state.kernel.unload_plugin(&plugin_id);
     let target = state.shared.plugins_dir.join(&plugin_id);
     if target.is_dir() {
@@ -1921,15 +2004,52 @@ pub async fn journal_window_toggle(
     open: Option<bool>,
 ) -> Result<bool, String> {
     use tauri::Manager;
+    let collect_monitors = |ref_win: Option<&tauri::WebviewWindow>| -> Vec<ScreenRect> {
+        let list = ref_win
+            .and_then(|w| w.available_monitors().ok())
+            .or_else(|| app.primary_monitor().ok().flatten().map(|m| vec![m]))
+            .unwrap_or_default();
+        list.into_iter()
+            .map(|m| {
+                let scale = m.scale_factor();
+                let pos = m.position();
+                let sz = m.size();
+                ScreenRect {
+                    x: (pos.x as f64 / scale).round() as i32,
+                    y: (pos.y as f64 / scale).round() as i32,
+                    width: (sz.width as f64 / scale).round() as i32,
+                    height: (sz.height as f64 / scale).round() as i32,
+                }
+            })
+            .collect()
+    };
+
     let existing = app.get_webview_window("journal");
     if let Some(win) = existing {
         let is_vis = win.is_visible().unwrap_or(false);
         let want_open = open.unwrap_or(!is_vis);
         if want_open {
-            let _ = win.show();
+            let monitors = collect_monitors(Some(&win));
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let sz = win.outer_size().ok();
+            let w_log = sz.map(|s| (s.width as f64 / scale).round() as i32).unwrap_or(236);
+            let h_log = sz.map(|s| (s.height as f64 / scale).round() as i32).unwrap_or(344);
+            let (raw_x, raw_y) = {
+                let pos = win.outer_position().ok();
+                let s = state.shared.settings.lock().unwrap();
+                (
+                    s.journal_x.or_else(|| pos.map(|p| (p.x as f64 / scale).round() as i32)).unwrap_or(40),
+                    s.journal_y.or_else(|| pos.map(|p| (p.y as f64 / scale).round() as i32)).unwrap_or(80),
+                )
+            };
+            let (cx, cy) = clamp_rect_to_monitors(raw_x, raw_y, w_log, h_log, &monitors);
+            let _ = win.set_position(LogicalPosition::new(cx as f64, cy as f64));
             let _ = win.unminimize();
+            let _ = win.show();
             let _ = win.set_focus();
-            state.shared.logger.info("window", "Journal corner window shown");
+            state.shared.smart_z_order.reset_cache();
+            crate::win32_anchor::apply_smart_z_order(&state.shared.smart_z_order, &app);
+            state.shared.logger.info("window", format!("Journal corner window shown at ({cx},{cy})"));
             return Ok(true);
         } else {
             if let Ok(pos) = win.outer_position() {
@@ -1969,10 +2089,12 @@ pub async fn journal_window_toggle(
     .always_on_top(false);
     let _ = topmost;
 
-    if let (Some(x), Some(y)) = (saved_x, saved_y) {
-        builder = builder.position(x as f64, y as f64);
-    } else if let Some(main_win) = app.get_webview_window("main") {
-        if let Ok(Some(mon)) = main_win.current_monitor() {
+    let main_win = app.get_webview_window("main");
+    let monitors = collect_monitors(main_win.as_ref());
+    let (init_x, init_y) = if let (Some(x), Some(y)) = (saved_x, saved_y) {
+        clamp_rect_to_monitors(x, y, width as i32, height as i32, &monitors)
+    } else if let Some(ref mw_ref) = main_win {
+        if let Ok(Some(mon)) = mw_ref.current_monitor() {
             let scale = mon.scale_factor();
             let pos = mon.position();
             let sz = mon.size();
@@ -1980,11 +2102,22 @@ pub async fn journal_window_toggle(
             let my = pos.y as f64 / scale;
             let mw = sz.width as f64 / scale;
             let mh = sz.height as f64 / scale;
-            builder = builder.position((mx + mw - width - 16.0).max(mx), (my + mh - height - 56.0).max(my));
+            (
+                (mx + mw - width - 16.0).max(mx).round() as i32,
+                (my + mh - height - 56.0).max(my).round() as i32,
+            )
+        } else {
+            clamp_rect_to_monitors(40, 80, width as i32, height as i32, &monitors)
         }
-    }
+    } else {
+        clamp_rect_to_monitors(40, 80, width as i32, height as i32, &monitors)
+    };
+    builder = builder.position(init_x as f64, init_y as f64);
 
     let win = builder.build().map_err(|e| e.to_string())?;
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
     let app_clone = app.clone();
     let win_clone = win.clone();
     win.on_window_event(move |event| {
@@ -2002,7 +2135,8 @@ pub async fn journal_window_toggle(
         }
     });
     state.shared.smart_z_order.reset_cache();
-    state.shared.logger.info("window", "Journal corner window created");
+    crate::win32_anchor::apply_smart_z_order(&state.shared.smart_z_order, &app);
+    state.shared.logger.info("window", format!("Journal corner window created at ({init_x},{init_y})"));
     Ok(true)
 }
 

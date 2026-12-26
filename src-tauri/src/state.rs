@@ -337,6 +337,8 @@ pub struct AppSettings {
     pub tz_mode: String,
     pub custom_tz_offset_minutes: i16,
     pub last_ctf_path: Option<String>,
+    #[serde(default)]
+    pub last_ctf_dir: Option<String>,
     pub last_timeframe: String,
     pub last_warmup_days: u32,
     pub journal_x: Option<i32>,
@@ -398,6 +400,7 @@ impl Default for AppSettings {
             tz_mode: "NY_CLOSE_EET".to_string(),
             custom_tz_offset_minutes: 0,
             last_ctf_path: None,
+            last_ctf_dir: None,
             last_timeframe: "M5".to_string(),
             last_warmup_days: 7,
             journal_x: None,
