@@ -18,8 +18,8 @@
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);
 #import
 
-input bool   EnableAutoLaunch = false; // Opt-in auto-launch using ONLY explicit InpAppExePath (requires Allow DLL imports)
-input string InpAppExePath    = "";    // Explicit local path to cleanreplay.exe (UNC paths rejected; install_path.txt is ignored)
+input bool   EnableAutoLaunch = true;  // Auto-launch standard %LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe (or InpAppExePath) when Allow DLL imports is ON
+input string InpAppExePath    = "";    // Optional explicit local path to cleanreplay.exe (UNC paths rejected; install_path.txt is ignored)
 
 struct CrManagedChart
 {
@@ -1036,6 +1036,17 @@ bool CrIsSafeLocalDesktopExe(const string exePath)
    return (base == "cleanreplay.exe");
 }
 
+string CrDefaultPerUserDesktopExe()
+{
+   string common = TerminalInfoString(TERMINAL_COMMONDATA_PATH);
+   StringReplace(common, "/", "\\");
+   string suffix = "\\Roaming\\MetaQuotes\\Terminal\\Common";
+   int pos = StringFind(common, suffix);
+   if(pos > 0 && pos == StringLen(common) - StringLen(suffix))
+      return StringSubstr(common, 0, pos) + "\\Local\\MT5TickDesk\\cleanreplay.exe";
+   return "";
+}
+
 void CrMaybeAutoLaunchDesktop()
 {
    if(!EnableAutoLaunch)
@@ -1047,8 +1058,10 @@ void CrMaybeAutoLaunchDesktop()
    }
    string exePath = CrTrimExePath(InpAppExePath);
    if(StringLen(exePath) == 0)
+      exePath = CrDefaultPerUserDesktopExe();
+   if(StringLen(exePath) == 0)
    {
-      Print("MT5TickDesk: EnableAutoLaunch is ON, but InpAppExePath is empty. Set InpAppExePath to your local cleanreplay.exe path (install_path.txt is disabled for security).");
+      Print("MT5TickDesk: Could not resolve default %LOCALAPPDATA%\\MT5TickDesk\\cleanreplay.exe path. Set InpAppExePath or start MT5TickDesk from Start Menu.");
       return;
    }
    if(!CrIsSafeLocalDesktopExe(exePath))

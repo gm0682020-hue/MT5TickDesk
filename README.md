@@ -28,10 +28,9 @@ Offline tick-by-tick chart replay and manual backtesting companion for MetaTrade
    - Open MetaTrader 5.
    - Open the **Navigator** panel (`Ctrl+N`), right-click **Expert Advisors**, and click **Refresh**.
    - Open any idle chart (for example, `EURUSD` H1) and drag **MT5TickDesk** onto it.
-   - Click **OK**. (Auto-launch is **off** by default for safety; you do **not** need to enable DLL imports.)
-5. **Start MT5TickDesk:**
-   - Open **MT5TickDesk** from the Start Menu or Desktop shortcut.
-   - Wait for the status badge at the top right to turn green (**MT5 Connected**).
+   - To make **MT5TickDesk** launch automatically when you attach the EA, check **Allow DLL imports** in the **Common** tab and click **OK**. *(Auto-launch uses only the fixed `%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` path — never `install_path.txt` — or you can leave DLL imports off and open MT5TickDesk from the Start Menu.)*
+5. **Start your backtest:**
+   - Wait for the **MT5TickDesk** window to open (or open it from the Start Menu) and check that the top-right status turns green (**MT5 Connected**).
    - Click **Start a new session**, select a `.ctf` tick file, pick your start date, timeframe, and timezone, then click **Start Backtest**.
 
 > **Tip:** To use Persian (RTL) or English (LTR), click the **`فارسی` / `EN`** button in the top-right corner of the home screen or inside **Settings**. The `Vazirmatn` font is bundled inside the app.

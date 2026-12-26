@@ -316,7 +316,7 @@ FunctionEnd
     Pop $cr_BtnBrowseMt5
     ${NSD_OnClick} $cr_BtnBrowseMt5 cr_OnBrowseMt5
 
-    ${NSD_CreateLabel} 0u 113u 100% 24u "Tip: Launch MT5TickDesk anytime from the Start Menu or desktop shortcut, then attach Expert Advisors -> MT5TickDesk in MT5 (zero DLL imports required). Existing accounts and EAs are never touched."
+    ${NSD_CreateLabel} 0u 113u 100% 24u "Tip: Launch MT5TickDesk from Start Menu or attach Expert Advisors -> MT5TickDesk in MT5 (enable 'Allow DLL imports' to auto-launch the desktop app; zero OrderSend or install_path.txt used)."
     Pop $R0
 
     nsDialogs::Show
@@ -325,6 +325,9 @@ FunctionEnd
   Function cr_Mt5SetupPageLeave
     ${NSD_GetState} $cr_ChkAutoMt5 $cr_UseAutoMt5
     ${NSD_GetText} $cr_TxtCustomMt5 $cr_CustomMt5Path
+    ; NOTE: Tauri runs NSIS_HOOK_POSTINSTALL BEFORE NSIS_HOOK_PREFINISHPAGE!
+    ; Run MT5 bridge installation right here after the user confirms their selection.
+    Call cr_RunMt5BridgeInstall
   FunctionEnd
 
   Function cr_OfficialPluginsPageCreate
@@ -484,21 +487,8 @@ FunctionEnd
   FunctionEnd
 !macroend
 
-!macro NSIS_HOOK_POSTINSTALL
+Function cr_RunMt5BridgeInstall
   SetShellVarContext current
-
-  ; In silent, passive, or update installs, refresh Official Plugins Pack non-destructively
-  ; (user settings live in plugin-storage/ and are untouched) and auto-discover MT5 terminals.
-  ${If} ${Silent}
-  ${OrIf} $PassiveMode = 1
-  ${OrIf} $UpdateMode = 1
-    StrCpy $cr_UseAutoMt5 ${BST_CHECKED}
-    Call cr_InstallAllOfficialPlugins
-  ${EndIf}
-
-  ; Security: do not write install_path.txt (auto-launch from Common\Files is disabled by default).
-  Delete "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt"
-
   StrCpy $R8 0
   FileOpen $R9 "$INSTDIR\installed_mt5_paths.txt" w
 
@@ -594,6 +584,23 @@ FunctionEnd
     DetailPrint "No MetaTrader 5 terminal detected. You can re-run setup or configure MT5 Bridge in Settings."
   ${Else}
     DetailPrint "CleanReplay MT5 Bridge installed into $R8 terminal(s)."
+  ${EndIf}
+FunctionEnd
+
+!macro NSIS_HOOK_POSTINSTALL
+  SetShellVarContext current
+
+  ; Security: remove legacy install_path.txt (EA uses deterministic %LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe).
+  Delete "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt"
+
+  ; In silent, passive, or update installs, NSIS_HOOK_PREFINISHPAGE pages are skipped,
+  ; so refresh official plugins and install the MT5 bridge right here.
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    StrCpy $cr_UseAutoMt5 ${BST_CHECKED}
+    Call cr_InstallAllOfficialPlugins
+    Call cr_RunMt5BridgeInstall
   ${EndIf}
 !macroend
 
