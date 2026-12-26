@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# CleanReplay v2.0-microkernel — Linux MT5 Bridge Installer (Wine / Bottles / CrossOver)
-# Safely installs CleanReplayBridge.ex5 & CleanReplayHelper.ex5 into MetaTrader 5
+# MT5TickDesk — Linux MT5 Bridge Installer (Wine / Bottles / CrossOver)
+# Safely installs MT5TickDesk.ex5 & CleanReplayHelper.ex5 into MetaTrader 5
 # terminal directories without touching broker configs, accounts, or existing EAs.
 set -eu
 
@@ -17,7 +17,7 @@ Usage: install-mt5.sh [OPTIONS]
 Options:
   --dry-run               Print planned actions without modifying any files
   --terminal-dir <path>   Target a specific MT5 terminal data directory
-  --resources-dir <path>  Directory containing CleanReplayBridge.ex5 & CleanReplayHelper.ex5
+  --resources-dir <path>  Directory containing MT5TickDesk.ex5 & CleanReplayHelper.ex5
   --app-path <path>       Optional CleanReplay binary path to write into install_path.txt
   --uninstall             Remove CleanReplay .ex5 bridge files (preserves sessions & accounts)
   -h, --help              Show this help message
@@ -85,7 +85,7 @@ done
 SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 resolve_ex5_dir() {
-  if [ -n "$RESOURCES_DIR" ] && [ -f "$RESOURCES_DIR/CleanReplayBridge.ex5" ] && [ -f "$RESOURCES_DIR/CleanReplayHelper.ex5" ]; then
+  if [ -n "$RESOURCES_DIR" ] && [ -f "$RESOURCES_DIR/MT5TickDesk.ex5" ] && [ -f "$RESOURCES_DIR/CleanReplayHelper.ex5" ]; then
     printf '%s' "$RESOURCES_DIR"
     return 0
   fi
@@ -96,12 +96,14 @@ resolve_ex5_dir() {
     "$SELF_DIR/../../src-tauri/resources/mt5" \
     "$SELF_DIR/../../mt5/build" \
     "/usr/share/cleanreplay/mt5" \
+    "/usr/lib/MT5TickDesk/resources/mt5" \
     "/usr/lib/CleanReplay/resources/mt5" \
     "/usr/lib/cleanreplay/resources/mt5" \
+    "${APPDIR:-/nonexistent}/usr/lib/MT5TickDesk/resources/mt5" \
     "${APPDIR:-/nonexistent}/usr/lib/CleanReplay/resources/mt5" \
     "${APPDIR:-/nonexistent}/usr/lib/cleanreplay/resources/mt5"
   do
-    if [ -f "$cand/CleanReplayBridge.ex5" ] && [ -f "$cand/CleanReplayHelper.ex5" ]; then
+    if [ -f "$cand/MT5TickDesk.ex5" ] && [ -f "$cand/CleanReplayHelper.ex5" ]; then
       printf '%s' "$cand"
       return 0
     fi
@@ -123,7 +125,7 @@ is_hex32() {
 EX5_DIR=""
 if [ "$UNINSTALL" -eq 0 ]; then
   if ! EX5_DIR="$(resolve_ex5_dir)"; then
-    printf '%s\n' "Error: could not locate CleanReplayBridge.ex5 and CleanReplayHelper.ex5. Pass --resources-dir <path>." >&2
+    printf '%s\n' "Error: could not locate MT5TickDesk.ex5 and CleanReplayHelper.ex5. Pass --resources-dir <path>." >&2
     exit 1
   fi
 fi
@@ -208,7 +210,8 @@ IFS='
 '
 for term in $FOUND_LIST; do
   COUNT=$((COUNT + 1))
-  experts_dst="$term/MQL5/Experts/CleanReplay"
+  experts_dst="$term/MQL5/Experts"
+  legacy_experts_dst="$term/MQL5/Experts/CleanReplay"
   indicators_dst="$term/MQL5/Indicators/CleanReplay"
   metaquotes_term_root="$(dirname -- "$term")"
   common_cleanreplay="$metaquotes_term_root/Common/Files/CleanReplay"
@@ -216,12 +219,17 @@ for term in $FOUND_LIST; do
   if [ "$UNINSTALL" -eq 1 ]; then
     printf '[uninstall] Terminal: %s\n' "$term"
     if [ "$DRY_RUN" -eq 1 ]; then
-      printf '  dry-run: rm -f "%s/CleanReplayBridge.ex5"\n' "$experts_dst"
+      printf '  dry-run: rm -f "%s/MT5TickDesk.ex5"\n' "$experts_dst"
+      printf '  dry-run: rm -f "%s/MT5TickDeck.ex5"\n' "$experts_dst"
+      printf '  dry-run: rm -f "%s/CleanReplayBridge.ex5"\n' "$legacy_experts_dst"
       printf '  dry-run: rm -f "%s/CleanReplayHelper.ex5"\n' "$indicators_dst"
     else
-      rm -f "$experts_dst/CleanReplayBridge.ex5"
+      rm -f "$experts_dst/MT5TickDesk.ex5"
+      rm -f "$experts_dst/MT5TickDeck.ex5"
+      rm -f "$legacy_experts_dst/CleanReplayBridge.ex5"
+      rm -f "$legacy_experts_dst/MT5TickDesk.ex5"
       rm -f "$indicators_dst/CleanReplayHelper.ex5"
-      rmdir "$experts_dst" 2>/dev/null || true
+      rmdir "$legacy_experts_dst" 2>/dev/null || true
       rmdir "$indicators_dst" 2>/dev/null || true
     fi
   else
@@ -233,17 +241,20 @@ for term in $FOUND_LIST; do
       fi
     fi
     if [ "$DRY_RUN" -eq 1 ]; then
-      printf '  dry-run: copy "%s/CleanReplayBridge.ex5" -> "%s/CleanReplayBridge.ex5"\n' "$EX5_DIR" "$experts_dst"
+      printf '  dry-run: copy "%s/MT5TickDesk.ex5" -> "%s/MT5TickDesk.ex5"\n' "$EX5_DIR" "$experts_dst"
       printf '  dry-run: copy "%s/CleanReplayHelper.ex5" -> "%s/CleanReplayHelper.ex5"\n' "$EX5_DIR" "$indicators_dst"
+      printf '  dry-run: remove legacy CleanReplayBridge.ex5 / MT5TickDeck.ex5 if present\n'
       printf '  dry-run: detected Common/Files/CleanReplay path: %s\n' "$common_cleanreplay"
     else
       mkdir -p "$experts_dst" "$indicators_dst" "$common_cleanreplay"
-      cp -f "$EX5_DIR/CleanReplayBridge.ex5" "$experts_dst/CleanReplayBridge.ex5"
+      cp -f "$EX5_DIR/MT5TickDesk.ex5" "$experts_dst/MT5TickDesk.ex5"
       cp -f "$EX5_DIR/CleanReplayHelper.ex5" "$indicators_dst/CleanReplayHelper.ex5"
+      rm -f "$experts_dst/MT5TickDeck.ex5" "$legacy_experts_dst/CleanReplayBridge.ex5"
+      rmdir "$legacy_experts_dst" 2>/dev/null || true
       if [ -n "$APP_PATH" ]; then
         printf '%s' "$APP_PATH" > "$common_cleanreplay/install_path.txt"
       fi
-      printf '  installed CleanReplayBridge.ex5 -> %s\n' "$experts_dst"
+      printf '  installed MT5TickDesk.ex5 -> %s\n' "$experts_dst"
       printf '  installed CleanReplayHelper.ex5 -> %s\n' "$indicators_dst"
       printf '  detected Common/Files/CleanReplay/: %s\n' "$common_cleanreplay"
     fi
