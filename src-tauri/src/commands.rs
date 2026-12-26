@@ -1688,18 +1688,52 @@ pub async fn plugin_install_remote(
 
     match state.initialize_plugins() {
         Ok(_) => {
+            let snap_res = state.kernel.inspect_plugin(&manifest.id);
+            let bad_state = snap_res
+                .as_ref()
+                .map(|s| {
+                    matches!(
+                        s.state,
+                        cleanreplay_plugins::lifecycle::PluginState::Faulted
+                            | cleanreplay_plugins::lifecycle::PluginState::Invalid
+                    )
+                })
+                .unwrap_or(true);
+            if bad_state {
+                let err_detail = snap_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|s| s.last_error.clone())
+                    .unwrap_or_else(|| "plugin entered faulted/invalid state".to_string());
+                if let Err(rb_err) = rollback_update(&plugins_dir, &tx) {
+                    state.shared.logger.log(
+                        "error",
+                        "plugins",
+                        &format!("rollback failed for '{}': {rb_err}", manifest.id),
+                        None,
+                    );
+                    return Err(format!("Update failed ({err_detail}) and rollback failed: {rb_err}"));
+                }
+                let _ = state.initialize_plugins();
+                return Err(format!("Update failed probe; rolled back cleanly: {err_detail}"));
+            }
             if let Some(icon_ref) = manifest.icon.as_deref() {
                 let pdir = plugins_dir.join(&manifest.id);
                 let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
             }
             commit_update(&plugins_dir, &tx);
-            state
-                .kernel
-                .inspect_plugin(&manifest.id)
-                .map_err(|e| e.to_string())
+            snap_res.map_err(|e| e.to_string())
         }
         Err(err) => {
-            let _ = rollback_update(&plugins_dir, &tx);
+            if let Err(rb_err) = rollback_update(&plugins_dir, &tx) {
+                state.shared.logger.log(
+                    "error",
+                    "plugins",
+                    &format!("rollback failed for '{}': {rb_err}", manifest.id),
+                    None,
+                );
+                return Err(format!("Update failed ({err}) and rollback failed: {rb_err}"));
+            }
             let _ = state.initialize_plugins();
             Err(format!("Update failed activation; rolled back cleanly: {err}"))
         }

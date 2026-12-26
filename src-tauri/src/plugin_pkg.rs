@@ -641,9 +641,20 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
                         if fs::rename(&p, &target).is_ok() {
                             notes.push(format!("recovered interrupted plugin '{pid}' from rollback"));
                         }
-                    } else {
+                    } else if target.join("manifest.json").is_file() {
                         let _ = fs::remove_dir_all(&p);
                         notes.push(format!("removed stale rollback directory for '{pid}'"));
+                    } else {
+                        let broken = plugins_dir.join(format!(".broken-{pid}"));
+                        let _ = fs::remove_dir_all(&broken);
+                        if fs::rename(&target, &broken).is_ok() {
+                            if fs::rename(&p, &target).is_ok() {
+                                let _ = fs::remove_dir_all(&broken);
+                                notes.push(format!("replaced incomplete plugin '{pid}' with rollback backup"));
+                            } else {
+                                let _ = fs::rename(&broken, &target);
+                            }
+                        }
                     }
                 }
             }
@@ -651,6 +662,23 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
         let _ = fs::remove_dir(&rollback);
     }
     notes
+}
+
+fn detect_valid_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("png");
+    }
+    if bytes.starts_with(b"\xFF\xD8\xFF") {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)]).ok()?.trim_start();
+    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
+        return Some("svg");
+    }
+    None
 }
 
 pub fn cache_plugin_icon(
@@ -671,24 +699,32 @@ pub fn cache_plugin_icon(
         return None;
     }
     let parsed = parse_strict_https_url(icon_ref).ok()?;
-    let path_lc = parsed.path().to_ascii_lowercase();
-    let ext = if path_lc.ends_with(".png") {
-        "png"
-    } else if path_lc.ends_with(".jpg") || path_lc.ends_with(".jpeg") {
-        "jpg"
-    } else {
-        "svg"
-    };
-    let dst = icon_cache_dir.join(format!("{plugin_id}.{ext}"));
-    if dst.is_file() {
-        return Some(dst);
+    let sidecar = icon_cache_dir.join(format!("{plugin_id}.url"));
+    let cached_url = fs::read_to_string(&sidecar).ok();
+    if cached_url.as_deref() == Some(parsed.as_str()) {
+        for ext in ["svg", "png", "jpg", "webp"] {
+            let dst = icon_cache_dir.join(format!("{plugin_id}.{ext}"));
+            if dst.is_file() {
+                return Some(dst);
+            }
+        }
     }
-    let part = icon_cache_dir.join(format!("{plugin_id}.{ext}.part"));
+    let part = icon_cache_dir.join(format!("{plugin_id}.icon.part"));
     if download_https_to_file(parsed.as_str(), &part, MAX_ICON_BYTES, None).is_ok() {
-        let _ = fs::rename(&part, &dst);
-        if dst.is_file() {
+        let valid_ext = fs::read(&part).ok().and_then(|b| detect_valid_image_ext(&b));
+        let Some(ext) = valid_ext else {
+            let _ = fs::remove_file(&part);
+            return None;
+        };
+        for old_ext in ["svg", "png", "jpg", "webp"] {
+            let _ = fs::remove_file(icon_cache_dir.join(format!("{plugin_id}.{old_ext}")));
+        }
+        let dst = icon_cache_dir.join(format!("{plugin_id}.{ext}"));
+        if fs::rename(&part, &dst).is_ok() && dst.is_file() {
+            let _ = fs::write(&sidecar, parsed.as_str());
             return Some(dst);
         }
+        let _ = fs::remove_file(&part);
     }
     None
 }
