@@ -746,6 +746,8 @@ pub(crate) struct KernelShared {
     pub host: Arc<dyn HostApi>,
     pub inner: Mutex<KernelInner>,
     pub sandboxes: Mutex<HashMap<String, Arc<Mutex<PluginSandbox>>>>,
+    /// Reentrant-per-thread kernel execution gate preventing cross-plugin AB-BA deadlocks.
+    pub exec_mutex: Mutex<()>,
 }
 
 impl KernelShared {
@@ -787,6 +789,19 @@ impl KernelShared {
         cb_ref: u64,
         arg: serde_json::Value,
     ) -> Result<serde_json::Value, PluginError> {
+        let _exec_guard = if sandbox::exec_lock_depth() == 0 {
+            Some(self.exec_mutex.lock().unwrap())
+        } else {
+            None
+        };
+        sandbox::enter_exec_lock();
+        struct DepthPop;
+        impl Drop for DepthPop {
+            fn drop(&mut self) {
+                sandbox::leave_exec_lock();
+            }
+        }
+        let _pop = DepthPop;
         let start = Instant::now();
         let res = if sandbox::is_active_on_current_thread(plugin_id) {
             sandbox::invoke_reentrant_callback(plugin_id, cb_ref, arg)
@@ -811,6 +826,19 @@ impl KernelShared {
         method: &str,
         args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value, PluginError> {
+        let _exec_guard = if sandbox::exec_lock_depth() == 0 {
+            Some(self.exec_mutex.lock().unwrap())
+        } else {
+            None
+        };
+        sandbox::enter_exec_lock();
+        struct DepthPop;
+        impl Drop for DepthPop {
+            fn drop(&mut self) {
+                sandbox::leave_exec_lock();
+            }
+        }
+        let _pop = DepthPop;
         if sandbox::is_active_on_current_thread(provider_id) {
             sandbox::invoke_reentrant_service_method(provider_id, service_name, method, args)
         } else {
@@ -821,6 +849,38 @@ impl KernelShared {
             guard.call_service_method(service_name, method, args)
         }
     }
+}
+
+fn read_plugin_file_safe(dir: &Path, rel: &str) -> Result<String, PluginError> {
+    if rel.is_empty()
+        || rel.contains(':')
+        || rel.contains('\\')
+        || rel.starts_with('/')
+        || rel.split('/').any(|seg| seg == ".." || seg.is_empty())
+    {
+        return Err(PluginError::ManifestInvalid(format!(
+            "unsafe plugin relative path '{rel}'"
+        )));
+    }
+    let root_canon = std::fs::canonicalize(dir)
+        .map_err(|e| PluginError::Io(format!("canonicalize {}: {e}", dir.display())))?;
+    let candidate = dir.join(rel);
+    let meta = std::fs::symlink_metadata(&candidate)
+        .map_err(|e| PluginError::Io(format!("stat {}: {e}", candidate.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(PluginError::ManifestInvalid(format!(
+            "symlink rejected inside plugin directory: '{rel}'"
+        )));
+    }
+    let cand_canon = std::fs::canonicalize(&candidate)
+        .map_err(|e| PluginError::Io(format!("canonicalize {}: {e}", candidate.display())))?;
+    if !cand_canon.starts_with(&root_canon) {
+        return Err(PluginError::ManifestInvalid(format!(
+            "plugin file escapes plugin root: '{rel}'"
+        )));
+    }
+    std::fs::read_to_string(&cand_canon)
+        .map_err(|e| PluginError::Io(format!("read {}: {e}", cand_canon.display())))
 }
 
 pub struct PluginKernel {
@@ -834,6 +894,7 @@ impl PluginKernel {
                 host,
                 inner: Mutex::new(KernelInner::default()),
                 sandboxes: Mutex::new(HashMap::new()),
+                exec_mutex: Mutex::new(()),
             }),
         }
     }
@@ -864,26 +925,20 @@ impl PluginKernel {
             if !manifest_path.exists() {
                 continue;
             }
-            let raw_manifest = std::fs::read_to_string(&manifest_path).map_err(|e| {
-                PluginError::Io(format!("read {}: {e}", manifest_path.display()))
-            })?;
+            if std::fs::symlink_metadata(&dir)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let raw_manifest = read_plugin_file_safe(&dir, "manifest.json")?;
             let manifest = PluginManifest::from_json_str(&raw_manifest)?;
             let main_js = match &manifest.main {
-                Some(rel) => {
-                    let p = dir.join(rel);
-                    let src = std::fs::read_to_string(&p)
-                        .map_err(|e| PluginError::Io(format!("read {}: {e}", p.display())))?;
-                    Some(src)
-                }
+                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
             let theme_css = match &manifest.theme {
-                Some(rel) => {
-                    let p = dir.join(rel);
-                    let css = std::fs::read_to_string(&p)
-                        .map_err(|e| PluginError::Io(format!("read {}: {e}", p.display())))?;
-                    Some(css)
-                }
+                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
             packages.push(PluginPackage {
@@ -1105,23 +1160,22 @@ impl PluginKernel {
         }
         self.teardown_single(plugin_id, PluginState::Registered, None);
 
-        // If backed by a directory on disk, re-read manifest + main + theme
+        // If backed by a directory on disk, re-read manifest + main + theme safely
         if let Some(dir) = was_faulted_or_registered {
-            let raw_manifest = std::fs::read_to_string(dir.join("manifest.json"))
-                .map_err(|e| PluginError::Io(e.to_string()))?;
+            let raw_manifest = read_plugin_file_safe(&dir, "manifest.json")?;
             let manifest = PluginManifest::from_json_str(&raw_manifest)?;
+            if manifest.id != plugin_id {
+                return Err(PluginError::ManifestInvalid(format!(
+                    "reloaded manifest id '{}' does not match '{plugin_id}'",
+                    manifest.id
+                )));
+            }
             let main_js = match &manifest.main {
-                Some(rel) => Some(
-                    std::fs::read_to_string(dir.join(rel))
-                        .map_err(|e| PluginError::Io(e.to_string()))?,
-                ),
+                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
             let theme_css = match &manifest.theme {
-                Some(rel) => Some(
-                    std::fs::read_to_string(dir.join(rel))
-                        .map_err(|e| PluginError::Io(e.to_string()))?,
-                ),
+                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
                 None => None,
             };
             let mut inner = self.shared.inner.lock().unwrap();

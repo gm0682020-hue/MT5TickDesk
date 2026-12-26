@@ -175,6 +175,21 @@ impl ServiceRegistry {
         self.services.get(matched)
     }
 
+    pub fn remove_service_for_plugin(&mut self, plugin_id: &str, service_name: &str) -> bool {
+        let owns = self
+            .services
+            .get(service_name)
+            .is_some_and(|s| s.plugin_id == plugin_id);
+        if !owns {
+            return false;
+        }
+        self.services.remove(service_name);
+        if let Some(names) = self.plugin_services.get_mut(plugin_id) {
+            names.retain(|n| n != service_name);
+        }
+        true
+    }
+
     pub fn remove_services_for_plugin(&mut self, plugin_id: &str) -> Vec<String> {
         let Some(names) = self.plugin_services.remove(plugin_id) else {
             return Vec::new();

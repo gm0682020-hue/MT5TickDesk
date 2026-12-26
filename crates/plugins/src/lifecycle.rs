@@ -221,6 +221,8 @@ impl Default for PluginLifecycleRecord {
 
 impl PluginLifecycleRecord {
     pub const MAX_LOGS: usize = 200;
+    pub const MAX_LOG_ENTRY_BYTES: usize = 2_048;
+    pub const MAX_LOG_TOTAL_BYTES: usize = 65_536;
 
     pub fn transition(&mut self, next: PluginState) {
         self.state = next;
@@ -230,9 +232,26 @@ impl PluginLifecycleRecord {
         }
     }
 
-    pub fn push_log(&mut self, level: &str, message: String, ts_ms: u64) {
-        if self.logs.len() >= Self::MAX_LOGS {
+    pub fn push_log(&mut self, level: &str, mut message: String, ts_ms: u64) {
+        if message.len() > Self::MAX_LOG_ENTRY_BYTES {
+            let mut end = Self::MAX_LOG_ENTRY_BYTES;
+            while end > 0 && !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            message.push_str("…");
+        }
+        while self.logs.len() >= Self::MAX_LOGS {
             self.logs.pop_front();
+        }
+        let mut total_bytes: usize = self.logs.iter().map(|e| e.message.len() + e.level.len()).sum();
+        let entry_bytes = message.len() + level.len();
+        while total_bytes + entry_bytes > Self::MAX_LOG_TOTAL_BYTES {
+            if let Some(old) = self.logs.pop_front() {
+                total_bytes = total_bytes.saturating_sub(old.message.len() + old.level.len());
+            } else {
+                break;
+            }
         }
         self.logs.push_back(LogEntry {
             level: level.to_string(),

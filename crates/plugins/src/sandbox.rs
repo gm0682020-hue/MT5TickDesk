@@ -4,7 +4,7 @@ use rquickjs::{
     ArrayBuffer, CatchResultExt, CaughtError, Context, Ctx, Exception, Function, IntoJs,
     JsLifetime, Module, Object, Runtime, TypedArray, Value,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -15,8 +15,49 @@ use crate::lifecycle::DisposerAction;
 use crate::manifest::{Permission, PluginManifest};
 use crate::{sha256_hex, tz_convert, KernelShared, PluginError};
 
+const MAX_DISPATCH_DEPTH: u32 = 16;
+const MAX_READ_SLICE_BYTES: usize = 4 * 1024 * 1024;
+
 thread_local! {
     static ACTIVE_CTX_STACK: RefCell<Vec<(String, *const ())>> = const { RefCell::new(Vec::new()) };
+    static DISPATCH_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static EXEC_LOCK_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+struct DispatchDepthGuard;
+
+impl DispatchDepthGuard {
+    fn try_enter() -> Option<Self> {
+        DISPATCH_DEPTH.with(|d| {
+            let cur = d.get();
+            if cur >= MAX_DISPATCH_DEPTH {
+                None
+            } else {
+                d.set(cur + 1);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for DispatchDepthGuard {
+    fn drop(&mut self) {
+        DISPATCH_DEPTH.with(|d| {
+            d.set(d.get().saturating_sub(1));
+        });
+    }
+}
+
+pub(crate) fn exec_lock_depth() -> u32 {
+    EXEC_LOCK_DEPTH.with(|d| d.get())
+}
+
+pub(crate) fn enter_exec_lock() {
+    EXEC_LOCK_DEPTH.with(|d| d.set(d.get() + 1));
+}
+
+pub(crate) fn leave_exec_lock() {
+    EXEC_LOCK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
 }
 
 struct ActiveCtxGuard;
@@ -854,6 +895,19 @@ fn build_ctx_object<'js>(
 
                 {
                     let mut inner = shared.inner.lock().unwrap();
+                    let declared = inner
+                        .registry
+                        .manifest(&pid)
+                        .is_some_and(|m| m.provides.iter().any(|p| p == &service_name));
+                    if !declared {
+                        return Err(set_host_err_and_throw(
+                            &c,
+                            PluginError::PermissionDenied {
+                                plugin_id: pid.clone(),
+                                permission: format!("provide undeclared service '{service_name}'"),
+                            },
+                        ));
+                    }
                     inner
                         .registry
                         .provide(&pid, &service_name, data, methods)
@@ -870,7 +924,7 @@ fn build_ctx_object<'js>(
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
                         let mut inner = sh.inner.lock().unwrap();
-                        let _ = inner.registry.remove_services_for_plugin(&pid2);
+                        let _ = inner.registry.remove_service_for_plugin(&pid2, &svc2);
                     }
                     if let Some(ud) = c2.userdata::<SandboxUserData>() {
                         ud.tables.borrow_mut().services.remove(&svc2);
@@ -1006,28 +1060,37 @@ fn build_ctx_object<'js>(
     }
 
     // ctx.emit(event, payload)
-    root.set(
-        "emit",
-        Function::new(ctx.clone(), |c: Ctx<'js>, event: String, args: Rest<Value<'js>>| {
-            let shared = upgrade_shared(&c)?;
-            let payload = match args.0.into_iter().next() {
-                Some(v) => js_to_json(&c, v)?,
-                None => serde_json::Value::Null,
-            };
-            let handlers: Vec<HookEntry> = {
-                let inner = shared.inner.lock().unwrap();
-                inner.hooks.actions_for(&event)
-            };
-            for h in handlers {
-                if let Err(err) =
-                    shared.invoke_callback_shared(&h.plugin_id, h.callback_ref, payload.clone())
-                {
-                    shared.push_log(&h.plugin_id, "error", format!("action '{event}' error: {err}"));
+    {
+        let pid = plugin_id.to_string();
+        root.set(
+            "emit",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, event: String, args: Rest<Value<'js>>| {
+                let Some(_depth) = DispatchDepthGuard::try_enter() else {
+                    if let Ok(sh) = upgrade_shared(&c) {
+                        sh.push_log(&pid, "warn", format!("emit '{event}' dropped: max recursion depth {MAX_DISPATCH_DEPTH}"));
+                    }
+                    return Ok::<(), rquickjs::Error>(());
+                };
+                let shared = upgrade_shared(&c)?;
+                let payload = match args.0.into_iter().next() {
+                    Some(v) => js_to_json(&c, v)?,
+                    None => serde_json::Value::Null,
+                };
+                let handlers: Vec<HookEntry> = {
+                    let inner = shared.inner.lock().unwrap();
+                    inner.hooks.actions_for(&event)
+                };
+                for h in handlers {
+                    if let Err(err) =
+                        shared.invoke_callback_shared(&h.plugin_id, h.callback_ref, payload.clone())
+                    {
+                        shared.push_log(&h.plugin_id, "error", format!("action '{event}' error: {err}"));
+                    }
                 }
-            }
-            Ok::<(), rquickjs::Error>(())
-        })?,
-    )?;
+                Ok::<(), rquickjs::Error>(())
+            })?,
+        )?;
+    }
 
     // ctx.filter(hook, fn_or_val, opts?)
     {
@@ -1121,6 +1184,20 @@ fn build_ctx_object<'js>(
                 clear_last_host_error(&c);
                 let shared = check_perm(&c, &pid, Permission::HotkeyRegister)?;
                 let cb_ref = store_callback(&c, handler);
+                {
+                    let inner = shared.inner.lock().unwrap();
+                    if let Some((existing_owner, _)) = inner.command_owners.get(&cmd_id) {
+                        if existing_owner != &pid {
+                            return Err(set_host_err_and_throw(
+                                &c,
+                                PluginError::PermissionDenied {
+                                    plugin_id: pid.clone(),
+                                    permission: format!("command '{cmd_id}' already owned by '{existing_owner}'"),
+                                },
+                            ));
+                        }
+                    }
+                }
                 shared
                     .host
                     .register_command(&pid, &cmd_id)
@@ -1139,8 +1216,12 @@ fn build_ctx_object<'js>(
                 let cid2 = cmd_id;
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        sh.inner.lock().unwrap().command_owners.remove(&cid2);
-                        let _ = sh.host.unregister_command(&pid2, &cid2);
+                        let mut inner = sh.inner.lock().unwrap();
+                        if inner.command_owners.get(&cid2).is_some_and(|(o, _)| o == &pid2) {
+                            inner.command_owners.remove(&cid2);
+                            drop(inner);
+                            let _ = sh.host.unregister_command(&pid2, &cid2);
+                        }
                     }
                     if let Some(ud) = c2.userdata::<SandboxUserData>() {
                         ud.tables.borrow_mut().callbacks.remove(&cb_ref);
@@ -1922,6 +2003,14 @@ fn build_fs_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
             Function::new(ctx.clone(), move |c: Ctx<'js>, file_token: String, offset: u64, len: usize| {
                 clear_last_host_error(&c);
                 let shared = check_perm(&c, &pid, Permission::FsAsk)?;
+                if len > MAX_READ_SLICE_BYTES {
+                    return Err(set_host_err_and_throw(
+                        &c,
+                        PluginError::HostError(format!(
+                            "readSlice len {len} exceeds max {MAX_READ_SLICE_BYTES} bytes"
+                        )),
+                    ));
+                }
                 let bytes = shared
                     .host
                     .fs_read_slice(&pid, &file_token, offset, len)
@@ -2445,6 +2534,9 @@ fn run_filter_waterfall(
     hook: &str,
     initial: serde_json::Value,
 ) -> serde_json::Value {
+    let Some(_depth) = DispatchDepthGuard::try_enter() else {
+        return initial;
+    };
     let handlers: Vec<HookEntry> = {
         let inner = shared.inner.lock().unwrap();
         inner.hooks.filters_for(hook)
