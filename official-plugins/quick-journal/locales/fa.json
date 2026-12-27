@@ -6,7 +6,6 @@
     "usageGuide": "کلید 1 (فروش) یا 2 (خرید) ← کلید ستاپ Q/W/E/R (تغییر در همان مرحله آزاد است) ← A (TP)، S (SL) یا D (BE) ← Enter برای ثبت. جا انداختن یا برگشت به مرحله قبل پیش‌نویس را پاک می‌کند.",
     "widgets": {
       "journal-drawer": "ژورنال",
-      "journal-toggle": "ژورنال",
       "journal-rail": "نوار وضعیت ژورنال",
       "journal-schema": "ساختار ژورنال"
     }
@@ -34,7 +33,13 @@
     "Setup D": "ستاپ D",
     "Setup Name": "نام ستاپ",
     "Setups": "ستاپ‌ها",
+    "Setups (Multi)": "ستاپ‌ها (ترکیبی)",
+    "Setups (Exclusive)": "ستاپ‌ها (انحصاری)",
     "Strict Blind Mode (hide all statistics during replay)": "حالت کاملاً کور (پنهان کردن آمار در طول ری‌پلی)",
+    "Include Missed setup field": "نمایش فیلد ستاپ ازدست‌رفته",
+    "Include Note field": "نمایش فیلد یادداشت",
+    "Include R-Multiple field": "نمایش فیلد نسبت R",
+    "Missed setup": "ستاپ ازدست‌رفته",
     "exclusive": "انحصاری",
     "multi": "ترکیبی",
     "Save": "ثبت",

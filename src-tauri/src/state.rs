@@ -570,6 +570,7 @@ pub struct AppShared {
     pub last_dispatched_ms: AtomicI64,
     pub plugin_sync_dirty: AtomicBool,
     pub fs_tokens: FsAskTokenRegistry,
+    pub fs_token_owners: Mutex<HashMap<String, String>>,
     pub plugins_dir: PathBuf,
     pub storage_dir: PathBuf,
     pub config_dir: PathBuf,
@@ -600,8 +601,10 @@ pub struct AppShared {
     pub pending_tick_extremes: Mutex<Option<PendingTickExtremes>>,
     pub pending_kernel_events: Mutex<VecDeque<(String, Value)>>,
     pub pending_on_session_open: AtomicBool,
+    pub pending_scene_repush: AtomicBool,
     pub suppress_tz_plugin_feedback: AtomicBool,
     pub next_scene_generation: AtomicU64,
+    pub auto_save_in_flight: AtomicBool,
 }
 
 impl AppShared {
@@ -625,7 +628,7 @@ impl AppShared {
         let smart_z_order = SmartZOrderState::default();
         let disabled_plugins = load_disabled_set(&config_dir);
         let fs_tokens = FsAskTokenRegistry::new();
-        load_fs_grants(&config_dir, &fs_tokens);
+        let fs_token_owners = load_fs_grants(&config_dir, &fs_tokens);
 
         let mut replay = ReplayEngine::new();
         replay.set_daily_saves_enabled(settings.daily_saves_enabled);
@@ -678,6 +681,7 @@ impl AppShared {
             last_dispatched_ms: AtomicI64::new(0),
             plugin_sync_dirty: AtomicBool::new(false),
             fs_tokens,
+            fs_token_owners: Mutex::new(fs_token_owners),
             plugins_dir,
             storage_dir,
             config_dir,
@@ -707,8 +711,10 @@ impl AppShared {
             pending_tick_extremes: Mutex::new(None),
             pending_kernel_events: Mutex::new(VecDeque::new()),
             pending_on_session_open: AtomicBool::new(false),
+            pending_scene_repush: AtomicBool::new(false),
             suppress_tz_plugin_feedback: AtomicBool::new(false),
             next_scene_generation: AtomicU64::new(1),
+            auto_save_in_flight: AtomicBool::new(false),
         }
     }
 
@@ -815,6 +821,7 @@ impl AppShared {
                 }
                 if let Err(e) = self.dispatch_batches(&reseed_batches) {
                     let mut r = self.replay.lock().unwrap();
+                    let _ = r.set_time_projector(old_proj);
                     r.halt(e.clone());
                     self.outbox_halted.store(true, Ordering::Release);
                     return Err(e);
@@ -861,10 +868,47 @@ impl AppShared {
         }
     }
 
+    pub fn bind_fs_token_owner(&self, token: &str, plugin_id: &str) {
+        self.fs_token_owners
+            .lock()
+            .unwrap()
+            .insert(token.to_string(), plugin_id.to_string());
+    }
+
+    pub fn verify_fs_token_owner(
+        &self,
+        plugin_id: &str,
+        token: &str,
+    ) -> Result<(), cleanreplay_plugins::PluginError> {
+        // Composite `dirToken::relPath` tokens inherit ownership from the base `dirToken`.
+        let base_token = token.split_once("::").map_or(token, |(dir_tok, _)| dir_tok);
+        let owners = self.fs_token_owners.lock().unwrap();
+        match owners.get(base_token) {
+            Some(owner) if owner == plugin_id => Ok(()),
+            Some(_) => Err(cleanreplay_plugins::PluginError::PermissionDenied {
+                plugin_id: plugin_id.to_string(),
+                permission: format!("fs:ask token '{base_token}' belongs to another plugin"),
+            }),
+            None => Err(cleanreplay_plugins::PluginError::PermissionDenied {
+                plugin_id: plugin_id.to_string(),
+                permission: format!("fs:ask token '{base_token}' has no verified owner"),
+            }),
+        }
+    }
+
     pub fn save_fs_grants(&self) {
         let grants = self.fs_tokens.export_grants();
+        let owners = self.fs_token_owners.lock().unwrap();
+        let persisted: Vec<PersistedFsGrant> = grants
+            .into_iter()
+            .map(|entry| PersistedFsGrant {
+                owner_plugin_id: owners.get(&entry.token).cloned(),
+                entry,
+            })
+            .collect();
+        drop(owners);
         let path = self.config_dir.join("fs-grants.json");
-        if let Ok(bytes) = serde_json::to_vec_pretty(&grants) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&persisted) {
             let _ = cleanreplay_core::seams::atomic_write_path(&path, &bytes);
         }
     }
@@ -1199,17 +1243,25 @@ impl AppShared {
         }
         let now_ms = self.elapsed_ms();
         let mut retried = 0usize;
+        let mut updated_attempts: Vec<(u64, u64, u32)> = Vec::new();
         for mut entry in pending {
-            entry.attempts = entry.attempts.saturating_add(1);
+            let next_attempt = entry.attempts.saturating_add(1);
+            entry.attempts = next_attempt;
             self.resend_outbox_entry(&entry)?;
+            updated_attempts.push((entry.epoch, entry.batch.batch_seq, next_attempt));
             retried += 1;
         }
         {
             let mut ob = self.outbox.lock().unwrap();
-            for e in ob.iter_mut() {
-                e.attempts = 1;
-                e.sent_at_ms = now_ms;
-                e.halted = false;
+            for (ep, seq, next_attempt) in updated_attempts {
+                if let Some(live) = ob
+                    .iter_mut()
+                    .find(|e| e.epoch == ep && e.batch.batch_seq == seq)
+                {
+                    live.attempts = next_attempt;
+                    live.sent_at_ms = now_ms;
+                    live.halted = false;
+                }
             }
         }
         self.outbox_halted.store(false, Ordering::Release);
@@ -1480,7 +1532,7 @@ impl AppShared {
                 "Escape".to_string()
             } else if t.eq_ignore_ascii_case("return") || t.eq_ignore_ascii_case("enter") {
                 "Enter".to_string()
-            } else if t.len() == 1 {
+            } else if t.chars().count() == 1 {
                 t.to_ascii_uppercase()
             } else {
                 t.to_string()
@@ -1498,7 +1550,7 @@ impl AppShared {
                     "Escape".to_string()
                 } else if bk.eq_ignore_ascii_case("return") || bk.eq_ignore_ascii_case("enter") {
                     "Enter".to_string()
-                } else if bk.len() == 1 {
+                } else if bk.chars().count() == 1 {
                     bk.to_ascii_uppercase()
                 } else {
                     bk.to_string()
@@ -1934,6 +1986,16 @@ impl AppState {
                     for evt in evts {
                         match evt.event {
                             IpcEventKind::Ack => {
+                                let is_reset_ack = evt
+                                    .payload
+                                    .get("deleted_ticks")
+                                    .is_some()
+                                    || evt.payload.get("rebuilt").is_some();
+                                if is_reset_ack
+                                    && self.shared.pending_scene_repush.swap(false, Ordering::AcqRel)
+                                {
+                                    telemetry_hooks.push(("scene.resetAck", evt.payload.clone()));
+                                }
                                 if let Some(bseq) = evt
                                     .payload
                                     .get("batch_seq")
@@ -1942,6 +2004,7 @@ impl AppState {
                                     let added = evt
                                         .payload
                                         .get("added")
+                                        .or_else(|| evt.payload.get("added_count"))
                                         .and_then(|v| v.as_u64())
                                         .map(|n| n as usize);
                                     let ep = evt.payload.get("epoch").and_then(|v| v.as_u64());
@@ -2125,7 +2188,8 @@ impl AppState {
             }
             drop(_io_guard);
             self.shared.plugin_sync_dirty.store(true, Ordering::Release);
-            self.repush_cached_scenes();
+            // Defer scene repush until MT5 acknowledges ResetSymbol / finishes warmup
+            self.shared.pending_scene_repush.store(true, Ordering::Release);
             telemetry_hooks.push(("account.infoUpdated", Value::Null));
             telemetry_hooks.push(("scene.reset", json!({ "reason": "ea_restarted" })));
         }
@@ -2137,6 +2201,8 @@ impl AppState {
             let now_ms = self.shared.elapsed_ms();
             {
                 let mut ob = self.shared.outbox.lock().unwrap();
+                let initial_front_key = ob.front().map(|e| (e.epoch, e.batch.batch_seq));
+                let mut front_advanced = false;
                 for (ep_opt, seq, added_opt) in acked_seqs {
                     if let Some(pos) = ob.iter().position(|e| {
                         e.batch.batch_seq == seq && ep_opt.map_or(true, |ep| ep == e.epoch)
@@ -2148,6 +2214,9 @@ impl AppState {
                             let added = added_opt.unwrap_or(0);
                             if added > 0 {
                                 ack_updates.push((ep, seq, added));
+                                if pos == 0 {
+                                    front_advanced = true;
+                                }
                             }
                             let entry = &mut ob[pos];
                             if entry.attempts < OUTBOX_MAX_RETRIES {
@@ -2166,13 +2235,19 @@ impl AppState {
                                 ));
                             }
                         } else {
+                            if pos == 0 {
+                                front_advanced = true;
+                            }
                             ob.remove(pos);
                             ack_updates.push((ep, seq, expected));
                         }
                     }
                 }
-                if let Some(front) = ob.front_mut() {
-                    front.sent_at_ms = now_ms;
+                let new_front_key = ob.front().map(|e| (e.epoch, e.batch.batch_seq));
+                if front_advanced || new_front_key != initial_front_key {
+                    if let Some(front) = ob.front_mut() {
+                        front.sent_at_ms = now_ms;
+                    }
                 }
             }
             if !ack_updates.is_empty() {
@@ -2195,6 +2270,10 @@ impl AppState {
         }
 
         for (hook_name, payload) in telemetry_hooks {
+            if hook_name == "scene.resetAck" {
+                self.repush_cached_scenes();
+                continue;
+            }
             if hook_name == "chart.opened" || hook_name == "chart.templateApplied" {
                 self.repush_cached_scenes();
             }
@@ -2219,12 +2298,16 @@ impl AppState {
         }
 
         for err in errors {
+            let level = if err.action == "rates_sync_evict" { "WARN" } else { "ERROR" };
             self.shared.logger.log(
-                "ERROR",
+                level,
                 "bridge",
-                format!("MT5 Bridge error {} ({}): {}", err.err_code, err.action, err.message),
+                format!("MT5 Bridge {} {} ({}): {}", if level == "WARN" { "warning" } else { "error" }, err.err_code, err.action, err.message),
                 Some(json!({ "err_code": err.err_code, "action": err.action })),
             );
+            if err.action == "rates_sync_evict" {
+                continue;
+            }
             if err.action == "load_batch" {
                 let Some(bseq) = err.batch_seq else {
                     self.shared.emit_json(
@@ -2243,6 +2326,35 @@ impl AppState {
                 if let Some(entry) = target_entry {
                     if entry.halted {
                         continue;
+                    }
+                    // Handle optional MT5 partial-add `added_count` field gracefully
+                    if let Some(added) = err.added_count {
+                        let expected = entry.batch.ticks.len();
+                        if added > 0 && added < expected {
+                            let ep = entry.epoch;
+                            entry.batch.ticks.drain(0..added);
+                            drop(ob);
+                            let _ = self.shared.replay.lock().unwrap().ack_batch_partial(ep, bseq, added);
+                            ob = self.shared.outbox.lock().unwrap();
+                            let Some(entry) = ob.iter_mut().find(|e| {
+                                e.batch.batch_seq == bseq && e.epoch == ep
+                            }) else {
+                                continue;
+                            };
+                            if entry.attempts < OUTBOX_MAX_RETRIES {
+                                entry.attempts += 1;
+                                entry.sent_at_ms = self.shared.elapsed_ms();
+                                to_retry.push((entry.epoch, entry.batch.batch_seq));
+                            } else if failed_pause.is_none() {
+                                failed_pause = Some((
+                                    entry.batch.batch_seq,
+                                    entry.batch.ticks.len(),
+                                    entry.attempts,
+                                    format!("MT5 error {}: {} (added_count={added}/{expected})", err.err_code, err.message),
+                                ));
+                            }
+                            continue;
+                        }
                     }
                     if entry.attempts < OUTBOX_MAX_RETRIES {
                         entry.attempts += 1;
@@ -2400,11 +2512,10 @@ impl AppState {
                 let mut clear_price = false;
                 let mut clear_utc = false;
                 if let (Some(target_p), Some(cur_bid)) = (ap_price, snapshot_after.bid) {
+                    let (batch_min_bid, batch_max_bid) = compute_batch_bid_bounds(&batches, cur_bid);
                     let mut prev_bid_guard = self.shared.last_auto_pause_bid.lock().unwrap();
                     if let Some(prev_bid) = *prev_bid_guard {
-                        let crossed = (prev_bid < target_p && cur_bid >= target_p)
-                            || (prev_bid > target_p && cur_bid <= target_p);
-                        if crossed {
+                        if price_crossed_range(prev_bid, batch_min_bid, batch_max_bid, target_p) {
                             hit_reason = Some(format!("Auto-Pause: price reached {target_p}"));
                             clear_price = true;
                         }
@@ -2628,34 +2739,56 @@ impl AppState {
         }
 
         // 6. Configurable auto-save verified checkpoint (`keep_backups = 10` default)
+        //    Offloaded off the tick_pump_step critical path so playback never stalls.
         let (interval_sec, has_active_save) = {
             let ws = self.shared.workspace.lock().unwrap();
             (ws.auto_save_interval_sec, ws.active_save.is_some())
         };
         if interval_sec > 0 && has_active_save {
             let prev_as = self.shared.last_auto_save_ms.load(Ordering::Relaxed);
-            if elapsed.saturating_sub(prev_as) >= interval_sec * 1000 {
+            if elapsed.saturating_sub(prev_as) >= interval_sec * 1000
+                && self
+                    .shared
+                    .auto_save_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
                 self.shared.last_auto_save_ms.store(elapsed.max(1), Ordering::Relaxed);
-                let mut ws = self.shared.workspace.lock().unwrap();
-                match ws.create_checkpoint(true) {
-                    Ok(entry) => {
-                        self.shared.logger.span(
-                            "INFO",
-                            "workspace",
-                            None,
-                            "workspace.autoSave",
-                            None,
-                            None,
-                            None,
-                            Some(json!({ "backupId": entry.id, "files": entry.file_count })),
-                            None,
-                        );
-                        self.shared.emit_json("workspace:autosaved", json!(entry));
-                    }
-                    Err(err) => {
-                        self.shared.logger.warn("workspace", format!("Auto-save skipped: {err}"));
-                    }
-                }
+                let shared_bg = self.shared.clone();
+                std::thread::Builder::new()
+                    .name("mt5tickdesk-autosave".to_string())
+                    .spawn(move || {
+                        let res = {
+                            let mut ws = shared_bg.workspace.lock().unwrap();
+                            ws.create_checkpoint(true)
+                        };
+                        match res {
+                            Ok(entry) => {
+                                shared_bg.logger.span(
+                                    "INFO",
+                                    "workspace",
+                                    None,
+                                    "workspace.autoSave",
+                                    None,
+                                    None,
+                                    None,
+                                    Some(json!({ "backupId": entry.id, "files": entry.file_count })),
+                                    None,
+                                );
+                                shared_bg.emit_json("workspace:autosaved", json!(entry));
+                            }
+                            Err(err) => {
+                                shared_bg
+                                    .logger
+                                    .warn("workspace", format!("Auto-save skipped: {err}"));
+                            }
+                        }
+                        shared_bg.auto_save_in_flight.store(false, Ordering::Release);
+                    })
+                    .unwrap_or_else(|_| {
+                        self.shared.auto_save_in_flight.store(false, Ordering::Release);
+                        std::thread::spawn(|| {})
+                    });
             }
         }
     }
@@ -2787,12 +2920,64 @@ fn load_app_settings(config_dir: &Path) -> AppSettings {
     serde_json::from_slice::<AppSettings>(&bytes).unwrap_or_default()
 }
 
-fn load_fs_grants(config_dir: &Path, registry: &FsAskTokenRegistry) {
+pub(crate) fn compute_batch_bid_bounds(batches: &[TickBatch], fallback_bid: f64) -> (f64, f64) {
+    let mut min_bid = f64::INFINITY;
+    let mut max_bid = f64::NEG_INFINITY;
+    for b in batches {
+        for t in &b.ticks {
+            if t.bid.is_finite() {
+                if t.bid < min_bid {
+                    min_bid = t.bid;
+                }
+                if t.bid > max_bid {
+                    max_bid = t.bid;
+                }
+            }
+        }
+    }
+    if min_bid.is_finite() && max_bid.is_finite() {
+        (min_bid, max_bid)
+    } else {
+        (fallback_bid, fallback_bid)
+    }
+}
+
+pub(crate) fn price_crossed_range(prev_bid: f64, min_bid: f64, max_bid: f64, target_p: f64) -> bool {
+    let range_min = min_bid.min(prev_bid);
+    let range_max = max_bid.max(prev_bid);
+    if prev_bid < target_p {
+        max_bid >= target_p || range_max >= target_p
+    } else if prev_bid > target_p {
+        min_bid <= target_p || range_min <= target_p
+    } else {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedFsGrant {
+    #[serde(flatten)]
+    entry: FsGrantEntry,
+    #[serde(default)]
+    owner_plugin_id: Option<String>,
+}
+
+fn load_fs_grants(config_dir: &Path, registry: &FsAskTokenRegistry) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
     let path = config_dir.join("fs-grants.json");
     let Ok(bytes) = fs::read(path) else {
-        return;
+        return owners;
     };
-    if let Ok(grants) = serde_json::from_slice::<Vec<FsGrantEntry>>(&bytes) {
-        registry.import_grants(&grants);
+    if let Ok(grants) = serde_json::from_slice::<Vec<PersistedFsGrant>>(&bytes) {
+        let raw_entries: Vec<FsGrantEntry> = grants.iter().map(|g| g.entry.clone()).collect();
+        registry.import_grants(&raw_entries);
+        // Only bind owners for tokens explicitly carrying owner_plugin_id;
+        // legacy entries without an owner fail closed until re-granted.
+        for g in grants {
+            if let Some(owner) = g.owner_plugin_id.filter(|s| !s.is_empty()) {
+                owners.insert(g.entry.token, owner);
+            }
+        }
     }
+    owners
 }

@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { trPluginMeta } from '../i18n';
+import { resolveLocaleDir, t, trPluginMeta } from '../i18n';
 import { ipc } from '../ipc';
 import {
   HIGH_RISK_PERMISSIONS,
@@ -35,6 +35,7 @@ const coverDataCache = new Map<string, string>();
 interface PluginManagerProps {
   plugins: PluginSummaryDto[];
   lang?: string;
+  dir?: 'ltr' | 'rtl';
   onRefreshPlugins: () => Promise<void>;
   onOpenPluginSettings?: (pluginId: string, widgetId: string) => void;
 }
@@ -42,9 +43,11 @@ interface PluginManagerProps {
 export const PluginManager: React.FC<PluginManagerProps> = ({
   plugins,
   lang = 'en',
+  dir: dirProp,
   onRefreshPlugins,
   onOpenPluginSettings,
 }) => {
+  const dir: 'ltr' | 'rtl' = dirProp ?? resolveLocaleDir(lang, plugins);
   const [inspectors, setInspectors] = useState<PluginInspectorSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(plugins[0]?.id ?? null);
   const [search, setSearch] = useState('');
@@ -60,6 +63,11 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
     Object.fromEntries(coverDataCache.entries())
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusTone, setStatusTone] = useState<'ok' | 'error'>('ok');
+  const setStatus = (msg: string | null, tone: 'ok' | 'error' = 'ok') => {
+    setStatusTone(tone);
+    setStatusMsg(msg);
+  };
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto | null>(null);
   const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [pluginUpdates, setPluginUpdates] = useState<OfficialPluginUpdateItem[]>([]);
@@ -227,11 +235,11 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
   const handleCheckAllUpdates = async () => {
     setCheckingUpdates(true);
-    setStatusMsg(null);
+    setStatus(null);
     try {
       const [appInfo, plgList, updSt] = await Promise.all([
         ipc.appCheckUpdate().catch((e: unknown) => {
-          setStatusMsg(`App update check failed: ${String(e)}`);
+          setStatus(t(lang, 'appUpdateCheckFailed', { err: String(e) }), 'error');
           return null;
         }),
         ipc.pluginsCheckOfficialUpdates().catch(() => []),
@@ -241,9 +249,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       setPluginUpdates(plgList);
       if (updSt) setUpdateStatus(updSt);
       if (appInfo && !appInfo.available && plgList.length === 0) {
-        setStatusMsg(
-          lang === 'fa' ? 'همه چیز به‌روز است.' : 'App and official plugins are up to date.'
-        );
+        setStatus(t(lang, 'allUpdatesCurrent'), 'ok');
       }
     } finally {
       setCheckingUpdates(false);
@@ -252,11 +258,11 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
   const handleInstallAppUpdate = async () => {
     setApplyingUpdate(true);
-    setStatusMsg(null);
+    setStatus(null);
     try {
       await ipc.appInstallUpdate();
     } catch (err) {
-      setStatusMsg(`Update failed: ${String(err)}`);
+      setStatus(t(lang, 'updateFailed', { err: String(err) }), 'error');
       const st = await ipc.appUpdateStatus().catch(() => null);
       if (st) setUpdateStatus(st);
     } finally {
@@ -268,15 +274,11 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
     setApplyingUpdate(true);
     try {
       const bak = await ipc.appRollbackUpdate();
-      setStatusMsg(
-        lang === 'fa'
-          ? `بازگشت به نسخه v${bak.version} انجام شد. متاتریدر ۵ را ببندید و باز کنید.`
-          : `Rolled back to v${bak.version}. Close and reopen MetaTrader 5.`
-      );
+      setStatus(t(lang, 'rolledBackTo', { ver: bak.version }), 'ok');
       await onRefreshPlugins();
       await fetchInspector();
     } catch (err) {
-      setStatusMsg(`Rollback failed: ${String(err)}`);
+      setStatus(t(lang, 'rollbackFailed', { err: String(err) }), 'error');
     } finally {
       setApplyingUpdate(false);
     }
@@ -284,23 +286,20 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
   const handleUpdateOfficialPlugins = async (ids?: string[]) => {
     setApplyingUpdate(true);
-    setStatusMsg(null);
+    setStatus(null);
     try {
       const updated = await ipc.pluginsUpdateOfficial(ids);
-      setStatusMsg(
+      setStatus(
         updated.length > 0
-          ? lang === 'fa'
-            ? `${updated.length} پلاگین رسمی به‌روزرسانی شد.`
-            : `Updated ${updated.length} official plugin(s).`
-          : lang === 'fa'
-            ? 'پلاگینی برای آپدیت باقی نمانده است.'
-            : 'No eligible plugin updates to apply.'
+          ? t(lang, 'updatedOfficialPlugins', { count: updated.length })
+          : t(lang, 'noPluginUpdatesLeft'),
+        'ok'
       );
       setPluginUpdates(await ipc.pluginsCheckOfficialUpdates().catch(() => []));
       await onRefreshPlugins();
       await fetchInspector();
     } catch (err) {
-      setStatusMsg(`Plugin update failed: ${String(err)}`);
+      setStatus(t(lang, 'pluginUpdateFailed', { err: String(err) }), 'error');
     } finally {
       setApplyingUpdate(false);
     }
@@ -312,7 +311,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       const list = await ipc.pluginSetPinned(pluginId, nextPinned);
       setPinnedIds(new Set(list));
     } catch (err) {
-      setStatusMsg(`Pin failed: ${String(err)}`);
+      setStatus(t(lang, 'pinFailed', { err: String(err) }), 'error');
     }
   };
 
@@ -320,14 +319,13 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
     setApplyingUpdate(true);
     try {
       const res = await ipc.eaSyncBundled();
-      setStatusMsg(
-        lang === 'fa'
-          ? `اکسپرت v${res.appVersion} در ${res.updatedTerminals.length} ترمینال کپی شد؛ متاتریدر ۵ را ببندید و باز کنید.`
-          : `Synced MT5 EA v${res.appVersion} into ${res.updatedTerminals.length} terminal(s). Close and reopen MetaTrader 5.`
+      setStatus(
+        t(lang, 'eaSyncedMsg', { ver: res.appVersion, count: res.updatedTerminals.length }),
+        'ok'
       );
       await fetchInspector();
     } catch (err) {
-      setStatusMsg(`EA sync failed: ${String(err)}`);
+      setStatus(t(lang, 'eaSyncFailed', { err: String(err) }), 'error');
     } finally {
       setApplyingUpdate(false);
     }
@@ -349,12 +347,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
     if (!picked) return;
     try {
       const snap = await ipc.pluginInstallMtdplug(picked.path);
-      setStatusMsg(`Installed ${snap.name} v${snap.version} (atomic commit clean)`);
-      window.setTimeout(() => setStatusMsg(null), 3500);
+      setStatus(`Installed ${snap.name} v${snap.version} (atomic commit clean)`, 'ok');
+      window.setTimeout(() => setStatus(null), 3500);
       await onRefreshPlugins();
       await fetchInspector();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setStatus(err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
@@ -399,8 +397,8 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       setRemotePat('');
       setRemotePreview(null);
       setRemotePermsApproved(false);
-      setStatusMsg(`Installed/Updated ${snap.name} v${snap.version}`);
-      window.setTimeout(() => setStatusMsg(null), 3500);
+      setStatus(`Installed/Updated ${snap.name} v${snap.version}`, 'ok');
+      window.setTimeout(() => setStatus(null), 3500);
       await onRefreshPlugins();
       await fetchInspector();
     } catch (err) {
@@ -497,7 +495,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
               }}
               className="accent-[var(--cr-primary)]"
             />
-            <span>{lang === 'fa' ? 'آپدیت خودکار رسمی' : 'Auto-update official'}</span>
+            <span>{t(lang, 'autoUpdateOfficial')}</span>
           </label>
           <button
             type="button"
@@ -507,13 +505,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
           >
             <Download size={13} />
             <span>
-              {checkingUpdates
-                ? lang === 'fa'
-                  ? 'در حال بررسی...'
-                  : 'Checking...'
-                : lang === 'fa'
-                  ? 'بررسی آپدیت'
-                  : 'Check Updates'}
+              {checkingUpdates ? t(lang, 'checkingUpdates') : t(lang, 'checkUpdates')}
             </span>
           </button>
           <button
@@ -559,30 +551,30 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             <div className="flex flex-col gap-0.5 min-w-0">
             {updateStatus?.pendingUpdate?.lastError && (
               <span className="text-[var(--cr-sl)] font-medium">
-                {lang === 'fa'
-                  ? `آپدیت ناموفق بود: ${updateStatus.pendingUpdate.lastError}`
-                  : `Last update failed: ${updateStatus.pendingUpdate.lastError}`}
+                {t(lang, 'lastUpdateFailed', { err: updateStatus.pendingUpdate.lastError })}
               </span>
             )}
             {appUpdateInfo?.available && (
               <span className="text-[var(--cr-ink)] font-medium">
-                {lang === 'fa'
-                  ? `نسخه جدید برنامه آماده است: v${appUpdateInfo.version}`
-                  : `App update available: v${appUpdateInfo.version} (current v${appUpdateInfo.currentVersion})`}
+                {t(lang, 'appUpdateAvailable', {
+                  ver: appUpdateInfo.version ?? '?',
+                  cur: appUpdateInfo.currentVersion,
+                })}
               </span>
             )}
             {pluginUpdates.some((u) => !u.pinned) && (
               <span className="text-[var(--cr-muted)]">
-                {lang === 'fa'
-                  ? `${pluginUpdates.filter((u) => !u.pinned).length} پلاگین رسمی آپدیت جدید دارند.`
-                  : `${pluginUpdates.filter((u) => !u.pinned).length} official plugin update(s) ready.`}
+                {t(lang, 'pluginUpdatesReady', {
+                  count: pluginUpdates.filter((u) => !u.pinned).length,
+                })}
               </span>
             )}
             {updateStatus?.eaOutdated && (
               <span className="text-[var(--cr-be)]">
-                {lang === 'fa'
-                  ? `اکسپرت متاتریدر قدیمی است (v${updateStatus.eaVersion} → v${updateStatus.currentVersion}).`
-                  : `MT5 EA is outdated (v${updateStatus.eaVersion} → v${updateStatus.currentVersion}).`}
+                {t(lang, 'eaOutdatedMsg', {
+                  cur: updateStatus.eaVersion ?? '?',
+                  target: updateStatus.currentVersion,
+                })}
               </span>
             )}
             </div>
@@ -596,12 +588,8 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 className="h-7 px-2.5 rounded-md bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] font-medium cursor-pointer disabled:opacity-50"
               >
                 {updateStatus?.pendingUpdate?.lastError
-                  ? lang === 'fa'
-                    ? 'تلاش دوباره'
-                    : 'Retry Update'
-                  : lang === 'fa'
-                    ? 'به‌روزرسانی برنامه'
-                    : 'Update App'}
+                  ? t(lang, 'retryUpdate')
+                  : t(lang, 'updateApp')}
               </button>
             )}
             {pluginUpdates.some((u) => !u.pinned && !u.requiresApproval) && (
@@ -611,7 +599,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 onClick={() => void handleUpdateOfficialPlugins()}
                 className="h-7 px-2.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-ink)] font-medium cursor-pointer disabled:opacity-50"
               >
-                {lang === 'fa' ? 'آپدیت همه رسمی‌ها' : 'Update All Official'}
+                {t(lang, 'updateAllOfficial')}
               </button>
             )}
             {updateStatus?.eaOutdated && (
@@ -621,7 +609,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 onClick={() => void handleSyncMt5Ea()}
                 className="h-7 px-2.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-ink)] font-medium cursor-pointer disabled:opacity-50"
               >
-                {lang === 'fa' ? 'آپدیت اکسپرت' : 'Sync MT5 EA'}
+                {t(lang, 'syncMt5Ea')}
               </button>
             )}
             {updateStatus?.hasBackup && (
@@ -630,14 +618,10 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 disabled={applyingUpdate}
                 onClick={() => void handleRollbackUpdate()}
                 className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer disabled:opacity-50"
-                title={
-                  lang === 'fa'
-                    ? `برگشت به نسخه v${updateStatus.latestBackupVersion}`
-                    : `Rollback to v${updateStatus.latestBackupVersion}`
-                }
+                title={t(lang, 'rollbackToTitle', { ver: updateStatus.latestBackupVersion ?? '?' })}
               >
                 <RotateCcw size={12} />
-                <span>{lang === 'fa' ? 'برگشت' : 'Rollback'}</span>
+                <span>{t(lang, 'rollback')}</span>
               </button>
             )}
           </div>
@@ -647,7 +631,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       {statusMsg && (
         <div
           className={`px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
-            /fail|error|invalid|denied|blocked/i.test(statusMsg)
+            statusTone === 'error'
               ? 'bg-[var(--cr-sl-bg)] text-[var(--cr-sl)]'
               : 'bg-[var(--cr-tp-bg)] text-[var(--cr-tp)]'
           }`}
@@ -663,8 +647,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             No plugins installed
           </p>
           <p className="text-xs text-[var(--cr-muted)] max-w-md mb-4">
-            CleanReplay is running in pure microkernel mode. Core .ctf replay, 5310 monotonic
-            guard, and MT5 60B bridge operate without plugins.
+            {t(lang, 'pureMicrokernelDesc')}
           </p>
           <button
             type="button"
@@ -750,12 +733,8 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                     onClick={() => void handleTogglePin(plugin.id)}
                     title={
                       pinnedIds.has(plugin.id)
-                        ? lang === 'fa'
-                          ? 'پین شده (آپدیت خودکار خاموش)'
-                          : 'Pinned (skip auto-update)'
-                        : lang === 'fa'
-                          ? 'پین کردن نسخه فعلی'
-                          : 'Pin current version'
+                        ? t(lang, 'pinnedSkipAuto')
+                        : t(lang, 'pinCurrentVer')
                     }
                     className={`p-1 rounded-md cursor-pointer transition-colors ${
                       pinnedIds.has(plugin.id)
@@ -877,7 +856,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer"
                               >
                                 <span>Open Settings</span>
-                                <ArrowRight size={12} />
+                                <ArrowRight size={12} className={dir === 'rtl' ? 'rotate-180' : ''} />
                               </button>
                             );
                           })()}

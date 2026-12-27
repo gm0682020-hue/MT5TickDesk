@@ -41,16 +41,20 @@ export default function apply(ctx) {
   let statusTone = "neutral";
   let lastSavedIso = ctx.storage.get("lastSavedIso") || null;
   let autoTimerId = null;
+  let debounceTimerId = null;
+  let backupListCache = [];
 
   const renderUi = () => {
-    const showBadge = statusText && statusText !== "Idle";
+    const showBadge = (statusText && statusText !== "Idle") || dirty;
+    const badgeText = dirty && statusText === "Idle" ? "Unsaved" : dirty ? `${statusText}*` : statusText;
+    const badgeTone = dirty ? "warning" : statusTone;
     const pillChildren = [
       {
         kind: "button",
         id: "sp-save",
         label: dirty ? "Save*" : "Save",
         title: lastSavedIso
-          ? `Save replay checkpoint (last saved: ${lastSavedIso})`
+          ? `Save replay checkpoint (last saved: ${lastSavedIso}${dirty ? " · unsaved changes" : ""})`
           : "Save replay checkpoint (link folder in Settings -> Session Persistence)",
         variant: "ghost",
         action: "save-now"
@@ -60,9 +64,9 @@ export default function apply(ctx) {
       pillChildren.push({
         kind: "badge",
         id: "sp-status",
-        text: statusText,
+        text: badgeText,
         title: "Session save status",
-        tone: statusTone
+        tone: badgeTone
       });
     }
     ctx.ui.render("save-pill", {
@@ -71,6 +75,13 @@ export default function apply(ctx) {
       gap: 3,
       children: pillChildren
     });
+
+    const backupRows = backupListCache.slice(0, keepBackups).map((name) => ({
+      id: name,
+      cells: [name],
+      action: "restore-backup",
+      actionLabel: "Restore"
+    }));
 
     ctx.ui.render("session-settings", {
       kind: "stack",
@@ -91,7 +102,8 @@ export default function apply(ctx) {
           children: [
             { kind: "button", id: "sp-link", label: "Choose Session Folder", variant: "secondary", action: "pick-folder" },
             { kind: "button", id: "sp-save-btn", label: "Save Now", variant: "primary", action: "save-now" },
-            { kind: "button", id: "sp-load-btn", label: "Load & Verify", variant: "secondary", action: "load-now" }
+            { kind: "button", id: "sp-load-btn", label: "Load & Verify", variant: "secondary", action: "load-now" },
+            { kind: "button", id: "sp-refresh-baks", label: "Refresh Backups", variant: "ghost", action: "refresh-backups" }
           ]
         },
         {
@@ -109,7 +121,13 @@ export default function apply(ctx) {
           value: String(keepBackups),
           inputType: "number",
           action: "set-backups"
-        }
+        },
+        ...(backupRows.length > 0
+          ? [
+              { kind: "text", text: `Available Backups (${backupRows.length})`, muted: false },
+              { kind: "row-list", id: "sp-backup-list", rows: backupRows }
+            ]
+          : [{ kind: "text", text: "No rotating backups found yet.", muted: true }])
       ]
     });
   };
@@ -144,22 +162,37 @@ export default function apply(ctx) {
   };
 
   const listBackupDirs = (tok) => {
+    const norm = (s) => String(s || "").replace(/\\/g, "/");
     const all = ctx.fs.listDir(tok, { recursive: false });
     const names = new Set();
     for (const entry of all) {
-      if (entry.name.startsWith("backups/snap_") || (entry.isDir && entry.name.startsWith("snap_"))) {
-        names.add(entry.name.replace(/^backups\//, "").split("/")[0]);
+      const n = norm(entry.name);
+      if (n.startsWith("backups/snap_") || (entry.isDir && n.startsWith("snap_"))) {
+        names.add(n.replace(/^backups\//, "").split("/")[0]);
       }
     }
     // Also check recursive listing if host returns nested files under backups/
     if (names.size === 0) {
       const rec = ctx.fs.listDir(tok, { recursive: true });
       for (const entry of rec) {
-        const m = /^backups\/(snap_[^/]+)\//.exec(entry.name);
+        const n = norm(entry.name);
+        const m = /^backups\/(snap_[^/]+)\//.exec(n);
         if (m) names.add(m[1]);
       }
     }
     return [...names].sort().reverse();
+  };
+
+  const refreshBackupList = () => {
+    if (!dirToken) {
+      backupListCache = [];
+      return;
+    }
+    try {
+      backupListCache = listBackupDirs(dirToken);
+    } catch (_e) {
+      backupListCache = [];
+    }
   };
 
   const rotateExistingPrimaryToBackup = (tok) => {
@@ -229,10 +262,11 @@ export default function apply(ctx) {
       ctx.fs.writeAtomicInDir(tok, "checksums.sha256", enc.encode(manifestTxt));
 
       dirty = false;
-      lastSavedIso = new Date().toISOString().slice(11, 19);
+      lastSavedIso = new Date().toISOString().replace("T", " ").slice(0, 19) + "Z";
       ctx.storage.set("lastSavedIso", lastSavedIso);
       statusText = "Saved";
       statusTone = "positive";
+      refreshBackupList();
       renderUi();
       if (!silent) ctx.notice(`Session saved (${lastSavedIso})`);
       return true;
@@ -321,76 +355,144 @@ export default function apply(ctx) {
     }
   };
 
+  const restoreBackupByName = (snapName) => {
+    const tok = ensureDirToken();
+    if (!tok || !snapName) return false;
+    try {
+      const cleanName = String(snapName).replace(/[\\/]/g, "");
+      const bakFiles = verifyBundleInPrefix(tok, `backups/${cleanName}`);
+      applyLoadedBundle(bakFiles);
+      statusText = `Backup ${cleanName}`;
+      statusTone = "warning";
+      renderUi();
+      ctx.notice(`Restored backup ${cleanName}`);
+      return true;
+    } catch (err) {
+      statusText = "Backup Error";
+      statusTone = "negative";
+      renderUi();
+      ctx.notice(`Backup restore failed: ${err && err.message ? err.message : err}`);
+      return false;
+    }
+  };
+
+  const scheduleDebouncedSave = () => {
+    if (!dirToken) return;
+    if (debounceTimerId !== null) {
+      ctx.clearTimeout(debounceTimerId);
+      debounceTimerId = null;
+    }
+    debounceTimerId = ctx.setTimeout(() => {
+      debounceTimerId = null;
+      if (dirty && dirToken) saveNow({ silent: true });
+    }, 500);
+  };
+
   ctx.provide("session.manager@1", {
     saveNow,
     loadNow,
+    listBackups: () => { refreshBackupList(); return [...backupListCache]; },
+    restoreBackup: restoreBackupByName,
     getStatus: () => ({ dirty, statusText, lastSavedIso, hasFolder: Boolean(dirToken) })
   });
 
-  ctx.on("tick.batch", () => {
-    dirty = true;
-  });
-
-  ctx.on("session.dirty", () => {
-    dirty = true;
-    renderUi();
-  });
-
-  ctx.on("journal.changed", () => {
-    dirty = true;
-    if (dirToken) saveNow({ silent: true });
-    else renderUi();
-  });
-
-  ctx.on("replay.state", (evt) => {
-    if (evt && evt.previous === "Jumping" && evt.current === "Paused") {
-      dirty = true;
-      if (dirToken) saveNow({ silent: true });
-    }
-  });
-
-  ctx.on("onBeforeClose", () => {
-    if (dirToken) saveNow({ silent: true });
-  });
-
-  ctx.ui.onMessage("save-pill", (msg) => {
-    if (msg && msg.action === "save-now") saveNow();
-  });
-
-  ctx.ui.onMessage("session-settings", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.action === "pick-folder") {
-      const tok = ctx.fs.pickFolder();
-      if (tok) {
-        dirToken = tok;
-        ctx.storage.set("dirToken", dirToken);
+  ctx.effect(() => {
+    const disposers = [];
+    const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    track(ctx.on("tick.batch", () => {
+      if (!dirty) {
+        dirty = true;
         renderUi();
       }
-    } else if (msg.action === "save-now") {
-      saveNow();
-    } else if (msg.action === "load-now") {
-      loadNow();
-    } else if (msg.action === "set-interval") {
-      const parsed = Math.trunc(Number(msg.value));
-      intervalSec = !Number.isFinite(parsed)
-        ? 60
-        : parsed <= 0
-          ? 0
-          : Math.max(15, Math.min(3600, parsed));
-      ctx.storage.set("intervalSec", intervalSec);
-      resetAutoSaveTimer();
+      scheduleDebouncedSave();
+    }));
+    track(ctx.on("session.dirty", () => {
+      dirty = true;
       renderUi();
-    } else if (msg.action === "set-backups") {
-      keepBackups = Math.max(1, Math.min(50, Math.trunc(Number(msg.value) || 10)));
-      ctx.storage.set("keepBackups", keepBackups);
+    }));
+    track(ctx.on("journal.changed", () => {
+      dirty = true;
       renderUi();
-    }
-  });
-
-  ctx.effect(() => {
+      if (dirToken) scheduleDebouncedSave();
+    }));
+    track(ctx.on("replay.state", (evt) => {
+      if (
+        evt &&
+        evt.current === "Paused" &&
+        (evt.previous === "Jumping" || evt.previous === "Playing" || evt.previous === "WarmingUp")
+      ) {
+        dirty = true;
+        if (dirToken) saveNow({ silent: true });
+        else renderUi();
+      }
+    }));
+    track(ctx.on("onBeforeClose", () => {
+      if (debounceTimerId !== null) {
+        ctx.clearTimeout(debounceTimerId);
+        debounceTimerId = null;
+      }
+      if (dirToken) saveNow({ silent: true });
+    }));
+    track(ctx.ui.onMessage("save-pill", (msg) => {
+      if (msg && msg.action === "save-now") saveNow();
+    }));
+    track(ctx.ui.onMessage("session-settings", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.action === "pick-folder") {
+        const tok = ctx.fs.pickFolder();
+        if (tok) {
+          dirToken = tok;
+          ctx.storage.set("dirToken", dirToken);
+          refreshBackupList();
+          renderUi();
+        }
+      } else if (msg.action === "save-now") {
+        saveNow();
+      } else if (msg.action === "load-now") {
+        loadNow();
+      } else if (msg.action === "refresh-backups") {
+        refreshBackupList();
+        renderUi();
+      } else if (msg.action === "restore-backup" && msg.rowId) {
+        restoreBackupByName(String(msg.rowId));
+      } else if (msg.action === "set-interval") {
+        const rawStr = msg.value === null || msg.value === undefined ? "" : String(msg.value).trim();
+        if (rawStr === "") {
+          // Ignore blank input instead of coercing Number("") === 0!
+          renderUi();
+          return;
+        }
+        const numVal = Number(rawStr);
+        if (!Number.isFinite(numVal)) {
+          renderUi();
+          return;
+        }
+        const parsed = Math.trunc(numVal);
+        intervalSec = parsed <= 0 ? 0 : Math.max(15, Math.min(3600, parsed));
+        ctx.storage.set("intervalSec", intervalSec);
+        resetAutoSaveTimer();
+        renderUi();
+      } else if (msg.action === "set-backups") {
+        const rawStr = msg.value === null || msg.value === undefined ? "" : String(msg.value).trim();
+        const numVal = Number(rawStr);
+        if (rawStr !== "" && Number.isFinite(numVal)) {
+          keepBackups = Math.max(1, Math.min(50, Math.trunc(numVal)));
+          ctx.storage.set("keepBackups", keepBackups);
+        }
+        renderUi();
+      }
+    }));
+    refreshBackupList();
     resetAutoSaveTimer();
     renderUi();
     return () => {
+      for (const d of disposers) {
+        try { d(); } catch (_e) { /* ignore */ }
+      }
+      if (debounceTimerId !== null) {
+        ctx.clearTimeout(debounceTimerId);
+        debounceTimerId = null;
+      }
       if (autoTimerId !== null) {
         ctx.clearInterval(autoTimerId);
         autoTimerId = null;

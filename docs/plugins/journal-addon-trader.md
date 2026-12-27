@@ -4,6 +4,7 @@
 - **Version:** `1.0.0` · **API:** `2.1` (`Kernel v4` sockets)
 - **Extends:** `quick-journal` · **Injects:** `journal@1?`, `trader@1?`
 - **Permissions:** `data:read`, `storage:own`, `ui:slots`
+- **Export Buckets:** `manual`, `simulated`, `all` (via `export.collect` filter pipeline)
 
 ## Architecture & Capabilities
 - Uses `"extends": ["quick-journal"]` so `quick-journal` loads first without modifying a single line of the parent plugin.

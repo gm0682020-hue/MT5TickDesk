@@ -26,7 +26,7 @@ Only **one** `WebviewWindow` (`label: "main"`) exists for the entire lifetime of
 ### Core Minimal Commands (`invoke`)
 - **Pure Replay:** `replay_open_ctf`, `replay_play_pause`, `replay_step`, `replay_set_speed`, `replay_seek_utc`, `replay_get_cursor`, `replay_restore_cursor`.
 - **Window & Bridge (incl. Item 16):** `window_set_mode`, `window_set_anchor`, `window_set_topmost`, `bridge_set_common_path`, `bridge_status`.
-- **Plugin Host:** `plugins_list`, `plugin_toggle`, `plugin_reload`, `plugin_install`, `plugin_uninstall`, `plugin_inspector`, `plugin_rpc` (single capability-checked gateway for all 13 Official Plugins + community plugins!).
+- **Plugin Host:** `plugins_list`, `plugin_toggle`, `plugin_reload`, `plugin_install`, `plugin_uninstall`, `plugin_inspector`, `plugin_rpc` (single capability-checked gateway for all 15 Official Plugins + community plugins!).
 - **Consented File Tokens:** `fs_pick_open`, `fs_pick_save` (returns opaque token — zero raw FS bypass).
 
 ### Push Events (`emit`, throttled!)

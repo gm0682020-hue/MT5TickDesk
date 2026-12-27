@@ -21,9 +21,6 @@
     "onStartup",
     "onSlot:settings.tabs"
   ],
-  "inject": [
-    "time.projector?"
-  ],
   "main": "index.js",
   "limits": {
     "maxMemoryMb": 32,

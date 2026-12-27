@@ -64,6 +64,42 @@ pub fn clamp_rect_to_monitors(
     (x.clamp(best.x, max_x), y.clamp(best.y, max_y))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mt5MinAction {
+    None,
+    Hide { mask_to_hide: u8 },
+    Restore { mask_to_restore: u8 },
+}
+
+/// Pure decision helper for hiding/restoring companion windows across MT5 minimize/restore cycles.
+/// Must run BEFORE filtering `target_hwnds` by `is_visible()` so hidden windows actually restore.
+pub fn decide_mt5_min_action(
+    mt5_minimized: bool,
+    hidden_for_mt5_min: bool,
+    hidden_vis_mask: u8,
+    current_vis_mask: u8,
+) -> Mt5MinAction {
+    if mt5_minimized {
+        if !hidden_for_mt5_min && current_vis_mask != 0 {
+            Mt5MinAction::Hide {
+                mask_to_hide: current_vis_mask,
+            }
+        } else {
+            Mt5MinAction::None
+        }
+    } else if hidden_for_mt5_min {
+        Mt5MinAction::Restore {
+            mask_to_restore: if hidden_vis_mask != 0 {
+                hidden_vis_mask
+            } else {
+                1
+            },
+        }
+    } else {
+        Mt5MinAction::None
+    }
+}
+
 #[cfg(windows)]
 mod win32_impl {
     use super::AnchorResult;
@@ -210,26 +246,90 @@ mod win32_impl {
             return;
         }
 
-        let mut target_hwnds: Vec<HWND> = Vec::with_capacity(3);
-        let mut vis_mask: u8 = 0;
+        let mut all_hwnds: [Option<HWND>; 3] = [None, None, None];
+        let mut cur_vis_mask: u8 = 0;
         for (bit, lbl) in ["main", "journal", "dock-toast"].iter().enumerate() {
             if let Some(w) = app.get_webview_window(lbl) {
-                if w.is_visible().unwrap_or(false) {
-                    if let Ok(h) = w.hwnd() {
-                        target_hwnds.push(h.0 as HWND);
-                        vis_mask |= 1u8 << bit;
+                if let Ok(h) = w.hwnd() {
+                    all_hwnds[bit] = Some(h.0 as HWND);
+                    if w.is_visible().unwrap_or(false) {
+                        cur_vis_mask |= 1u8 << bit;
                     }
+                }
+            }
+        }
+
+        let mt5_hwnd = z_state.mt5_hwnd.load(Ordering::Relaxed);
+        let mt5_pid = z_state.mt5_pid.load(Ordering::Relaxed);
+        let mt5_minimized = unsafe {
+            mt5_hwnd != 0 && IsWindow(mt5_hwnd as HWND) != 0 && IsIconic(mt5_hwnd as HWND) != 0
+        };
+
+        // Handle MT5 minimize/restore BEFORE filtering targets by is_visible(),
+        // otherwise hidden Focus Bar / Journal / Toast return early and stay hidden forever.
+        match super::decide_mt5_min_action(
+            mt5_minimized,
+            z_state.hidden_for_mt5_min.load(Ordering::Acquire),
+            z_state.hidden_vis_mask.load(Ordering::Acquire),
+            cur_vis_mask,
+        ) {
+            super::Mt5MinAction::Hide { mask_to_hide } => {
+                unsafe {
+                    for (bit, h_opt) in all_hwnds.iter().enumerate() {
+                        if (mask_to_hide & (1u8 << bit)) != 0 {
+                            if let Some(h) = h_opt {
+                                ShowWindow(*h, SW_HIDE);
+                            }
+                        }
+                    }
+                }
+                z_state.last_z_mode.store(4, Ordering::Relaxed);
+                z_state.hidden_vis_mask.store(mask_to_hide, Ordering::Release);
+                z_state.hidden_for_mt5_min.store(true, Ordering::Release);
+                return;
+            }
+            super::Mt5MinAction::Restore { mask_to_restore } => {
+                unsafe {
+                    for (bit, h_opt) in all_hwnds.iter().enumerate() {
+                        if (mask_to_restore & (1u8 << bit)) != 0 {
+                            if let Some(h) = h_opt {
+                                ShowWindow(*h, SW_SHOWNOACTIVATE);
+                                cur_vis_mask |= 1u8 << bit;
+                            }
+                        }
+                    }
+                }
+                z_state.hidden_for_mt5_min.store(false, Ordering::Release);
+                z_state.hidden_vis_mask.store(0, Ordering::Release);
+                z_state.reset_cache();
+            }
+            super::Mt5MinAction::None => {
+                if mt5_minimized {
+                    return;
+                }
+            }
+        }
+
+        let journal_pinned = z_state.journal_topmost.load(Ordering::Acquire);
+        let manual_topmost = z_state.manual_override_topmost.load(Ordering::Acquire);
+        let mut target_hwnds: Vec<(usize, HWND)> = Vec::with_capacity(3);
+        for (bit, h_opt) in all_hwnds.iter().enumerate() {
+            if (cur_vis_mask & (1u8 << bit)) != 0 {
+                if let Some(h) = h_opt {
+                    target_hwnds.push((bit, *h));
                 }
             }
         }
         if target_hwnds.is_empty() {
             return;
         }
+        let vis_mask = cur_vis_mask;
 
-        // Manual Always-on-Top override
-        if z_state.manual_override_topmost.load(Ordering::Acquire) {
+        // Manual Always-on-Top override (Focus Bar manual pin keeps companions above MT5;
+        // journal_topmost pins ONLY the journal window without leaking into Focus Bar state).
+        if manual_topmost {
             unsafe {
-                for h in target_hwnds {
+                for &(_, h) in &target_hwnds {
                     SetWindowPos(
                         h,
                         HWND_TOPMOST,
@@ -252,25 +352,6 @@ mod win32_impl {
             }
             let mut fg_pid: u32 = 0;
             GetWindowThreadProcessId(fg, &mut fg_pid);
-
-            let mt5_hwnd = z_state.mt5_hwnd.load(Ordering::Relaxed);
-            let mt5_pid = z_state.mt5_pid.load(Ordering::Relaxed);
-
-            // Detect minimized MT5 even when another app (e.g. Brave) sits behind it
-            if mt5_hwnd != 0 && IsWindow(mt5_hwnd as HWND) != 0 && IsIconic(mt5_hwnd as HWND) != 0 {
-                if z_state.last_z_mode.swap(4, Ordering::Relaxed) != 4 {
-                    for h in &target_hwnds {
-                        ShowWindow(*h, SW_HIDE);
-                    }
-                    z_state.hidden_for_mt5_min.store(true, Ordering::Release);
-                }
-                return;
-            } else if z_state.hidden_for_mt5_min.swap(false, Ordering::AcqRel) {
-                for h in &target_hwnds {
-                    ShowWindow(*h, SW_SHOWNOACTIVATE);
-                }
-                z_state.reset_cache();
-            }
 
             let is_app = fg_pid == z_state.app_pid;
             let is_mt5 = (mt5_hwnd != 0 && (fg as isize) == mt5_hwnd)
@@ -318,7 +399,7 @@ mod win32_impl {
 
             match desired_mode {
                 1 | 2 => {
-                    for h in target_hwnds {
+                    for &(_, h) in &target_hwnds {
                         SetWindowPos(
                             h,
                             HWND_TOPMOST,
@@ -331,7 +412,19 @@ mod win32_impl {
                     }
                 }
                 _ => {
-                    for h in target_hwnds {
+                    for &(bit, h) in &target_hwnds {
+                        if bit == 1 && journal_pinned {
+                            SetWindowPos(
+                                h,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                            continue;
+                        }
                         SetWindowPos(
                             h,
                             HWND_NOTOPMOST,
@@ -418,12 +511,14 @@ mod non_win32_impl {
 pub struct SmartZOrderState {
     pub active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub manual_override_topmost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub journal_topmost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub mt5_hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
     pub mt5_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub last_z_mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
     pub last_fg_hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
     pub last_vis_mask: std::sync::Arc<std::sync::atomic::AtomicU8>,
     pub hidden_for_mt5_min: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub hidden_vis_mask: std::sync::Arc<std::sync::atomic::AtomicU8>,
     pub app_pid: u32,
 }
 
@@ -432,12 +527,14 @@ impl Default for SmartZOrderState {
         Self {
             active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             manual_override_topmost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            journal_topmost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mt5_hwnd: std::sync::Arc::new(std::sync::atomic::AtomicIsize::new(0)),
             mt5_pid: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             last_z_mode: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             last_fg_hwnd: std::sync::Arc::new(std::sync::atomic::AtomicIsize::new(0)),
             last_vis_mask: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             hidden_for_mt5_min: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            hidden_vis_mask: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             app_pid: std::process::id(),
         }
     }
@@ -495,5 +592,33 @@ pub fn apply_window_anchor(window: &tauri::WebviewWindow, enable: bool) -> Ancho
     {
         let _ = window;
         apply_win32_owner_anchor(0, enable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mt5_minimize_hidden_restore_cycle_preserves_visibility_mask() {
+        // Initial: main (bit 0) and dock-toast (bit 2) visible; journal (bit 1) hidden
+        assert_eq!(
+            decide_mt5_min_action(true, false, 0, 0b101),
+            Mt5MinAction::Hide { mask_to_hide: 0b101 }
+        );
+        // While minimized and all windows are now invisible (vis_mask == 0), stay idle
+        assert_eq!(decide_mt5_min_action(true, true, 0b101, 0), Mt5MinAction::None);
+        // MT5 restores while all windows are still hidden (vis_mask == 0): MUST restore saved mask!
+        assert_eq!(
+            decide_mt5_min_action(false, true, 0b101, 0),
+            Mt5MinAction::Restore {
+                mask_to_restore: 0b101
+            }
+        );
+        // After restore, normal tick does nothing
+        assert_eq!(
+            decide_mt5_min_action(false, false, 0, 0b101),
+            Mt5MinAction::None
+        );
     }
 }

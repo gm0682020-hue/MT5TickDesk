@@ -1,16 +1,17 @@
-; CleanReplay v2.0-microkernel — NSIS Smart Installer & Uninstaller Hooks
+; MT5TickDesk v3.0.0 — NSIS Smart Installer & Uninstaller Hooks
 ;
 ; Included by Tauri v2's installer.nsi template right after MUI2 / FileFunc / StrFunc.
 ; Provides:
 ;   1. Smart MetaTrader 5 Terminal Setup page (auto-discovers AppData 32-hex
 ;      terminals with origin.txt, Registry InstallLocation entries, and default
-;      Program Files portable installs) + Manual Browse... folder picker.
-;   2. Selectable Official Plugins Pack page (non-clobbering copy into
-;      $APPDATA\CleanReplay\plugins\, supports 0-plugin barebones install).
-;   3. Writes $INSTDIR\cleanreplay.exe into
-;      $APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt
-;      so CleanReplayBridge.ex5 auto-launches CleanReplay from inside MT5.
-;   4. Safe uninstall removing ONLY CleanReplay files & empty RPL_* dirs while
+;      Program Files portable installs) + Manual Browse... folder picker,
+;      with case-insensitive path deduplication.
+;   2. Selectable Official Plugins Pack page (non-overwriting copy into
+;      $APPDATA\CleanReplay\plugins\, supports 0-plugin barebones install;
+;      passive upgrades leave plugin updates to the Ed25519-signed in-app updater).
+;   3. Removes any legacy install_path.txt (MT5TickDesk.mq5 ignores it and uses
+;      the deterministic %LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe path).
+;   4. Safe uninstall removing ONLY MT5TickDesk files & empty RPL_* dirs while
 ;      preserving broker accounts, existing EAs, and user sessions/profiles.
 
 !include "nsDialogs.nsh"
@@ -22,6 +23,7 @@ Var cr_BtnBrowseMt5
 Var cr_UseAutoMt5
 Var cr_CustomMt5Path
 Var cr_Mt5Summary
+Var cr_SeenMt5Roots
 
 Var cr_PluginsDialog
 Var cr_ChkPack
@@ -59,17 +61,20 @@ Var cr_SelPlg14
 Var cr_SelPlg15
 
 !macro CR_COPY_PLUGIN_IF_ABSENT PLUGIN_ID
-  ; On clean install/reinstall, install selected official plugins; on passive upgrade ($UpdateMode = 1),
-  ; leave plugin updates to the Ed25519-signed in-app updater so pinned/uninstalled plugins are respected.
-  ${If} ${FileExists} "$INSTDIR\official-plugins\${PLUGIN_ID}\manifest.json"
-    ${If} $UpdateMode != 1
-      CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
-      CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
-    ${EndIf}
+  ; On clean install/reinstall ($UpdateMode != 1), copy selected official plugins ONLY if absent
+  ; so existing plugins and user configs in %APPDATA%\CleanReplay\plugins\ are never overwritten.
+  ; On passive upgrade ($UpdateMode == 1), skip copying here and leave plugin updates to the
+  ; Ed25519-signed in-app updater so pinned/uninstalled plugins are respected.
+  ${If} $UpdateMode != 1
+  ${AndIf} ${FileExists} "$INSTDIR\official-plugins\${PLUGIN_ID}\manifest.json"
+  ${AndIfNot} ${FileExists} "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}\manifest.json"
+    CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
+    CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
   ${EndIf}
   ${If} "${PLUGIN_ID}" == "news-calendar"
     ${If} $UpdateMode != 1
     ${AndIf} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
+    ${AndIfNot} ${FileExists} "$APPDATA\CleanReplay\plugins\news-calendar\data\default_news.crnews"
       CreateDirectory "$APPDATA\CleanReplay\plugins\news-calendar\data"
       CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data"
     ${EndIf}
@@ -118,20 +123,33 @@ FunctionEnd
 
 ; Normalizes a user-supplied or discovered MT5 folder path in $R1 to its root
 ; containing MQL5\Experts (handles picking either the terminal root or MQL5\).
-; Outputs normalized path in $R1 ("" if invalid).
+; Strips all trailing backslashes/slashes and outputs normalized path in $R1 ("" if invalid).
 Function cr_NormalizeMt5Root
   Push $R2
-  StrCpy $R2 $R1 1 -1
-  ${If} $R2 == "\"
-  ${OrIf} $R2 == "/"
-    StrCpy $R1 $R1 -1
-  ${EndIf}
+  ${Do}
+    StrCpy $R2 $R1 1 -1
+    ${If} $R2 == "\"
+    ${OrIf} $R2 == "/"
+      StrCpy $R1 $R1 -1
+    ${Else}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
 
   ${If} ${FileExists} "$R1\MQL5\Experts\*.*"
     Goto cr_norm_done
   ${EndIf}
   ${If} ${FileExists} "$R1\Experts\*.*"
     ${GetParent} "$R1" $R1
+    ${Do}
+      StrCpy $R2 $R1 1 -1
+      ${If} $R2 == "\"
+      ${OrIf} $R2 == "/"
+        StrCpy $R1 $R1 -1
+      ${Else}
+        ${ExitDo}
+      ${EndIf}
+    ${Loop}
     ${If} ${FileExists} "$R1\MQL5\Experts\*.*"
       Goto cr_norm_done
     ${EndIf}
@@ -142,12 +160,67 @@ cr_norm_done:
   Pop $R2
 FunctionEnd
 
-; Installs bridge files into normalized MT5 root $R1 and logs exact paths to $R9.
+; Checks whether normalized root $R1 was already seen (case-insensitive via StrCmp)
+; in pipe-delimited $cr_SeenMt5Roots. Sets $R0 = 1 if duplicate, 0 if newly recorded.
+Function cr_CheckAndMarkSeenRoot
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+
+  ; Strip any trailing slashes before comparing
+  ${Do}
+    StrCpy $R2 $R1 1 -1
+    ${If} $R2 == "\"
+    ${OrIf} $R2 == "/"
+      StrCpy $R1 $R1 -1
+    ${Else}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+
+  StrLen $R3 $cr_SeenMt5Roots
+  StrCpy $R4 0
+  StrCpy $R5 ""
+  ${DoWhile} $R4 < $R3
+    StrCpy $R2 $cr_SeenMt5Roots 1 $R4
+    ${If} $R2 == "|"
+      ${If} $R5 != ""
+        ${If} $R5 == $R1
+          StrCpy $R0 1
+          Goto cr_seen_done
+        ${EndIf}
+        StrCpy $R5 ""
+      ${EndIf}
+    ${Else}
+      StrCpy $R5 "$R5$R2"
+    ${EndIf}
+    IntOp $R4 $R4 + 1
+  ${Loop}
+
+  StrCpy $cr_SeenMt5Roots "$cr_SeenMt5Roots$R1|"
+  StrCpy $R0 0
+
+cr_seen_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+FunctionEnd
+
+; Installs bridge files into normalized MT5 root $R1 (deduplicated) and logs exact paths to $R9.
 ; Increments $R8.
 Function cr_InstallBridgeIntoRoot
   Push $R5
   Push $R4
+  Push $R0
   ${If} $R1 == ""
+    Goto cr_ibr_done
+  ${EndIf}
+
+  Call cr_CheckAndMarkSeenRoot
+  ${If} $R0 = 1
+    DetailPrint "Skipping duplicate MT5 terminal path: $R1"
     Goto cr_ibr_done
   ${EndIf}
 
@@ -193,6 +266,7 @@ Function cr_InstallBridgeIntoRoot
   IntOp $R8 $R8 + 1
 
 cr_ibr_done:
+  Pop $R0
   Pop $R4
   Pop $R5
 FunctionEnd
@@ -366,7 +440,7 @@ FunctionEnd
       Abort
     ${EndIf}
 
-    ${NSD_CreateCheckbox} 0u 0u 100% 12u "Install Official Plugins Pack (13 standalone SDK v2 plugins)"
+    ${NSD_CreateCheckbox} 0u 0u 100% 12u "Install Official Plugins Pack (15 standalone SDK v2 plugins)"
     Pop $cr_ChkPack
     ${NSD_SetState} $cr_ChkPack ${BST_CHECKED}
     ${NSD_OnClick} $cr_ChkPack cr_OnTogglePack
@@ -403,7 +477,7 @@ FunctionEnd
     Pop $cr_ChkPlg07
     ${NSD_SetState} $cr_ChkPlg07 ${BST_CHECKED}
 
-    ; Right column (6 plugins)
+    ; Right column (8 plugins)
     ${NSD_CreateCheckbox} 152u 27u 144u 12u "session-persistence"
     Pop $cr_ChkPlg08
     ${NSD_SetState} $cr_ChkPlg08 ${BST_CHECKED}
@@ -531,6 +605,7 @@ FunctionEnd
 Function cr_RunMt5BridgeInstall
   SetShellVarContext current
   StrCpy $R8 0
+  StrCpy $cr_SeenMt5Roots "|"
   FileOpen $R9 "$INSTDIR\installed_mt5_paths.txt" w
 
   ; 1. Auto-discovered MetaTrader 5 terminals (AppData 32-hex + Program Files portable)
@@ -634,8 +709,9 @@ FunctionEnd
   ; Security: remove legacy install_path.txt (EA uses deterministic %LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe).
   Delete "$APPDATA\MetaQuotes\Terminal\Common\Files\CleanReplay\install_path.txt"
 
-  ; In silent, passive, or update installs, NSIS_HOOK_PREFINISHPAGE pages are skipped,
-  ; so refresh official plugins and install the MT5 bridge right here.
+  ; In silent, passive, or update installs, NSIS_HOOK_PREFINISHPAGE pages are skipped.
+  ; Fresh silent/passive installs copy missing official plugins; passive upgrades ($UpdateMode == 1)
+  ; leave plugin updates to the Ed25519-signed in-app updater (see CR_COPY_PLUGIN_IF_ABSENT).
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1

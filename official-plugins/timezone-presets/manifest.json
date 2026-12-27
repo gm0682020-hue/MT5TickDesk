@@ -9,12 +9,12 @@
     "kernel:time-projector",
     "time:read",
     "storage:own",
-    "ui:slots"
+    "ui:slots",
+    "service:provide"
   ],
   "activation": [
     "onStartup",
     "onSessionOpen",
-    "onSlot:bar.right",
     "onSlot:settings.tabs"
   ],
   "provides": [
@@ -27,12 +27,6 @@
   },
   "contributes": {
     "ui": [
-      {
-        "id": "tz-pill",
-        "slot": "bar.right",
-        "mode": "declarative",
-        "title": "Timezone"
-      },
       {
         "id": "tz-settings",
         "slot": "settings.tabs",

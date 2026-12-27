@@ -60,6 +60,23 @@
     </div>
   </div>
 
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px;">Per-Setup Default R Multiples</div>
+    <div id="defaultRList" class="muted" style="margin-bottom:8px;">No defaults configured.</div>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+      <input id="defRName" type="text" placeholder="Setup name (e.g. Setup A)" style="height:30px;padding:0 8px;border:1px solid var(--cr-border,#E5E7EB);border-radius:8px;font-size:12px;flex:1;min-width:140px;" />
+      <input id="defRVal" type="number" step="0.1" placeholder="Default R (e.g. 2)" style="height:30px;width:120px;padding:0 8px;border:1px solid var(--cr-border,#E5E7EB);border-radius:8px;font-size:12px;" />
+      <button class="btn-primary" id="btnAddDefR" type="button" style="height:30px;font-size:12px;padding:0 12px;">Set Default R</button>
+    </div>
+  </div>
+
+  <div class="card" id="blindGateCard" hidden>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span class="muted">Blind Mode is active — preview statistics are hidden to prevent bias.</span>
+      <button class="btn-primary" id="btnRevealPreview" type="button" style="height:30px;font-size:12px;padding:0 12px;">Reveal Preview</button>
+    </div>
+  </div>
+
   <div class="card" id="previewCard">
     <div style="font-weight:600;margin-bottom:6px;">Export Preview (Computed Only Here)</div>
     <div class="kpi-grid" id="kpiGrid"></div>
@@ -78,17 +95,43 @@
       document.getElementById("chkStats").checked = Boolean(state.includeSummaryStats);
       document.getElementById("metaLine").textContent = `${state.tradeCount || 0} trade(s) · ${state.sectionCount || 0} section(s)`;
 
+      const rListEl = document.getElementById("defaultRList");
+      const defMap = state.setupDefaultR && typeof state.setupDefaultR === "object" ? state.setupDefaultR : {};
+      const defEntries = Object.entries(defMap);
+      if (rListEl) {
+        rListEl.innerHTML = defEntries.length === 0
+          ? '<span class="muted">No defaults configured.</span>'
+          : defEntries.map(([k, v]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:8px;padding:2px 8px;border:1px solid var(--cr-border,#E5E7EB);border-radius:6px;" class="mono">${esc(k)}: ${esc(v)}R <button type="button" data-rm-def="${esc(k)}" style="border:none;background:transparent;cursor:pointer;color:var(--cr-muted,#6B7280);font-weight:700;">&times;</button></span>`).join("");
+        rListEl.querySelectorAll("[data-rm-def]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const next = { ...defMap };
+            delete next[btn.getAttribute("data-rm-def")];
+            post({ type: "setOptions", setupDefaultR: next });
+          });
+        });
+      }
+
+      const bGate = document.getElementById("blindGateCard");
       const pCard = document.getElementById("previewCard");
-      if (!state.includeSummaryStats || !state.previewStats) {
+      if (state.blindMode && !state.previewRevealed && state.includeSummaryStats) {
+        bGate.hidden = false;
+        pCard.hidden = true;
+      } else if (!state.includeSummaryStats || !state.previewStats) {
+        bGate.hidden = true;
         pCard.hidden = true;
       } else {
+        bGate.hidden = true;
         pCard.hidden = false;
         const s = state.previewStats;
         document.getElementById("kpiGrid").innerHTML = `
           <div class="kpi"><div class="muted">Trades</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalTrades)}</div></div>
           <div class="kpi"><div class="muted">Win Rate</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.winRate)}%</div></div>
           <div class="kpi"><div class="muted">TP / SL / BE</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.tpCount)}/${esc(s.slCount)}/${esc(s.beCount)}</div></div>
-          <div class="kpi"><div class="muted">Net Score</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalR === null || s.totalR === undefined ? "N/A" : s.totalR)}</div></div>
+          <div class="kpi"><div class="muted">Net Score</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalR === null || s.totalR === undefined ? "N/A" : `${s.totalR}R (${s.rCoverageLabel || ""})`)}</div></div>
+          <div class="kpi"><div class="muted">Profit Factor</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.profitFactor !== null && s.profitFactor !== undefined ? s.profitFactor : "-")}</div></div>
+          <div class="kpi"><div class="muted">Max DD</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.maxDrawdownR !== null && s.maxDrawdownR !== undefined ? `${s.maxDrawdownR}R` : s.maxDrawdownPnl !== null && s.maxDrawdownPnl !== undefined ? s.maxDrawdownPnl : "-")}</div></div>
+          <div class="kpi"><div class="muted">Avg Win / Loss</div><div class="mono" style="font-size:14px;font-weight:600;">${esc(s.avgWinR !== null ? `${s.avgWinR}R` : "-")} / ${esc(s.avgLossR !== null ? `${s.avgLossR}R` : "-")}</div></div>
+          <div class="kpi"><div class="muted">Streaks W/L</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.maxWinStreak)} / ${esc(s.maxLossStreak)}</div></div>
         `;
       }
     }
@@ -103,6 +146,18 @@
     });
     document.getElementById("btnExport").addEventListener("click", () => {
       post({ type: "export", format: curState.format, includeSummaryStats: curState.includeSummaryStats });
+    });
+    document.getElementById("btnRevealPreview").addEventListener("click", () => {
+      post({ type: "revealPreview", revealed: true });
+    });
+    document.getElementById("btnAddDefR").addEventListener("click", () => {
+      const name = document.getElementById("defRName").value.trim();
+      const val = Number(document.getElementById("defRVal").value);
+      if (!name || !Number.isFinite(val)) return;
+      const next = { ...(curState.setupDefaultR || {}), [name]: val };
+      post({ type: "setOptions", setupDefaultR: next });
+      document.getElementById("defRName").value = "";
+      document.getElementById("defRVal").value = "";
     });
 
     const __crOrigText = new WeakMap();

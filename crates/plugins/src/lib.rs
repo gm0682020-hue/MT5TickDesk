@@ -789,6 +789,50 @@ pub(crate) struct KernelShared {
     pub exec_mutex: Mutex<()>,
 }
 
+/// Reentrant execution gate keeping `exec_mutex` outermost across callbacks,
+/// service RPCs, activation, and teardown. Drains thread-local deferred teardowns
+/// once the outermost frame unwinds and all `Mutex<PluginSandbox>` guards are dropped.
+struct ExecGuard<'a> {
+    shared: &'a Arc<KernelShared>,
+    mutex_guard: Option<std::sync::MutexGuard<'a, ()>>,
+}
+
+impl<'a> ExecGuard<'a> {
+    fn enter(shared: &'a Arc<KernelShared>) -> Self {
+        let mutex_guard = if sandbox::exec_lock_depth() == 0 {
+            Some(shared.exec_mutex.lock().unwrap())
+        } else {
+            None
+        };
+        sandbox::enter_exec_lock();
+        Self {
+            shared,
+            mutex_guard,
+        }
+    }
+}
+
+impl Drop for ExecGuard<'_> {
+    fn drop(&mut self) {
+        sandbox::leave_exec_lock();
+        if !std::thread::panicking()
+            && sandbox::exec_lock_depth() == 0
+            && self.mutex_guard.is_some()
+        {
+            loop {
+                let pending = sandbox::take_deferred_teardowns();
+                if pending.is_empty() {
+                    break;
+                }
+                for (pid, final_state, fault_error) in pending {
+                    self.shared
+                        .teardown_single_locked(&pid, final_state, fault_error);
+                }
+            }
+        }
+    }
+}
+
 impl KernelShared {
     pub fn check_permission(
         &self,
@@ -810,6 +854,13 @@ impl KernelShared {
         }
     }
 
+    pub fn is_healthy_active(&self, plugin_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.lifecycles.get(plugin_id).is_some_and(|lc| {
+            matches!(lc.state, PluginState::Active | PluginState::Activating)
+        })
+    }
+
     pub fn push_log(&self, plugin_id: &str, level: &str, msg: String) {
         let mut inner = self.inner.lock().unwrap();
         let ts_ms = inner.now_ms;
@@ -822,23 +873,44 @@ impl KernelShared {
         self.sandboxes.lock().unwrap().get(plugin_id).cloned()
     }
 
-    pub fn invoke_callback_shared(
+    pub(crate) fn handle_plugin_fault(self: &Arc<Self>, plugin_id: &str, err: &PluginError) {
+        let dependents = {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+                lc.last_error = Some(err.to_string());
+                lc.transition(PluginState::Faulted);
+            }
+            inner.registry.cascade_dependents(plugin_id)
+        };
+        for dep in dependents {
+            self.teardown_single(&dep, PluginState::Registered, None);
+        }
+        self.teardown_single(plugin_id, PluginState::Faulted, Some(err.to_string()));
+    }
+
+    pub(crate) fn teardown_single(
         self: &Arc<Self>,
         plugin_id: &str,
-        cb_ref: u64,
-        arg: serde_json::Value,
-    ) -> Result<serde_json::Value, PluginError> {
-        let _exec_guard = if sandbox::exec_lock_depth() == 0 {
-            Some(self.exec_mutex.lock().unwrap())
-        } else {
-            None
-        };
-        let cur_depth = sandbox::exec_lock_depth();
-        if cur_depth >= 16 {
-            return Err(PluginError::HostError(
-                "service call recursion limit (16) exceeded".to_string(),
-            ));
+        final_state: PluginState,
+        fault_error: Option<String>,
+    ) {
+        let _exec_guard = ExecGuard::enter(self);
+        if sandbox::is_active_on_current_thread(plugin_id) {
+            // Defer dropping/locking the active sandbox until its enclosing frame unwinds
+            // to prevent Mutex<PluginSandbox> self-deadlock and dangling Ctx references.
+            sandbox::queue_deferred_teardown(plugin_id.to_string(), final_state, fault_error);
+            return;
         }
+        self.teardown_single_locked(plugin_id, final_state, fault_error);
+    }
+
+    fn teardown_single_locked(
+        &self,
+        plugin_id: &str,
+        final_state: PluginState,
+        fault_error: Option<String>,
+    ) {
+        // Keep exec_lock_depth > 0 so JS disposers re-entering kernel APIs never self-deadlock on exec_mutex.
         sandbox::enter_exec_lock();
         struct DepthPop;
         impl Drop for DepthPop {
@@ -847,6 +919,106 @@ impl KernelShared {
             }
         }
         let _pop = DepthPop;
+
+        let (actions, mut widgets, mut commands) = {
+            let mut inner = self.inner.lock().unwrap();
+            let lc = match inner.lifecycles.get_mut(plugin_id) {
+                Some(lc) => lc,
+                None => return,
+            };
+            if lc.state == PluginState::Registered && fault_error.is_none() {
+                return;
+            }
+            lc.transition(PluginState::Suspending);
+            let actions = lc.effects.drain_lifo();
+            let widgets = std::mem::take(&mut lc.ui_widgets);
+            let commands = std::mem::take(&mut lc.commands);
+            (actions, widgets, commands)
+        };
+
+        let sandbox_opt = self.sandboxes.lock().unwrap().remove(plugin_id);
+
+        // Execute all EffectStack disposers in exact LIFO order
+        for action in actions {
+            match action {
+                DisposerAction::JsEffect { effect_id } => {
+                    if let Some(sb) = &sandbox_opt {
+                        if let Err(e) = sb.lock().unwrap().run_disposer(effect_id) {
+                            self.push_log(
+                                plugin_id,
+                                "error",
+                                format!("effect disposer #{effect_id} error: {e}"),
+                            );
+                        }
+                    }
+                }
+                DisposerAction::Timer { timer_id } => {
+                    self.inner.lock().unwrap().timers.cancel(plugin_id, timer_id);
+                }
+                DisposerAction::Hook { hook_id } => {
+                    self.inner.lock().unwrap().hooks.remove_hook(hook_id);
+                }
+                DisposerAction::UiWidget { widget_id } => {
+                    widgets.retain(|w| w != &widget_id);
+                    let _ = self.host.ui_remove_widget(plugin_id, &widget_id);
+                }
+                DisposerAction::Service { .. } => {}
+                DisposerAction::Command { command_id } => {
+                    commands.retain(|c| c != &command_id);
+                    self.inner.lock().unwrap().command_owners.remove(&command_id);
+                    let _ = self.host.unregister_command(plugin_id, &command_id);
+                }
+                DisposerAction::Custom(f) => f(),
+            }
+        }
+
+        // Sweep any remaining tracked resources for this plugin
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.hooks.remove_plugin_hooks(plugin_id);
+            inner.timers.remove_plugin_timers(plugin_id);
+            inner.registry.mark_inactive(plugin_id);
+            inner
+                .command_owners
+                .retain(|_, (owner, _)| owner != plugin_id);
+            inner
+                .ui_message_handlers
+                .retain(|(owner, _), _| owner != plugin_id);
+        }
+        for widget_id in widgets {
+            let _ = self.host.ui_remove_widget(plugin_id, &widget_id);
+        }
+        for command_id in commands {
+            let _ = self.host.unregister_command(plugin_id, &command_id);
+        }
+        let _ = self.host.chart_clear_namespace(plugin_id);
+        self.host.window_close_all_for_plugin(plugin_id);
+        self.host.hotkey_unregister_all_for_plugin(plugin_id);
+
+        // Drop QuickJS sandbox cleanly (0 heap)
+        drop(sandbox_opt);
+
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+            if let Some(err) = fault_error {
+                lc.last_error = Some(err);
+            }
+            lc.transition(final_state);
+        }
+    }
+
+    pub fn invoke_callback_shared(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        cb_ref: u64,
+        arg: serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        if sandbox::exec_lock_depth() >= 16 {
+            return Err(PluginError::HostError(
+                "service call recursion limit (16) exceeded".to_string(),
+            ));
+        }
+        let _exec_guard = ExecGuard::enter(self);
         let start = Instant::now();
         let res = if sandbox::is_active_on_current_thread(plugin_id) {
             sandbox::invoke_reentrant_callback(plugin_id, cb_ref, arg)
@@ -871,25 +1043,12 @@ impl KernelShared {
         method: &str,
         args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value, PluginError> {
-        let _exec_guard = if sandbox::exec_lock_depth() == 0 {
-            Some(self.exec_mutex.lock().unwrap())
-        } else {
-            None
-        };
-        let cur_depth = sandbox::exec_lock_depth();
-        if cur_depth >= 16 {
+        if sandbox::exec_lock_depth() >= 16 {
             return Err(PluginError::HostError(
                 "service call recursion limit (16) exceeded".to_string(),
             ));
         }
-        sandbox::enter_exec_lock();
-        struct DepthPop;
-        impl Drop for DepthPop {
-            fn drop(&mut self) {
-                sandbox::leave_exec_lock();
-            }
-        }
-        let _pop = DepthPop;
+        let _exec_guard = ExecGuard::enter(self);
         if sandbox::is_active_on_current_thread(provider_id) {
             sandbox::invoke_reentrant_service_method(provider_id, service_name, method, args)
         } else {
@@ -902,7 +1061,18 @@ impl KernelShared {
     }
 }
 
-fn read_plugin_file_safe(dir: &Path, rel: &str) -> Result<String, PluginError> {
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+const MAX_MAIN_JS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_THEME_CSS_BYTES: usize = 512 * 1024;
+const MAX_LOCALE_JSON_BYTES: usize = 256 * 1024;
+
+fn read_plugin_file_capped(
+    dir: &Path,
+    rel: &str,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, PluginError> {
+    use std::io::Read;
     if rel.is_empty()
         || rel.contains(':')
         || rel.contains('\\')
@@ -923,6 +1093,11 @@ fn read_plugin_file_safe(dir: &Path, rel: &str) -> Result<String, PluginError> {
             "symlink rejected inside plugin directory: '{rel}'"
         )));
     }
+    if meta.len() > max_bytes as u64 {
+        return Err(PluginError::ManifestInvalid(format!(
+            "{label} exceeds {max_bytes} byte cap"
+        )));
+    }
     let cand_canon = std::fs::canonicalize(&candidate)
         .map_err(|e| PluginError::Io(format!("canonicalize {}: {e}", candidate.display())))?;
     if !cand_canon.starts_with(&root_canon) {
@@ -930,11 +1105,20 @@ fn read_plugin_file_safe(dir: &Path, rel: &str) -> Result<String, PluginError> {
             "plugin file escapes plugin root: '{rel}'"
         )));
     }
-    std::fs::read_to_string(&cand_canon)
-        .map_err(|e| PluginError::Io(format!("read {}: {e}", cand_canon.display())))
+    let file = std::fs::File::open(&cand_canon)
+        .map_err(|e| PluginError::Io(format!("open {}: {e}", cand_canon.display())))?;
+    let mut raw = Vec::new();
+    file.take((max_bytes as u64) + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| PluginError::Io(format!("read {}: {e}", cand_canon.display())))?;
+    if raw.len() > max_bytes {
+        return Err(PluginError::ManifestInvalid(format!(
+            "{label} exceeds {max_bytes} byte cap"
+        )));
+    }
+    String::from_utf8(raw)
+        .map_err(|e| PluginError::ManifestInvalid(format!("{label} is not valid UTF-8: {e}")))
 }
-
-const MAX_LOCALE_JSON_BYTES: usize = 256 * 1024;
 
 fn load_plugin_locales_safe(
     dir: &Path,
@@ -966,12 +1150,12 @@ fn load_plugin_locales_safe(
                 if !manifest::is_valid_locale_code(&stem) {
                     continue;
                 }
-                let raw = read_plugin_file_safe(dir, &format!("locales/{fname}"))?;
-                if raw.len() > MAX_LOCALE_JSON_BYTES {
-                    return Err(PluginError::ManifestInvalid(format!(
-                        "locale file 'locales/{fname}' exceeds {MAX_LOCALE_JSON_BYTES} bytes"
-                    )));
-                }
+                let raw = read_plugin_file_capped(
+                    dir,
+                    &format!("locales/{fname}"),
+                    MAX_LOCALE_JSON_BYTES,
+                    &format!("locale file 'locales/{fname}'"),
+                )?;
                 let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
                     PluginError::ManifestInvalid(format!("invalid JSON in 'locales/{fname}': {e}"))
                 })?;
@@ -991,13 +1175,12 @@ fn load_plugin_locales_safe(
         if out.contains_key(&key) {
             continue;
         }
-        let raw = read_plugin_file_safe(dir, &loc.file)?;
-        if raw.len() > MAX_LOCALE_JSON_BYTES {
-            return Err(PluginError::ManifestInvalid(format!(
-                "locale file '{}' exceeds {MAX_LOCALE_JSON_BYTES} bytes",
-                loc.file
-            )));
-        }
+        let raw = read_plugin_file_capped(
+            dir,
+            &loc.file,
+            MAX_LOCALE_JSON_BYTES,
+            &format!("locale file '{}'", loc.file),
+        )?;
         let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
             PluginError::ManifestInvalid(format!("invalid JSON in '{}': {e}", loc.file))
         })?;
@@ -1011,6 +1194,57 @@ fn load_plugin_locales_safe(
     }
 
     Ok(out)
+}
+
+fn load_and_stage_package(dir: &Path, expected_id: &str) -> Result<PluginPackage, PluginError> {
+    if std::fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        return Err(PluginError::ManifestInvalid(format!(
+            "plugin directory '{}' is a symlink or inaccessible",
+            dir.display()
+        )));
+    }
+    let raw_manifest = read_plugin_file_capped(
+        dir,
+        "manifest.json",
+        MAX_MANIFEST_BYTES,
+        "manifest.json",
+    )?;
+    let manifest = PluginManifest::from_json_str(&raw_manifest)?;
+    if manifest.id != expected_id {
+        return Err(PluginError::ManifestInvalid(format!(
+            "manifest id '{}' does not match '{expected_id}'",
+            manifest.id
+        )));
+    }
+    let main_js = match &manifest.main {
+        Some(rel) => Some(read_plugin_file_capped(
+            dir,
+            rel,
+            MAX_MAIN_JS_BYTES,
+            "plugin main JS",
+        )?),
+        None => None,
+    };
+    let theme_css = match &manifest.theme {
+        Some(rel) => Some(read_plugin_file_capped(
+            dir,
+            rel,
+            MAX_THEME_CSS_BYTES,
+            "plugin theme CSS",
+        )?),
+        None => None,
+    };
+    let locales = load_plugin_locales_safe(dir, &manifest)?;
+    Ok(PluginPackage {
+        manifest,
+        main_js,
+        theme_css,
+        locales,
+        root_dir: Some(dir.to_path_buf()),
+    })
 }
 
 pub struct PluginKernel {
@@ -1067,70 +1301,14 @@ impl PluginKernel {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
-            let raw_manifest = match read_plugin_file_safe(&dir, "manifest.json") {
-                Ok(r) if r.len() <= 256 * 1024 => r,
-                Ok(_) => {
-                    self.shared.push_log(&folder_name, "error", "manifest.json exceeds 256 KiB cap".into());
-                    continue;
-                }
+            match load_and_stage_package(&dir, &folder_name) {
+                Ok(pkg) => packages.push(pkg),
                 Err(e) => {
-                    self.shared.push_log(&folder_name, "error", format!("failed reading manifest.json: {e}"));
+                    self.shared
+                        .push_log(&folder_name, "error", format!("failed loading plugin: {e}"));
                     continue;
                 }
-            };
-            let manifest = match PluginManifest::from_json_str(&raw_manifest) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.shared.push_log(&folder_name, "error", format!("invalid manifest.json: {e}"));
-                    continue;
-                }
-            };
-            if manifest.id != folder_name {
-                self.shared.push_log(
-                    &folder_name,
-                    "error",
-                    format!("manifest id '{}' does not match folder name '{folder_name}'", manifest.id),
-                );
-                continue;
             }
-            let main_js = match &manifest.main {
-                Some(rel) => match read_plugin_file_safe(&dir, rel) {
-                    Ok(js) if js.len() <= 4 * 1024 * 1024 => Some(js),
-                    Ok(_) => {
-                        self.shared.push_log(&manifest.id, "error", "plugin main JS exceeds 4 MiB cap".into());
-                        continue;
-                    }
-                    Err(e) => {
-                        self.shared.push_log(&manifest.id, "error", format!("failed reading main '{rel}': {e}"));
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            let theme_css = match &manifest.theme {
-                Some(rel) => match read_plugin_file_safe(&dir, rel) {
-                    Ok(css) => Some(css),
-                    Err(e) => {
-                        self.shared.push_log(&manifest.id, "error", format!("failed reading theme '{rel}': {e}"));
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            let locales = match load_plugin_locales_safe(&dir, &manifest) {
-                Ok(l) => l,
-                Err(e) => {
-                    self.shared.push_log(&manifest.id, "error", format!("failed loading locales: {e}"));
-                    continue;
-                }
-            };
-            packages.push(PluginPackage {
-                manifest,
-                main_js,
-                theme_css,
-                locales,
-                root_dir: Some(dir),
-            });
         }
 
         self.register_packages(packages)
@@ -1278,30 +1456,54 @@ impl PluginKernel {
 
         let started = Instant::now();
         let weak_shared: Weak<KernelShared> = Arc::downgrade(&self.shared);
-        let sandbox = match PluginSandbox::create_and_apply(
-            pkg.manifest.clone(),
-            main_js,
-            weak_shared,
-        ) {
-            Ok(sb) => sb,
-            Err(err) => {
-                self.handle_plugin_fault(plugin_id, &err);
-                return Err(err);
+        let self_fault_err = {
+            let _exec_guard = ExecGuard::enter(&self.shared);
+            let sandbox = match PluginSandbox::create_and_apply(
+                pkg.manifest.clone(),
+                main_js,
+                weak_shared,
+            ) {
+                Ok(sb) => sb,
+                Err(err) => {
+                    self.handle_plugin_fault(plugin_id, &err);
+                    return Err(err);
+                }
+            };
+
+            let elapsed_us = started.elapsed().as_micros() as u64;
+            self.shared
+                .sandboxes
+                .lock()
+                .unwrap()
+                .insert(plugin_id.to_string(), Arc::new(Mutex::new(sandbox)));
+
+            let mut inner = self.shared.inner.lock().unwrap();
+            inner.registry.mark_active(plugin_id);
+            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
+                lc.last_exec_us = elapsed_us;
+                lc.transition(PluginState::Active);
             }
+            drop(inner);
+            drop(_exec_guard);
+
+            // If apply(ctx) triggered a deferred self-fault via reentrant ctx.emit, surface it now.
+            let inner = self.shared.inner.lock().unwrap();
+            inner.lifecycles.get(plugin_id).and_then(|lc| {
+                if lc.state == PluginState::Faulted {
+                    Some(PluginError::JsException {
+                        plugin_id: plugin_id.to_string(),
+                        message: lc
+                            .last_error
+                            .clone()
+                            .unwrap_or_else(|| "faulted during apply".into()),
+                    })
+                } else {
+                    None
+                }
+            })
         };
-
-        let elapsed_us = started.elapsed().as_micros() as u64;
-        self.shared
-            .sandboxes
-            .lock()
-            .unwrap()
-            .insert(plugin_id.to_string(), Arc::new(Mutex::new(sandbox)));
-
-        let mut inner = self.shared.inner.lock().unwrap();
-        inner.registry.mark_active(plugin_id);
-        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
-            lc.last_exec_us = elapsed_us;
-            lc.transition(PluginState::Active);
+        if let Some(err) = self_fault_err {
+            return Err(err);
         }
 
         Ok(())
@@ -1347,33 +1549,18 @@ impl PluginKernel {
             inner.sources.get(plugin_id).and_then(|p| p.root_dir.clone())
         };
 
-        // Validate new candidate package BEFORE tearing down live plugin + dependents!
+        // Read, size-cap, schema-validate, and DAG-validate ALL candidate files into a staged
+        // package BEFORE tearing down the live plugin + dependents.
         let mut next_pkg: Option<PluginPackage> = None;
         if let Some(dir) = was_faulted_or_registered {
-            let raw_manifest = read_plugin_file_safe(&dir, "manifest.json")?;
-            let manifest = PluginManifest::from_json_str(&raw_manifest)?;
-            if manifest.id != plugin_id {
-                return Err(PluginError::ManifestInvalid(format!(
-                    "reloaded manifest id '{}' does not match '{plugin_id}'",
-                    manifest.id
-                )));
-            }
-            let main_js = match &manifest.main {
-                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
-                None => None,
-            };
-            let theme_css = match &manifest.theme {
-                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
-                None => None,
-            };
-            let locales = load_plugin_locales_safe(&dir, &manifest)?;
-            next_pkg = Some(PluginPackage {
-                manifest,
-                main_js,
-                theme_css,
-                locales,
-                root_dir: Some(dir),
-            });
+            let staged = load_and_stage_package(&dir, plugin_id)?;
+            self.shared
+                .inner
+                .lock()
+                .unwrap()
+                .registry
+                .validate_upsert_manifest(&staged.manifest)?;
+            next_pkg = Some(staged);
         }
 
         // Preserve enabled flag so reloading a disabled plugin never silently re-enables it
@@ -1441,18 +1628,7 @@ impl PluginKernel {
     }
 
     pub(crate) fn handle_plugin_fault(&self, plugin_id: &str, err: &PluginError) {
-        let dependents = {
-            let mut inner = self.shared.inner.lock().unwrap();
-            if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
-                lc.last_error = Some(err.to_string());
-                lc.transition(PluginState::Faulted);
-            }
-            inner.registry.cascade_dependents(plugin_id)
-        };
-        for dep in dependents {
-            self.teardown_single(&dep, PluginState::Registered, None);
-        }
-        self.teardown_single(plugin_id, PluginState::Faulted, Some(err.to_string()));
+        self.shared.handle_plugin_fault(plugin_id, err);
     }
 
     fn teardown_single(
@@ -1461,106 +1637,8 @@ impl PluginKernel {
         final_state: PluginState,
         fault_error: Option<String>,
     ) {
-        let (actions, mut widgets, mut commands) = {
-            let mut inner = self.shared.inner.lock().unwrap();
-            let lc = match inner.lifecycles.get_mut(plugin_id) {
-                Some(lc) => lc,
-                None => return,
-            };
-            if lc.state == PluginState::Registered && fault_error.is_none() {
-                return;
-            }
-            lc.transition(PluginState::Suspending);
-            let actions = lc.effects.drain_lifo();
-            let widgets = std::mem::take(&mut lc.ui_widgets);
-            let commands = std::mem::take(&mut lc.commands);
-            (actions, widgets, commands)
-        };
-
-        let sandbox_opt = self.shared.sandboxes.lock().unwrap().remove(plugin_id);
-
-        // Execute all EffectStack disposers in exact LIFO order
-        for action in actions {
-            match action {
-                DisposerAction::JsEffect { effect_id } => {
-                    if let Some(sb) = &sandbox_opt {
-                        if let Err(e) = sb.lock().unwrap().run_disposer(effect_id) {
-                            self.shared.push_log(
-                                plugin_id,
-                                "error",
-                                format!("effect disposer #{effect_id} error: {e}"),
-                            );
-                        }
-                    }
-                }
-                DisposerAction::Timer { timer_id } => {
-                    self.shared
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .timers
-                        .cancel(plugin_id, timer_id);
-                }
-                DisposerAction::Hook { hook_id } => {
-                    self.shared
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .hooks
-                        .remove_hook(hook_id);
-                }
-                DisposerAction::UiWidget { widget_id } => {
-                    widgets.retain(|w| w != &widget_id);
-                    let _ = self.shared.host.ui_remove_widget(plugin_id, &widget_id);
-                }
-                DisposerAction::Service { .. } => {}
-                DisposerAction::Command { command_id } => {
-                    commands.retain(|c| c != &command_id);
-                    self.shared
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .command_owners
-                        .remove(&command_id);
-                    let _ = self.shared.host.unregister_command(plugin_id, &command_id);
-                }
-                DisposerAction::Custom(f) => f(),
-            }
-        }
-
-        // Sweep any remaining tracked resources for this plugin
-        {
-            let mut inner = self.shared.inner.lock().unwrap();
-            inner.hooks.remove_plugin_hooks(plugin_id);
-            inner.timers.remove_plugin_timers(plugin_id);
-            inner.registry.mark_inactive(plugin_id);
-            inner
-                .command_owners
-                .retain(|_, (owner, _)| owner != plugin_id);
-            inner
-                .ui_message_handlers
-                .retain(|(owner, _), _| owner != plugin_id);
-        }
-        for widget_id in widgets {
-            let _ = self.shared.host.ui_remove_widget(plugin_id, &widget_id);
-        }
-        for command_id in commands {
-            let _ = self.shared.host.unregister_command(plugin_id, &command_id);
-        }
-        let _ = self.shared.host.chart_clear_namespace(plugin_id);
-        self.shared.host.window_close_all_for_plugin(plugin_id);
-        self.shared.host.hotkey_unregister_all_for_plugin(plugin_id);
-
-        // Drop QuickJS sandbox cleanly (0 heap)
-        drop(sandbox_opt);
-
-        let mut inner = self.shared.inner.lock().unwrap();
-        if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
-            if let Some(err) = fault_error {
-                lc.last_error = Some(err);
-            }
-            lc.transition(final_state);
-        }
+        self.shared
+            .teardown_single(plugin_id, final_state, fault_error);
     }
 
     /// Emits an action event (`tick.batch`, `replay.state`, `session.restore`, `hotkey.pressed`, `onBeforeClose`).

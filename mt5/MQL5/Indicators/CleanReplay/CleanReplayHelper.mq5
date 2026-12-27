@@ -33,7 +33,7 @@ bool CrIsEditingChartText(const long cid)
    {
       string name = ObjectName(cid, i, -1, -1);
       ENUM_OBJECT t = (ENUM_OBJECT)ObjectGetInteger(cid, name, OBJPROP_TYPE);
-      if(t == OBJ_EDIT)
+      if(t == OBJ_EDIT || t == OBJ_TEXT)
       {
          if(ObjectGetInteger(cid, name, OBJPROP_SELECTED) != 0)
             return true;
@@ -224,6 +224,8 @@ void OnChartEvent(const int id,
             if(alt)   packed |= 0x40000;
             packed |= (((long)(i & 0xFFFF)) << 24);
             string meta = StringFormat("%I64d|%s", ChartID(), g_bindings[i].commandId);
+            if(StringLen(meta) > 63)
+               meta = StringFormat("H|%I64X|%08X", ChartID(), CrCrc32String(g_bindings[i].commandId));
             EventChartCustom(InpBridgeChartId, CR_EVT_KEY, packed, 0.0, meta);
             return;
          }

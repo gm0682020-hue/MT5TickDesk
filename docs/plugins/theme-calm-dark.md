@@ -9,7 +9,7 @@ Pure --cr-* CSS dark theme override with zero JavaScript runtime.
 
 ```mermaid
 flowchart LR
-  Host["MT5TickDesk Host\n(Plugin Kernel v3)"]
+  Host["MT5TickDesk Host\n(Plugin Kernel v4)"]
   Plugin["theme-calm-dark\n(v2.1.0 / MIT)"]
   Storage["Scoped Storage\n(plugin-storage/theme-calm-dark/)"]
   UI["UI Slots\n(declarative / iframe)"]
@@ -27,7 +27,7 @@ flowchart LR
 - **Provides:** none
 - **Injects:** none
 - **Activation Triggers:** "onStartup"
-- **Memory Limit:** `32 MB`
+- **Runtime:** Zero JS (CSS-only `style.css`; `0 MB` QuickJS heap)
 
 ### UI Contributions
 - None (CSS/headless)
@@ -36,11 +36,10 @@ flowchart LR
 - None
 
 ## 4. Building From Scratch
-1. Copy `template-plugin/` to a new folder named `theme-calm-dark`.
-2. Set `apiVersion: "2.1"`, `license: "MIT"`, and declare the exact permissions listed above in `manifest.json`.
-3. Implement `export default function apply(ctx) { ... }` in `index.js` using only the public SDK (`mt5tickdesk-sdk.d.ts`) — zero private APIs, zero raw `fs` or `fetch`.
-4. Register all timers, hooks, commands, and sibling windows inside `ctx.effect(() => { ... })` so LIFO teardown guarantees zero leaks on disable/reload.
-5. Add `assets/icon.svg`, `README.md`, `README.fa.md`, `LICENSE`, and `mt5tickdesk-plugin.json`, then pack with `.\scripts\pack-plugins.ps1`.
+1. Create a folder named `theme-calm-dark` with `manifest.json` and `style.css` (no `index.js` required).
+2. Set `apiVersion: "2.1"`, `license: "MIT"`, `"theme": "style.css"`, and `"permissions": ["theme:override"]` in `manifest.json`.
+3. Define only `:root { --cr-*: ...; }` custom property overrides in `style.css` (Core strips `@import`, external `url()`, and non-`--cr-*` rules automatically).
+4. Add `assets/icon.svg`, `README.md`, `README.fa.md`, `LICENSE`, and `mt5tickdesk-plugin.json`, then pack with `node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug`.
 
 ## 5. Verification Checklist
 - Loads cleanly in isolation with zero errors.

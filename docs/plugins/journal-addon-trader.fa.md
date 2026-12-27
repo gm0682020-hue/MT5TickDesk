@@ -6,6 +6,7 @@
 - **نسخه:** `1.0.0` · **API:** `2.1` (پریزهای `Kernel v4`)
 - **افزونه روی:** `quick-journal` · **وابستگی اختیاری:** `journal@1?`, `trader@1?`
 - **دسترسی‌ها:** `data:read`, `storage:own`, `ui:slots`
+- **بخش‌های خروجی:** `manual`، `simulated` و `all` (از طریق فیلتر `export.collect`)
 
 ## معماری و امکانات
 - با `"extends": ["quick-journal"]` بدون تغییر در کد پلاگین والد، پس از `quick-journal` بارگذاری می‌شود.

@@ -156,8 +156,9 @@ function parseFfTimeStr(timeStr) {
   if (!m) return { hms: "00:00:00", precision: PRECISION.tentative };
   let h = Number(m[1]);
   const min = Number(m[2]);
-  if (m[3] === "pm" && h < 12) h += 12;
-  if (m[3] === "am" && h === 12) h = 0;
+  const ap = (m[3] || "").toLowerCase();
+  if (ap === "pm" && h < 12) h += 12;
+  if (ap === "am" && h === 12) h = 0;
   return {
     hms: `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}:00`,
     precision: PRECISION.exact
@@ -603,12 +604,34 @@ function lowerBound(arr, target) {
 
 export default function apply(ctx) {
   let index = null;
-  const cachedBytes = ctx.storage.getBytes("news_cache_v1");
-  if (cachedBytes && cachedBytes.length >= 16) {
+  const loadCachedIndex = () => {
+    const cachedBytes = ctx.storage.getBytes("news_cache_v1");
+    if (cachedBytes && cachedBytes.length >= 16) {
+      try {
+        index = decodeIndexFromBytes(cachedBytes);
+        return true;
+      } catch (_e) {
+        index = null;
+      }
+    }
+    return false;
+  };
+  loadCachedIndex();
+  // Respect explicit cacheCleared sentinel; if not cleared and storage empty, check bundled asset reader when host provides one
+  if (!index && !ctx.storage.get("cacheCleared")) {
     try {
-      index = decodeIndexFromBytes(cachedBytes);
+      const readBundled =
+        (ctx.assets && typeof ctx.assets.readBytes === "function" && ((p) => ctx.assets.readBytes(p))) ||
+        (ctx.fs && typeof ctx.fs.readBundleBytes === "function" && ((p) => ctx.fs.readBundleBytes(p)));
+      if (readBundled) {
+        const bundled = readBundled("data/default_news.crnews");
+        if (bundled && bundled.length >= 16) {
+          ctx.storage.setBytes("news_cache_v1", bundled);
+          index = decodeIndexFromBytes(bundled);
+        }
+      }
     } catch (_e) {
-      index = null;
+      // Host seeds default_news.crnews via state.rs::seed_default_news_cache on desktop
     }
   }
 
@@ -628,6 +651,28 @@ export default function apply(ctx) {
   let importStatus = { state: "idle", imported: 0, total: index ? index.count : 0, error: null };
   let activeTimer = null;
   let lastVlineSig = "";
+  let watchSeq = 0;
+  let lastPushSig = "";
+
+  const sanitizeFilters = (raw) => {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const out = {};
+    if (src.currency !== undefined) {
+      const c = String(src.currency || "ALL").trim().toUpperCase();
+      out.currency = c === "ALL" ? "ALL" : c.replace(/[^A-Z]/g, "").slice(0, 3) || "ALL";
+    }
+    if (src.minImpact !== undefined) {
+      const n = Math.trunc(Number(src.minImpact));
+      if (Number.isFinite(n)) out.minImpact = Math.max(0, Math.min(4, n));
+    }
+    if (src.drawVlines !== undefined) out.drawVlines = Boolean(src.drawVlines);
+    if (src.revealActualEarly !== undefined) out.revealActualEarly = Boolean(src.revealActualEarly);
+    if (src.limit !== undefined) {
+      const l = Math.trunc(Number(src.limit));
+      if (Number.isFinite(l)) out.limit = Math.max(1, Math.min(1000, l));
+    }
+    return out;
+  };
 
   const projectUtc = (utcSec) => {
     const tz = ctx.inject("time.projector?");
@@ -1344,37 +1389,44 @@ export default function apply(ctx) {
   const handleUiMsg = (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "ready" || msg.type === "refresh") {
+      lastPushSig = "";
       pushState();
     } else if (msg.type === "import") {
       importFile(msg.options || {});
     } else if (msg.type === "setFilters") {
-      filters = { ...filters, ...(msg.filters || {}) };
+      filters = { ...filters, ...sanitizeFilters(msg.filters) };
       ctx.storage.set("filters", filters);
       if (!filters.drawVlines) ctx.chart.clearNamespace(ctx.pluginId);
+      lastPushSig = "";
       pushState();
     } else if (msg.type === "setWatchlist" && Array.isArray(msg.watchlist)) {
       watchlist = msg.watchlist;
       ctx.storage.set("watchlist", watchlist);
+      lastPushSig = "";
       pushState();
     } else if (msg.type === "addWatch" && msg.item) {
       const rawColor = String(msg.item.color || "").trim();
       const safeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : "#DC2626";
+      watchSeq += 1;
       watchlist.push({
-        id: `w_${Date.now()}`,
+        id: `w_${Date.now()}_${watchSeq}`,
         keyword: String(msg.item.keyword || "").trim(),
         currency: String(msg.item.currency || "ALL").toUpperCase(),
         minImpact: Number(msg.item.minImpact ?? IMPACT.medium),
         color: safeColor
       });
       ctx.storage.set("watchlist", watchlist);
+      lastPushSig = "";
       pushState();
     } else if (msg.type === "removeWatch" && msg.id) {
       watchlist = watchlist.filter((w) => w.id !== msg.id);
       ctx.storage.set("watchlist", watchlist);
+      lastPushSig = "";
       pushState();
     } else if (msg.type === "clearCache") {
       index = null;
       lastVlineSig = "";
+      lastPushSig = "";
       ctx.storage.set("cacheCleared", true);
       ctx.storage.setBytes("news_cache_v1", new Uint8Array(0));
       ctx.chart.clearNamespace(ctx.pluginId);
@@ -1383,35 +1435,44 @@ export default function apply(ctx) {
     }
   };
 
-  ctx.ui.onMessage("news-pill", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.action === "open-news-drawer") {
-      ctx.ui.post("news-drawer", { type: "cr:focus" });
-      pushState();
-    } else if (msg.type === "slot:mount") {
-      pushState();
-    }
-  });
-  ctx.ui.onMessage("news-drawer", handleUiMsg);
-  ctx.ui.onMessage("news-import", handleUiMsg);
-  let lastTickPushMs = 0;
-  let lastTickDayIso = null;
-  ctx.on("tick.batch", () => {
-    const now = Date.now();
-    const ru = getReplayUtc();
-    const dayIso = ru > 0 ? projectUtc(ru).date_iso : null;
-    if (dayIso !== lastTickDayIso || now - lastTickPushMs >= 1000) {
-      lastTickDayIso = dayIso;
-      lastTickPushMs = now;
-      pushState();
-    }
-  });
-  ctx.on("replay.state", pushState);
-  ctx.on("timezone.changed", pushState);
-
   ctx.effect(() => {
+    const disposers = [];
+    const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    track(ctx.ui.onMessage("news-pill", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.action === "open-news-drawer") {
+        ctx.ui.post("news-drawer", { type: "cr:focus" });
+        lastPushSig = "";
+        pushState();
+      } else if (msg.type === "slot:mount") {
+        lastPushSig = "";
+        pushState();
+      }
+    }));
+    track(ctx.ui.onMessage("news-drawer", handleUiMsg));
+    track(ctx.ui.onMessage("news-import", handleUiMsg));
+    track(ctx.on("tick.batch", () => {
+      const ru = getReplayUtc();
+      const replayMin = ru > 0 ? Math.floor(ru / 60) : 0;
+      const sig = `${replayMin}|${index ? index.count : 0}|${filters.currency}|${filters.minImpact}|${filters.drawVlines}|${watchlist.length}`;
+      if (sig !== lastPushSig) {
+        lastPushSig = sig;
+        pushState();
+      }
+    }));
+    track(ctx.on("replay.state", () => {
+      lastPushSig = "";
+      pushState();
+    }));
+    track(ctx.on("timezone.changed", () => {
+      lastPushSig = "";
+      pushState();
+    }));
     pushState();
     return () => {
+      for (const d of disposers) {
+        try { d(); } catch (_e) { /* ignore */ }
+      }
       if (activeTimer !== null) {
         ctx.clearTimeout(activeTimer);
         activeTimer = null;

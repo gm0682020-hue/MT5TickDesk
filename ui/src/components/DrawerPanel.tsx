@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, ExternalLink, Rows2, SlidersHorizontal, X } from 'lucide-react';
-import { trWidgetTitle } from '../i18n';
+import { resolveLocaleDir, t, trWidgetTitle } from '../i18n';
 import type { DrawerLayout, PluginSummaryDto, SavePluginsConfig, StudioTabId } from '../types';
 import { SlotHost } from './slots/SlotHost';
 
@@ -8,6 +8,7 @@ interface DrawerPanelProps {
   plugins: PluginSummaryDto[];
   themeVersion: number;
   lang?: string;
+  dir?: 'ltr' | 'rtl';
   layout: DrawerLayout;
   savePluginsCfg?: SavePluginsConfig | null;
   forcedTabKey?: string | null;
@@ -22,6 +23,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
   plugins,
   themeVersion,
   lang = 'en',
+  dir: dirProp,
   layout,
   savePluginsCfg = null,
   forcedTabKey = null,
@@ -64,13 +66,14 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
     }
   }, [drawerTabs.map((t) => t.key).join('|'), selectedKey]);
 
+  const dir = dirProp ?? resolveLocaleDir(lang, plugins);
   const activeTab = drawerTabs.find((t) => t.key === selectedKey) ?? drawerTabs[0] ?? null;
 
   const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (drawerTabs.length === 0) return;
     let nextIdx = idx;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % drawerTabs.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + drawerTabs.length) % drawerTabs.length;
+    if (e.key === 'ArrowRight') nextIdx = dir === 'rtl' ? (idx - 1 + drawerTabs.length) % drawerTabs.length : (idx + 1) % drawerTabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = dir === 'rtl' ? (idx + 1) % drawerTabs.length : (idx - 1 + drawerTabs.length) % drawerTabs.length;
     else if (e.key === 'Home') nextIdx = 0;
     else if (e.key === 'End') nextIdx = drawerTabs.length - 1;
     else return;
@@ -186,7 +189,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer transition-colors"
             >
               <SlidersHorizontal size={13} />
-              <span>Open Plugins</span>
+              <span>{t(lang, 'studioOpenPlugins')}</span>
             </button>
           </div>
         )}

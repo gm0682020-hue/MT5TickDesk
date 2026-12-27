@@ -43,6 +43,7 @@
 
 ---
 
-## 4. Optional Auto-Launch (Zero-DLL Mode by Default)
-- **Default (`EnableAutoLaunch = false`):** Zero `#import` directives — works on Windows 10/11 AND Linux Wine/Bottles with **no "Allow DLL imports" warning**!
-- **Optional input (`EnableAutoLaunch = true`, Windows only):** Separate build variant or guarded call launches installed `CleanReplay.exe` via `shell32.dll::ShellExecuteW` only when user explicitly enables it and `state.json` shows desktop offline.
+## 4. Auto-Launch (`shell32.dll::ShellExecuteW`)
+- `MT5TickDesk.mq5` unconditionally imports `shell32.dll::ShellExecuteW` solely to auto-launch the desktop companion (`EnableAutoLaunch = true` by default) when **Allow DLL imports** is enabled in MT5's EA Common tab.
+- `install_path.txt` is ignored for security: the EA launches either explicit `InpAppExePath` (UNC paths rejected) or the deterministic `%LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe` path.
+- If **Allow DLL imports** is disabled, the file mailbox continues working normally — the user simply launches the desktop app manually. **Zero `OrderSend` / trading calls exist anywhere in MQL5.**

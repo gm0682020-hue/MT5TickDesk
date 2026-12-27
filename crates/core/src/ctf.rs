@@ -513,9 +513,25 @@ impl CtfReader {
             },
             None => (0, 0.0),
         };
-        let last_utc_sec = last_active
-            .map(|d| d.saturating_mul(86_400).saturating_add(86_399))
-            .unwrap_or(0);
+        let mut last_decode_warning: Option<String> = None;
+        let last_utc_sec = match last_active {
+            Some(d) => {
+                let mut last_day_ticks = Vec::new();
+                match self.read_day_ticks(d, &mut last_day_ticks) {
+                    Ok(_) => last_day_ticks
+                        .last()
+                        .map(|t| t.unix_sec)
+                        .unwrap_or_else(|| d.saturating_mul(86_400)),
+                    Err(e) => {
+                        last_decode_warning = Some(format!(
+                            "Could not decode final active day {d} to determine exact last tick timestamp: {e}"
+                        ));
+                        d.saturating_mul(86_400).saturating_add(86_399)
+                    }
+                }
+            }
+            None => 0,
+        };
 
         let first_date_iso = first_active
             .and_then(|d| NaiveDate::from_num_days_from_ce_opt(719_163 + d as i32))
@@ -562,6 +578,11 @@ impl CtfReader {
 
         if active_days == 0 {
             warning = Some("This .ctf file contains zero active tick days.".to_string());
+        } else if let Some(dw) = last_decode_warning {
+            warning = Some(match warning {
+                Some(existing) => format!("{existing} {dw}"),
+                None => dw,
+            });
         }
 
         let digits = self.header.digits;
@@ -892,6 +913,22 @@ mod tests {
         assert_eq!(derive_symbol_from_path(Path::new("sim_ticks_DJI30_2.ctf")), "DJI30");
         assert_eq!(derive_symbol_from_path(Path::new("sim_ticks_XAUUSD.ctf")), "XAUUSD");
         assert_eq!(derive_symbol_from_path(Path::new("sim_ticks_BTCUSD_part1.ctf")), "BTCUSD");
+    }
+
+    #[test]
+    fn test_inspect_profile_exact_last_utc_sec() {
+        let day = 20_000u32;
+        let first_ts = day * 86_400 + 3_600; // 01:00:00
+        let last_ts = day * 86_400 + 7_255; // 02:00:55 (far from 23:59:59)
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&encode_full_tick(first_ts, 110_000, 110_020));
+        chunk.extend_from_slice(&encode_full_tick(last_ts, 110_100, 110_120));
+        let raw = build_ctf_bytes(day, day, 5, &[], &[(day, chunk)], false);
+        let tf = TempFile::new("profile_last_ts", &raw);
+        let mut reader = CtfReader::open(&tf.path).unwrap();
+        let profile = reader.inspect_profile().unwrap();
+        assert_eq!(profile.first_utc_sec, first_ts);
+        assert_eq!(profile.last_utc_sec, last_ts);
     }
 
     #[test]

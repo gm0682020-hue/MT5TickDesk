@@ -16,14 +16,13 @@
     "storage:own",
     "hotkey:register",
     "ui:slots",
-    "window:create"
+    "service:provide"
   ],
   "activation": [
     "onStartup",
     "onSessionOpen",
     "onCommand:journal.save",
     "onSlot:drawer.tabs",
-    "onSlot:bar.right",
     "onSlot:dock.rail",
     "onSlot:settings.tabs"
   ],
@@ -87,12 +86,6 @@
         "slot": "drawer.tabs",
         "mode": "iframe",
         "entry": "widget.html",
-        "title": "Journal"
-      },
-      {
-        "id": "journal-toggle",
-        "slot": "bar.right",
-        "mode": "declarative",
         "title": "Journal"
       },
       {

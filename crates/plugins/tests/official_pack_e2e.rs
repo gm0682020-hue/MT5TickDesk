@@ -741,24 +741,66 @@ fn test_quick_journal_blind_mode_and_export_center_stat_reveal() {
         .expect("getLiveView");
 
     assert_eq!(live_view["blind_mode"], json!(true));
-    assert_eq!(live_view["replay_date"], json!("2024-01-15"));
-    assert_eq!(
-        live_view["schema"]["setupGroups"][0]["items"],
-        json!(["Setup A", "Setup B", "Setup C", "Setup D"])
+    assert_eq!(live_view["replay_date"], json!("MASKED"));
+    assert!(
+        live_view.get("total_trades").is_none(),
+        "blind mode must omit total_trades: {live_view}"
     );
+    let groups = live_view["schema"]["setupGroups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "expected distinct multi and exclusive setupGroups");
+    assert_eq!(groups[0]["id"], json!("multi"));
+    assert_eq!(groups[0]["selection"], json!("multi"));
+    assert_eq!(groups[0]["items"], json!(["Setup A", "Setup B"]));
+    assert_eq!(groups[1]["id"], json!("exclusive"));
+    assert_eq!(groups[1]["selection"], json!("exclusive"));
+    assert_eq!(groups[1]["items"], json!(["Setup C", "Setup D"]));
+
     let recent = live_view["recent_trades"].as_array().unwrap();
     assert_eq!(recent.len(), 2);
-    assert_eq!(recent[0]["replay_date"], json!("2024-01-15"));
-    assert_eq!(recent[1]["replay_date"], json!("2024-01-15"));
+    for t in recent {
+        assert_eq!(t["replay_date"], json!("MASKED"));
+        assert_eq!(t["symbol"], json!("MASKED"));
+        assert_eq!(t["result"], json!("MASKED"));
+    }
 
-    // Blind mode live view must NEVER leak statistics or equity fields
+    // Blind mode live view must NEVER leak statistics, equity fields, or unmasked date/symbol
     let live_str = serde_json::to_string(&live_view).unwrap();
-    for forbidden in ["winRate", "totalTrades", "equityCurve", "expectancyR", "totalR"] {
+    for forbidden in [
+        "winRate",
+        "totalTrades",
+        "total_trades",
+        "equityCurve",
+        "expectancyR",
+        "totalR",
+        "2024-01-15",
+        "EURUSD",
+    ] {
         assert!(
             !live_str.contains(forbidden),
             "blind live view leaked '{forbidden}': {live_str}"
         );
     }
+
+    // When blindMode is explicitly disabled, live view exposes real values and total_trades
+    kernel
+        .dispatch_ui_message(
+            "quick-journal",
+            "journal-schema",
+            json!({ "action": "toggle-blind", "checked": false }),
+        )
+        .unwrap();
+    let unblind_view = kernel
+        .call_service_method("quick-journal", "journal@1", "getLiveView", vec![])
+        .expect("getLiveView (unmasked)");
+    assert_eq!(unblind_view["blind_mode"], json!(false));
+    assert_eq!(unblind_view["replay_date"], json!("2024-01-15"));
+    assert_eq!(unblind_view["total_trades"], json!(2));
+    let unblind_recent = unblind_view["recent_trades"].as_array().unwrap();
+    assert_eq!(unblind_recent[0]["replay_date"], json!("2024-01-15"));
+    assert_eq!(unblind_recent[0]["symbol"], json!("EURUSD"));
+    assert_eq!(unblind_recent[0]["result"], json!("SL"));
+    assert_eq!(unblind_recent[1]["replay_date"], json!("2024-01-15"));
+    assert_eq!(unblind_recent[1]["result"], json!("TP"));
 
     // 1. Without explicit R on TP, export-center must report Unknown (never assume +1R)
     kernel
@@ -877,6 +919,8 @@ fn test_session_persistence_sha256_corruption_and_bak_fallback() {
             json!({ "direction": "Sell", "setups": ["Setup B"], "result": "SL" }),
         )
         .unwrap();
+    // Flush session-persistence's 500ms debounced save triggered by journal.changed
+    kernel1.pump_timers(600);
 
     let backups_dir = tmp.path.join("backups");
     let mut snap_dirs: Vec<PathBuf> = fs::read_dir(&backups_dir)
@@ -1719,4 +1763,114 @@ ValueID,EventID,DateTime,Currency,Importance,EventName,Actual,Forecast,Previous
         "expected watched USD CPI in news-pill, got {pill_watched}"
     );
     assert!(!pill_watched.contains("AUD"), "unmarked AUD must never leak into news-pill");
+}
+
+#[test]
+fn test_official_pack_emit_ownership_and_spoof_blocking() {
+    let host = Arc::new(E2eHostApi::new(None));
+    let kernel = PluginKernel::new(host.clone());
+    let mut pkgs = load_selected_official(&[
+        "timezone-presets",
+        "quick-journal",
+        "paper-trader",
+        "chart-snap",
+        "session-persistence",
+        "jump-slots",
+        "hotkey-profiles",
+    ]);
+    pkgs.push(PluginPackage {
+        manifest: PluginManifest::from_json_str(
+            r#"{
+              "id": "untrusted-observer",
+              "name": "Untrusted Observer",
+              "version": "1.0.0",
+              "apiVersion": "2.1",
+              "permissions": ["storage:own"],
+              "activation": ["onStartup"],
+              "main": "index.js"
+            }"#,
+        )
+        .unwrap(),
+        main_js: Some(
+            r#"
+            export default function apply(ctx) {
+              const seen = [];
+              for (const evt of ["timezone.changed", "journal.changed", "hotkeys.changed"]) {
+                ctx.on(evt, () => { seen.push(evt); ctx.storage.set("seen", seen); });
+              }
+              const denied = {};
+              for (const evt of [
+                "beforeSeek", "onBeforeClose", "session.restore", "trade.opened",
+                "journal.changed", "timezone.changed", "snap.captureMeta",
+                "before.jump", "hotkeys.changed", "session.dirty"
+              ]) {
+                try {
+                  ctx.emit(evt, { spoof: true });
+                  denied[evt] = false;
+                } catch (e) {
+                  denied[evt] = String(e).includes("PermissionDenied");
+                }
+              }
+              ctx.storage.set("denied", denied);
+            }
+            "#
+            .to_string(),
+        ),
+        theme_css: None,
+        locales: HashMap::new(),
+        root_dir: None,
+    });
+
+    kernel.register_packages(pkgs).unwrap();
+    kernel.trigger_activation(&ActivationTrigger::OnStartup).unwrap();
+
+    let denied = host
+        .storage_get("untrusted-observer", "denied")
+        .unwrap()
+        .expect("denied map recorded");
+    for evt in [
+        "beforeSeek",
+        "onBeforeClose",
+        "session.restore",
+        "trade.opened",
+        "journal.changed",
+        "timezone.changed",
+        "snap.captureMeta",
+        "before.jump",
+        "hotkeys.changed",
+        "session.dirty",
+    ] {
+        assert_eq!(denied[evt], json!(true), "expected spoof of '{evt}' to be blocked");
+    }
+
+    // Legitimate official providers still emit their domain events cleanly!
+    kernel
+        .dispatch_ui_message(
+            "timezone-presets",
+            "tz-settings",
+            json!({ "action": "set-mode", "value": "UTC" }),
+        )
+        .unwrap();
+    kernel
+        .dispatch_command(
+            "journal.save",
+            json!({ "direction": "Buy", "setups": ["Setup A"], "result": "TP" }),
+        )
+        .unwrap();
+    kernel
+        .dispatch_ui_message(
+            "hotkey-profiles",
+            "hotkey-settings",
+            json!({ "action": "reset" }),
+        )
+        .unwrap();
+
+    let seen = host
+        .storage_get("untrusted-observer", "seen")
+        .unwrap()
+        .unwrap_or_else(|| json!([]));
+    let seen_arr = seen.as_array().unwrap();
+    assert!(seen_arr.iter().any(|v| v == "timezone.changed"), "timezone.changed not received: {seen}");
+    assert!(seen_arr.iter().any(|v| v == "journal.changed"), "journal.changed not received: {seen}");
+    assert!(seen_arr.iter().any(|v| v == "hotkeys.changed"), "hotkeys.changed not received: {seen}");
 }

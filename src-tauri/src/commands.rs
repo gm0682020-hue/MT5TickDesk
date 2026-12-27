@@ -530,6 +530,7 @@ pub fn replay_play_pause(state: State<'_, AppState>) -> Result<ReplaySnapshot, S
                     );
                 }
                 r.play().map_err(|e| e.to_string())?;
+                *state.shared.last_auto_pause_bid.lock().unwrap() = r.snapshot().bid;
             }
         }
         r.snapshot()
@@ -1875,54 +1876,176 @@ pub fn plugin_install_mtdplug(
 ) -> Result<PluginInspectorSnapshot, String> {
     let plugins_dir = state.shared.plugins_dir.clone();
     let zip_path = PathBuf::from(&mtdplug_path);
+    let staging = plugins_dir.join(".staging");
+    let candidate = inspect_mtdplug_manifest(
+        &zip_path,
+        expected_sha256.as_deref(),
+        false,
+        None,
+        &staging,
+    )?;
+
+    // Enforce pinned_plugins and downgrade protection (same policy as remote updates)
+    let is_pinned = state
+        .shared
+        .settings
+        .lock()
+        .unwrap()
+        .pinned_plugins
+        .iter()
+        .any(|id| id == &candidate.id);
+    if is_pinned {
+        return Err(format!(
+            "plugin '{}' is pinned; unpin it before installing a package update",
+            candidate.id
+        ));
+    }
+    if let Some(existing) = state
+        .shared
+        .manifests
+        .lock()
+        .unwrap()
+        .get(&candidate.id)
+        .cloned()
+    {
+        if let (Ok(new_v), Ok(old_v)) = (
+            semver::Version::parse(candidate.version.trim().trim_start_matches(['v', 'V'])),
+            semver::Version::parse(existing.version.trim().trim_start_matches(['v', 'V'])),
+        ) {
+            if new_v < old_v {
+                return Err(format!(
+                    "refusing downgrade of '{}' from v{} to v{}",
+                    candidate.id, existing.version, candidate.version
+                ));
+            }
+        }
+    }
+
     let (manifest, tx) = stage_and_swap_mtdplug(
         &plugins_dir,
         &zip_path,
         expected_sha256.as_deref(),
-        None,
+        Some(&candidate.id),
     )?;
 
     // Health-probe activation; auto-rollback on error, delete `.rollback` on success!
-    match state.initialize_plugins() {
-        Ok(_) => {
-            if let Some(icon_ref) = manifest.icon.as_deref() {
-                let pdir = plugins_dir.join(&manifest.id);
-                let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
-            }
-            commit_update(&plugins_dir, &tx);
-            state.shared.logger.span(
-                "INFO",
-                "plugin_pkg",
-                Some(&manifest.id),
-                "plugin.updateCommitted",
-                None,
-                None,
-                None,
-                Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
-                None,
-            );
-            state
-                .kernel
-                .inspect_plugin(&manifest.id)
-                .map_err(|e| e.to_string())
-        }
-        Err(err) => {
-            let _ = rollback_update(&plugins_dir, &tx);
-            let _ = state.initialize_plugins();
-            state.shared.logger.span(
-                "ERROR",
-                "plugin_pkg",
-                Some(&manifest.id),
-                "plugin.updateRolledBack",
-                None,
-                None,
-                None,
-                Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
-                Some(err.clone()),
-            );
-            Err(format!("Plugin failed health-probe; rolled back cleanly: {err}"))
-        }
+    let reload_res = if tx.old_version.is_some() {
+        let _ = state.scan_and_load_manifests(&plugins_dir);
+        state
+            .kernel
+            .reload_plugin(&manifest.id)
+            .map(|_| vec![manifest.id.clone()])
+            .map_err(|e| e.to_string())
+    } else {
+        state.initialize_plugins()
+    };
+    match reload_res {
+        Ok(_) => finalize_plugin_tx_after_init(&state, &plugins_dir, &manifest, &tx, "Plugin"),
+        Err(err) => rollback_plugin_tx(&state, &plugins_dir, &manifest, &tx, &err, "Plugin"),
     }
+}
+
+fn rollback_plugin_tx(
+    state: &AppState,
+    plugins_dir: &Path,
+    manifest: &cleanreplay_plugins::manifest::PluginManifest,
+    tx: &crate::plugin_pkg::PendingUpdateTx,
+    err_detail: &str,
+    label: &str,
+) -> Result<PluginInspectorSnapshot, String> {
+    if let Err(rb_err) = rollback_update(plugins_dir, tx) {
+        state.shared.logger.log(
+            "error",
+            "plugin_pkg",
+            &format!("rollback failed for '{}': {rb_err}", manifest.id),
+            None,
+        );
+        return Err(format!("{label} failed ({err_detail}) and rollback failed: {rb_err}"));
+    }
+    let _ = state.scan_and_load_manifests(plugins_dir);
+    if tx.old_version.is_some() {
+        if let Err(re_err) = state.kernel.reload_plugin(&manifest.id) {
+            state.shared.logger.log(
+                "warn",
+                "plugin_pkg",
+                &format!("failed to reactivate rolled-back plugin '{}': {re_err}", manifest.id),
+                None,
+            );
+        }
+    } else {
+        let _ = state.initialize_plugins();
+    }
+    state.shared.logger.span(
+        "ERROR",
+        "plugin_pkg",
+        Some(&manifest.id),
+        "plugin.updateRolledBack",
+        None,
+        None,
+        None,
+        Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
+        Some(err_detail.to_string()),
+    );
+    Err(format!("{label} failed health-probe; rolled back cleanly: {err_detail}"))
+}
+
+fn finalize_plugin_tx_after_init(
+    state: &AppState,
+    plugins_dir: &Path,
+    manifest: &cleanreplay_plugins::manifest::PluginManifest,
+    tx: &crate::plugin_pkg::PendingUpdateTx,
+    label: &str,
+) -> Result<PluginInspectorSnapshot, String> {
+    let snap_res = state.kernel.inspect_plugin(&manifest.id);
+    let bad_state = snap_res
+        .as_ref()
+        .map(|s| {
+            matches!(
+                s.state,
+                cleanreplay_plugins::lifecycle::PluginState::Faulted
+                    | cleanreplay_plugins::lifecycle::PluginState::Invalid
+            )
+        })
+        .unwrap_or(true);
+    if bad_state {
+        let err_detail = snap_res
+            .as_ref()
+            .ok()
+            .and_then(|s| s.last_error.clone())
+            .unwrap_or_else(|| "plugin entered faulted/invalid state".to_string());
+        return rollback_plugin_tx(state, plugins_dir, manifest, tx, &err_detail, label);
+    }
+    if let Some(icon_ref) = manifest.icon.as_deref() {
+        let pdir = plugins_dir.join(&manifest.id);
+        let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
+    }
+    commit_update(plugins_dir, tx);
+    if matches!(
+        snap_res.as_ref().map(|s| s.state),
+        Ok(cleanreplay_plugins::lifecycle::PluginState::Active)
+    ) {
+        state
+            .shared
+            .disabled_plugins
+            .lock()
+            .unwrap()
+            .remove(&manifest.id);
+        state.shared.save_disabled_set();
+    }
+    let _ = state.sync_hotkeys();
+    state.emit_plugins_changed();
+    state.shared.logger.span(
+        "INFO",
+        "plugin_pkg",
+        Some(&manifest.id),
+        "plugin.updateCommitted",
+        None,
+        None,
+        None,
+        Some(json!({ "oldVersion": tx.old_version, "newVersion": tx.new_version })),
+        None,
+    );
+    snap_res.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2015,6 +2138,21 @@ pub async fn plugin_install_remote(
     let sha_norm = validate_sha256_hex(sha_req)?;
     let parsed_pkg = parse_strict_https_url(&package_url)?;
 
+    // Enforce pinned_plugins check for existing remote installs (consistent with updater)
+    let is_pinned = state
+        .shared
+        .settings
+        .lock()
+        .unwrap()
+        .pinned_plugins
+        .iter()
+        .any(|id| id == &expected_id);
+    if is_pinned {
+        return Err(format!(
+            "plugin '{expected_id}' is pinned; unpin it before installing an update"
+        ));
+    }
+
     let plugins_dir = state.shared.plugins_dir.clone();
     let staging = plugins_dir.join(".staging");
     let part_file = staging.join(format!("{expected_id}.mtdplug.part"));
@@ -2089,66 +2227,20 @@ pub async fn plugin_install_remote(
         }
     };
 
-    match state.initialize_plugins() {
-        Ok(_) => {
-            let snap_res = state.kernel.inspect_plugin(&manifest.id);
-            let bad_state = snap_res
-                .as_ref()
-                .map(|s| {
-                    matches!(
-                        s.state,
-                        cleanreplay_plugins::lifecycle::PluginState::Faulted
-                            | cleanreplay_plugins::lifecycle::PluginState::Invalid
-                    )
-                })
-                .unwrap_or(true);
-            if bad_state {
-                let err_detail = snap_res
-                    .as_ref()
-                    .ok()
-                    .and_then(|s| s.last_error.clone())
-                    .unwrap_or_else(|| "plugin entered faulted/invalid state".to_string());
-                if let Err(rb_err) = rollback_update(&plugins_dir, &tx) {
-                    state.shared.logger.log(
-                        "error",
-                        "plugins",
-                        &format!("rollback failed for '{}': {rb_err}", manifest.id),
-                        None,
-                    );
-                    return Err(format!("Update failed ({err_detail}) and rollback failed: {rb_err}"));
-                }
-                let _ = state.initialize_plugins();
-                return Err(format!("Update failed probe; rolled back cleanly: {err_detail}"));
-            }
-            if let Some(icon_ref) = manifest.icon.as_deref() {
-                let pdir = plugins_dir.join(&manifest.id);
-                let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
-            }
-            commit_update(&plugins_dir, &tx);
-            // If user explicitly updated/reinstalled, clear disabled state only when newly activated
-            if matches!(
-                snap_res.as_ref().map(|s| s.state),
-                Ok(cleanreplay_plugins::lifecycle::PluginState::Active)
-            ) {
-                state.shared.disabled_plugins.lock().unwrap().remove(&manifest.id);
-                state.shared.save_disabled_set();
-            }
-            state.emit_plugins_changed();
-            snap_res.map_err(|e| e.to_string())
-        }
-        Err(err) => {
-            if let Err(rb_err) = rollback_update(&plugins_dir, &tx) {
-                state.shared.logger.log(
-                    "error",
-                    "plugins",
-                    &format!("rollback failed for '{}': {rb_err}", manifest.id),
-                    None,
-                );
-                return Err(format!("Update failed ({err}) and rollback failed: {rb_err}"));
-            }
-            let _ = state.initialize_plugins();
-            Err(format!("Update failed activation; rolled back cleanly: {err}"))
-        }
+    // Use targeted kernel.reload_plugin for existing plugins so unrelated plugins stay untouched
+    let init_res = if tx.old_version.is_some() {
+        let _ = state.scan_and_load_manifests(&plugins_dir);
+        state
+            .kernel
+            .reload_plugin(&manifest.id)
+            .map(|_| vec![manifest.id.clone()])
+            .map_err(|e| e.to_string())
+    } else {
+        state.initialize_plugins()
+    };
+    match init_res {
+        Ok(_) => finalize_plugin_tx_after_init(&state, &plugins_dir, &manifest, &tx, "Update"),
+        Err(err) => rollback_plugin_tx(&state, &plugins_dir, &manifest, &tx, &err, "Update"),
     }
 }
 
@@ -2390,8 +2482,12 @@ pub async fn journal_window_toggle(
     .min_inner_size(196.0, 112.0)
     .decorations(false)
     .resizable(true)
-    .always_on_top(false);
-    let _ = topmost;
+    .always_on_top(topmost);
+    state
+        .shared
+        .smart_z_order
+        .journal_topmost
+        .store(topmost, std::sync::atomic::Ordering::Release);
 
     let main_win = app.get_webview_window("main");
     let monitors = collect_monitors(main_win.as_ref());
@@ -2459,7 +2555,7 @@ pub fn journal_window_set_topmost(
     state
         .shared
         .smart_z_order
-        .manual_override_topmost
+        .journal_topmost
         .store(enabled, std::sync::atomic::Ordering::Release);
     state.shared.smart_z_order.reset_cache();
     if let Some(win) = app.get_webview_window("journal") {

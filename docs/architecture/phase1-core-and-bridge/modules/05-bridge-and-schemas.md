@@ -1,7 +1,7 @@
 # Module 1.5 — Binary Tick Codec & Cross-Platform Mailbox (`crates/bridge` + `schema/`)
 
 > **Verified Contract:** Verified against live MT5 build `6410`.  
-> **Transport:** Zero-DLL shared directory `Terminal/Common/Files/CleanReplay/` — works identically on Windows 10/11 and Linux (`Wine` / `Bottles` / `CrossOver`).
+> **Transport:** Atomic file mailbox `Terminal/Common/Files/CleanReplay/` (`OrderSend = 0`; optional `shell32.dll::ShellExecuteW` ONLY for auto-launch) — works identically on Windows 10/11 and Linux (`Wine` / `Bottles` / `CrossOver`).
 
 ---
 

@@ -1,11 +1,11 @@
 # Module 3.3 — Official Standalone Plugins Pack (`official-plugins/`)
 
-> **Rule:** **Zero private APIs.** Every plugin below lives in `official-plugins/<id>/`, declares its own `manifest.json` v2, and runs strictly on **Plugin SDK v2** — proving the plugin system works end-to-end and giving third-party authors 13 real production examples!  
+> **Rule:** **Zero private APIs.** Every plugin below lives in `official-plugins/<id>/`, declares its own `manifest.json` v2, and runs strictly on **Plugin SDK v2 (`Kernel v4` sockets)** — proving the plugin system works end-to-end and giving third-party authors 15 real production examples!  
 > *(Core retains ONLY barebones raw `.ctf` replay, `UTC`/`5310` guard, MT5 mailbox/primitives, Plugin Kernel, `Crisp Light`, `Focus` collapse, and `Win32 Anchor` Item 16.)*
 
 ---
 
-## 1. Complete Official Plugins Matrix (13 Plugins + 2 Future Community Examples)
+## 1. Complete Official Plugins Matrix (15 Plugins)
 
 | # | Plugin ID | Default Pack State | `provides` / `inject` | Permissions | UI Slots | Purpose |
 |---|---|---|---|---|---|---|
@@ -22,8 +22,8 @@
 | 11 | `sessions-overlay` | Optional **OFF** | injects `time.projector?` | `data:read`, `chart:draw`, `ui:slots` | `status.pills`, `settings.tabs` | Quiet `Asia / London / NY` session label & countdown |
 | 12 | `chart-snap` | Optional **OFF** | injects `journal@1` | `chart:snap`, `storage:own`, `ui:slots`, `export:register` | `journal.actions`, `export.sections` | Optional MT5 screenshot attached to trades & HTML Export |
 | 13 | `theme-calm-dark` | Optional **OFF** | none | `theme:override` | none | Pure `--cr-*` CSS pack proving theming works with zero JS! |
-| *14* | *`data-importers` (future)* | *Community* | *provides `data.provider@1`* | *`kernel:data-provider`, `fs:ask`* | *`settings.tabs`* | *Dukascopy `.bi5`, raw CSV, MT5 `.tkc` import adapters* |
-| *15* | *`paper-trading` (future)* | *Community* | *injects `journal?`* | *`data:read`, `chart:draw`, `ui:slots`* | *`drawer.tabs`, `export.sections`* | *Optional virtual orders/equity sim (not needed by user)* |
+| 14 | `paper-trader` | Official **ON** | provides `trader@1` | `data:read`, `chart:draw`, `chart:telemetry`, `storage:own`, `ui:slots`, `service:provide` | `bar.left`, `drawer.tabs`, `settings.tabs`, `export.sections` | Demo-only simulated trading (`OrderSend = 0`), Canvas/WebView bar, SL/TP & rewind sync |
+| 15 | `journal-addon-trader` | Official **ON** | extends `quick-journal`, injects `journal@1?`, `trader@1?` | `data:read`, `storage:own`, `ui:slots` | `settings.tabs`, `export.sections` | Origin tagging (`manual`/`simulated`/`hybrid`) & 3-way `Manual` / `Trade` / `Master` exports |
 
 ---
 

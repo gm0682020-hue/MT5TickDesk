@@ -187,23 +187,89 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Discovers local MetaTrader 5 terminal roots on Windows (`%APPDATA%\MetaQuotes\Terminal\<32-hex>`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfficialPluginUpdateResult {
+    pub updated: Vec<String>,
+    pub skipped_pinned: Vec<String>,
+}
+
+/// Discovers local MetaTrader 5 terminal roots on Windows (`%APPDATA%\MetaQuotes\Terminal\<32-hex>`)
+/// and Unix (Wine / Bottles / CrossOver prefixes mirroring `packaging/linux/install-mt5.sh`).
 pub fn discover_mt5_terminal_roots() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut roots = Vec::new();
     #[cfg(target_os = "windows")]
     if let Ok(appdata) = std::env::var("APPDATA") {
         let term_root = PathBuf::from(appdata).join("MetaQuotes").join("Terminal");
-        if let Ok(entries) = fs::read_dir(&term_root) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if !p.is_dir() {
-                    continue;
-                }
-                let name = e.file_name().to_string_lossy().to_string();
-                let is_hex32 = name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit());
-                if is_hex32 && p.join("MQL5").join("Experts").is_dir() {
-                    roots.push(p);
+        collect_hex32_terminal_roots(&term_root, &mut roots);
+    }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.extend(discover_unix_mt5_roots_under(Path::new(&home)));
+    }
+    roots
+}
+
+fn collect_hex32_terminal_roots(term_root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(term_root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if name == "Common" || name == "Community" {
+            continue;
+        }
+        let is_hex32 = name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit());
+        if is_hex32 && p.join("MQL5").join("Experts").is_dir() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn discover_unix_mt5_roots_under(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let user_roots = [
+        home.join(".wine").join("drive_c").join("users"),
+        home.join(".mt5").join("drive_c").join("users"),
+    ];
+    for users_dir in user_roots {
+        if let Ok(users) = fs::read_dir(users_dir) {
+            for u in users.flatten() {
+                let term_root = u
+                    .path()
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("MetaQuotes")
+                    .join("Terminal");
+                collect_hex32_terminal_roots(&term_root, &mut roots);
+            }
+        }
+    }
+    let bottle_roots = [
+        home.join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
+        home.join(".local/share/bottles/bottles"),
+        home.join("CrossOver/Bottles"),
+        home.join(".cxoffice"),
+    ];
+    for b_root in bottle_roots {
+        if let Ok(bottles) = fs::read_dir(b_root) {
+            for bottle in bottles.flatten() {
+                let users_dir = bottle.path().join("drive_c").join("users");
+                if let Ok(users) = fs::read_dir(users_dir) {
+                    for u in users.flatten() {
+                        let term_root = u
+                            .path()
+                            .join("AppData")
+                            .join("Roaming")
+                            .join("MetaQuotes")
+                            .join("Terminal");
+                        collect_hex32_terminal_roots(&term_root, &mut roots);
+                    }
                 }
             }
         }
@@ -527,11 +593,21 @@ pub fn check_official_plugin_updates(state: &AppState) -> Result<Vec<OfficialPlu
 
 /// Downloads, verifies **both SHA-256 and Ed25519 minisign signature**, stages, and swaps
 /// official plugin updates. Never swaps while replay is `Playing`!
+/// Emits explicit `skipped_pinned` info via `plugins:update_summary` and returns updated IDs.
 pub fn update_official_plugins(
     state: &AppState,
     plugin_ids: Option<Vec<String>>,
     approved_new_perms_ids: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
+    let res = update_official_plugins_detailed(state, plugin_ids, approved_new_perms_ids)?;
+    Ok(res.updated)
+}
+
+pub fn update_official_plugins_detailed(
+    state: &AppState,
+    plugin_ids: Option<Vec<String>>,
+    approved_new_perms_ids: Option<Vec<String>>,
+) -> Result<OfficialPluginUpdateResult, String> {
     if state.shared.replay.lock().unwrap().state() == ReplayState::Playing {
         return Err("Pause replay before updating plugins.".to_string());
     }
@@ -543,15 +619,45 @@ pub fn update_official_plugins(
         .into_iter()
         .collect();
 
-    let targets: Vec<OfficialPluginUpdateItem> = updates
-        .into_iter()
-        .filter(|u| !u.pinned)
-        .filter(|u| filter_set.as_ref().is_none_or(|f| f.contains(&u.id)))
-        .filter(|u| !u.requires_approval || approved_set.contains(&u.id))
-        .collect();
+    let mut skipped_pinned = Vec::new();
+    let mut targets = Vec::new();
+    for u in updates {
+        if filter_set.as_ref().is_some_and(|f| !f.contains(&u.id)) {
+            continue;
+        }
+        if u.pinned {
+            skipped_pinned.push(u.id);
+            continue;
+        }
+        if !u.requires_approval || approved_set.contains(&u.id) {
+            targets.push(u);
+        }
+    }
+
+    if !skipped_pinned.is_empty() {
+        let msg = format!(
+            "Skipped pinned plugin update(s) (skipped_pinned): {}",
+            skipped_pinned.join(", ")
+        );
+        state.shared.logger.info("updater", &msg);
+        state.shared.emit_json(
+            "toast:notice",
+            serde_json::json!({ "pluginId": null, "text": msg }),
+        );
+    }
 
     if targets.is_empty() {
-        return Ok(Vec::new());
+        state.shared.emit_json(
+            "plugins:update_summary",
+            serde_json::json!({
+                "updated": Vec::<String>::new(),
+                "skipped_pinned": skipped_pinned,
+            }),
+        );
+        return Ok(OfficialPluginUpdateResult {
+            updated: Vec::new(),
+            skipped_pinned,
+        });
     }
 
     let _ = create_pre_update_backup(state)?;
@@ -639,6 +745,13 @@ pub fn update_official_plugins(
             if let Err(act_err) = state.kernel.reload_plugin(&new_manifest.id) {
                 let _ = rollback_update(&state.shared.plugins_dir, &tx);
                 let _ = state.scan_and_load_manifests(&state.shared.plugins_dir);
+                // Reactivate the restored previous version and its cascaded dependents
+                if let Err(restore_err) = state.kernel.reload_plugin(&new_manifest.id) {
+                    state.shared.logger.warn(
+                        "updater",
+                        format!("failed to reactivate rolled-back plugin '{}': {restore_err}", new_manifest.id),
+                    );
+                }
                 return Err(format!(
                     "activation failed after update (rolled back to {}): {act_err}",
                     manifests_before.get(&u.id).map(|s| s.as_str()).unwrap_or("prev")
@@ -656,6 +769,13 @@ pub fn update_official_plugins(
         }
     }
 
+    state.shared.emit_json(
+        "plugins:update_summary",
+        serde_json::json!({
+            "updated": updated_ids,
+            "skipped_pinned": skipped_pinned,
+        }),
+    );
     if !updated_ids.is_empty() {
         let _ = state.sync_hotkeys();
         state.emit_plugins_changed();
@@ -663,7 +783,10 @@ pub fn update_official_plugins(
     if !errors.is_empty() {
         return Err(errors.join(" | "));
     }
-    Ok(updated_ids)
+    Ok(OfficialPluginUpdateResult {
+        updated: updated_ids,
+        skipped_pinned,
+    })
 }
 
 pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, String> {
@@ -751,5 +874,33 @@ mod tests {
     fn test_verify_minisign_rejects_bad_sig() {
         let err = verify_minisign_signature(b"hello", "not-a-valid-sig", OFFICIAL_PLUGIN_PUBKEY_B64);
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_discover_unix_mt5_roots_under_wine_and_bottles() {
+        let home = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".test-tmp")
+            .join(format!("unix_mt5_disc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let hex_a = "0123456789ABCDEF0123456789ABCDEF";
+        let hex_b = "fedcba9876543210fedcba9876543210";
+        let wine_root = home
+            .join(".wine/drive_c/users/alice/AppData/Roaming/MetaQuotes/Terminal")
+            .join(hex_a);
+        let bottle_root = home
+            .join(".local/share/bottles/bottles/mt5/drive_c/users/steamuser/AppData/Roaming/MetaQuotes/Terminal")
+            .join(hex_b);
+        let bad_common = home.join(".wine/drive_c/users/alice/AppData/Roaming/MetaQuotes/Terminal/Common");
+        fs::create_dir_all(wine_root.join("MQL5/Experts")).unwrap();
+        fs::create_dir_all(bottle_root.join("MQL5/Experts")).unwrap();
+        fs::create_dir_all(bad_common.join("MQL5/Experts")).unwrap();
+
+        let found = discover_unix_mt5_roots_under(&home);
+        assert!(found.contains(&wine_root));
+        assert!(found.contains(&bottle_root));
+        assert!(!found.contains(&bad_common));
+        let _ = fs::remove_dir_all(&home);
     }
 }

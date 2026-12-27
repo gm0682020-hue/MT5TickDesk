@@ -13,7 +13,7 @@
 
 ```mermaid
 flowchart LR
-  Host["MT5TickDesk Host\n(Plugin Kernel v3)"]
+  Host["MT5TickDesk Host\n(Plugin Kernel v4)"]
   Plugin["theme-calm-dark\n(v2.1.0 / MIT)"]
   Storage["Scoped Storage\n(plugin-storage/theme-calm-dark/)"]
   UI["UI Slots\n(declarative / iframe)"]
@@ -33,7 +33,7 @@ flowchart LR
 - **سرویس‌ها (Provides):** none
 - **وابستگی‌ها (Inject):** none
 - **فعال‌سازی:** "onStartup"
-- **سقف حافظه:** `32 MB`
+- **سقف حافظه:** `0 MB` (فقط CSS با `style.css` و بدون اجرای QuickJS)
 
 ### اسلات‌های UI
 - None (CSS/headless)
@@ -42,10 +42,9 @@ flowchart LR
 - None
 
 ## ۴. راهنمای ساخت مجدد از صفر
-۱. پوشه `template-plugin/` را کپی کرده و نام آن را `theme-calm-dark` بگذارید.  
-۲. در `manifest.json` مقدار `apiVersion: "2.1"`، `license: "MIT"` و مجوزهای دقیق بالا را تعریف کنید.  
-۳. تابع `export default function apply(ctx)` را فقط با API عمومی `mt5tickdesk-sdk.d.ts` پیاده‌سازی کنید.  
-۴. تمام هوک‌ها، تایمرها، پنجره‌ها و دستورات را داخل `ctx.effect(...)` ثبت کنید تا در زمان خاموش‌کردن یا Reload هیچ نشت منبعی باقی نماند.  
-۵. آیکون `assets/icon.svg`، مستندات دوزبانه، `LICENSE` و `mt5tickdesk-plugin.json` را اضافه کرده و با `.\scripts\pack-plugins.ps1` بسته‌بندی کنید.
+۱. یک پوشه با نام `theme-calm-dark` همراه با `manifest.json` و `style.css` بسازید (نیازی به `index.js` نیست).  
+۲. در `manifest.json` مقدار `apiVersion: "2.1"`، `license: "MIT"`، `"theme": "style.css"` و `"permissions": ["theme:override"]` را تعریف کنید.  
+۳. در `style.css` فقط متغیرهای `:root { --cr-*: ...; }` را بازنویسی کنید (هسته دستورات `@import`، لینک‌های بیرونی و قواعد غیر `--cr-*` را حذف می‌کند).  
+۴. آیکون `assets/icon.svg`، مستندات دوزبانه، `LICENSE` و `mt5tickdesk-plugin.json` را اضافه کرده و با `node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug` بسته‌بندی کنید.
 
 </div>

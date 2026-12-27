@@ -56,6 +56,19 @@
       <button class="btn btn-primary" id="btnImport" type="button">Import File</button>
       <button class="btn" id="btnClear" type="button">Clear</button>
     </div>
+    <details style="margin-top:8px;">
+      <summary class="muted" style="cursor:pointer;font-size:11px;">Custom CSV Column Mapping (optional)</summary>
+      <div class="row" style="margin-top:6px;">
+        <input id="colDate" type="text" placeholder="Date col" style="height:26px;width:90px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colTime" type="text" placeholder="Time col" style="height:26px;width:90px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colCcy" type="text" placeholder="CCY col" style="height:26px;width:80px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colImp" type="text" placeholder="Impact col" style="height:26px;width:90px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colTitle" type="text" placeholder="Title col" style="height:26px;width:95px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colAct" type="text" placeholder="Actual col" style="height:26px;width:90px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colFc" type="text" placeholder="Forecast col" style="height:26px;width:95px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+        <input id="colPrev" type="text" placeholder="Previous col" style="height:26px;width:95px;padding:0 6px;border-radius:6px;border:1px solid var(--cr-border,#E5E7EB);font-size:11px;" />
+      </div>
+    </details>
     <div class="muted" id="impProgress" style="margin-top:6px;"></div>
     <div class="err" id="impErr" hidden></div>
   </div>
@@ -180,7 +193,26 @@
     }
 
     document.getElementById("btnImport").addEventListener("click", () => {
-      post({ type: "import", options: { sourceTz: document.getElementById("srcTz").value } });
+      const columnMap = {};
+      const bindCol = (id, key) => {
+        const v = (document.getElementById(id)?.value || "").trim();
+        if (v) columnMap[key] = v;
+      };
+      bindCol("colDate", "date");
+      bindCol("colTime", "time");
+      bindCol("colCcy", "currency");
+      bindCol("colImp", "impact");
+      bindCol("colTitle", "title");
+      bindCol("colAct", "actual");
+      bindCol("colFc", "forecast");
+      bindCol("colPrev", "previous");
+      post({
+        type: "import",
+        options: {
+          sourceTz: document.getElementById("srcTz").value,
+          ...(Object.keys(columnMap).length > 0 ? { columnMap } : {})
+        }
+      });
     });
     document.getElementById("btnClear").addEventListener("click", () => post({ type: "clearCache" }));
     document.getElementById("btnAddWatch").addEventListener("click", () => {

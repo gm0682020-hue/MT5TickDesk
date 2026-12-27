@@ -8,16 +8,16 @@
 
 هر فایل `.mtdplug` یک آرشیو ZIP استاندارد شامل فایل‌های زیر است:
 - `manifest.json` (`apiVersion: "2.1"`، `license: "MIT"`، فیلدهای اختیاری `repository`, `icon`, `summary`, `usageGuide`, `variants`, `limits.maxMemoryMb`)
-- `index.js` (یا فقط `theme.css` برای تم‌های CSS-Only)
+- `index.js` (یا فقط `style.css` برای تم‌های CSS-Only)
 - `README.md`، `README.fa.md`، `LICENSE`
 - `assets/icon.svg`
 - اختیاری: `widget.html`، `style.css`، `mt5tickdesk-plugin.json`
 
-ساخت تمام ۱۳ بسته رسمی:
+ساخت تمام ۱۵ بسته رسمی (جایگزین `pack-plugins.sh`):
 </div>
 
-```powershell
-.\scripts\pack-plugins.ps1
+```bash
+node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug
 ```
 
 <div dir="rtl">

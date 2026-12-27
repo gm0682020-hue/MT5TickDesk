@@ -4,7 +4,7 @@ import { FocusBar } from './components/FocusBar';
 import { StudioModal } from './components/StudioModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import { ipc, isTauriRuntime } from './ipc';
-import { applyDocumentLanguage, registerPluginLocales, resolveLocaleDir } from './i18n';
+import { applyDocumentLanguage, registerPluginLocales, resolveLocaleDir, t } from './i18n';
 import { applySanitizedThemes } from './theme';
 import type {
   AppSettings,
@@ -86,11 +86,13 @@ export const App: React.FC = () => {
   const [toastText, setToastText] = useState<string | null>(null);
   const [outboxError, setOutboxError] = useState<OutboxFailureInfo | null>(null);
 
+  const activeLang = appSettings.language || 'en';
+  const activeDir = resolveLocaleDir(activeLang, plugins);
+
   useEffect(() => {
     registerPluginLocales(plugins);
-    const activeLang = appSettings.language || 'en';
-    applyDocumentLanguage(activeLang, resolveLocaleDir(activeLang, plugins));
-  }, [appSettings.language, plugins]);
+    applyDocumentLanguage(activeLang, activeDir);
+  }, [activeLang, activeDir, plugins]);
 
   const handleUpdateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -108,11 +110,11 @@ export const App: React.FC = () => {
     try {
       await ipc.replayRetryFailedOutbox();
       setOutboxError(null);
-      showToast('Retried failed MT5 batch.');
+      showToast(t(activeLang, 'retriedFailedBatch'));
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [activeLang]);
 
   // Browser-preview-only fallback dialog for opening .ctf when native dialog is absent
   const [previewCtfOpen, setPreviewCtfOpen] = useState(false);
@@ -545,7 +547,7 @@ export const App: React.FC = () => {
     }
     try {
       const picked = await ipc.fsPickOpen(
-        [{ name: 'CleanReplay Tick Files', extensions: ['ctf'] }],
+        [{ name: t(activeLang, 'ctfFilesFilter'), extensions: ['ctf'] }],
         'Open .ctf Tick File'
       );
       if (!picked) return;
@@ -624,12 +626,12 @@ export const App: React.FC = () => {
         setHelpMenuOpen(false);
         return;
       }
-      if (e.code === 'Space' && snapshot.symbol) {
+      if (e.code === 'Space' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && snapshot.symbol) {
         e.preventDefault();
         void handlePlayPause();
         return;
       }
-      if (e.code === 'Period' && !e.shiftKey && !e.ctrlKey && !e.altKey && snapshot.symbol && snapshot.state !== 'Playing') {
+      if (e.code === 'Period' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && snapshot.symbol && snapshot.state !== 'Playing') {
         e.preventDefault();
         void handleStep({ ticks: 1 });
         return;
@@ -687,6 +689,8 @@ export const App: React.FC = () => {
           bridgeStatus={bridgeStatus}
           plugins={plugins}
           appSettings={appSettings}
+          lang={activeLang}
+          dir={activeDir}
           onUpdateSettings={handleUpdateSettings}
           onTimezoneChange={handleTimezoneChange}
           onStartSimulation={handleStartSimulation}
@@ -703,6 +707,8 @@ export const App: React.FC = () => {
             bridgeStatus={bridgeStatus}
             plugins={plugins}
             themeVersion={themeVersion}
+            lang={activeLang}
+            dir={activeDir}
             appSettings={appSettings}
             savePluginsCfg={savePluginsCfg}
             outboxError={outboxError}
@@ -810,7 +816,8 @@ export const App: React.FC = () => {
             <DrawerPanel
               plugins={plugins}
               themeVersion={themeVersion}
-              lang={appSettings.language}
+              lang={activeLang}
+              dir={activeDir}
               layout={drawerLayout}
               savePluginsCfg={savePluginsCfg}
               forcedTabKey={forcedDrawerTab}
@@ -852,7 +859,8 @@ export const App: React.FC = () => {
           onUpdateSettings={handleUpdateSettings}
           onTimezoneChange={handleTimezoneChange}
           themeVersion={themeVersion}
-          lang={appSettings.language}
+          lang={activeLang}
+          dir={activeDir}
           anchored={anchored}
           topmost={topmost}
           drawerLayout={drawerLayout}

@@ -1,8 +1,8 @@
 # Phase 3 Sub-Architecture — Minimal Shell, Plugin Host & Official Plugins Pack
 
-> **Paradigm (`v2.0-microkernel`):** The desktop app ships a **razor-minimal `Crisp Light` replay strip** (plus `Focus` collapse & `Win32 Anchor / Always-on-Top`, item 16 kept in Core). All **13** remaining features ship as **standalone Official Plugins** inside `official-plugins/`, running strictly on the public **Plugin SDK v2**!  
+> **Paradigm (`v3.0.0`):** The desktop app ships a **razor-minimal `Crisp Light` replay strip** (plus `Focus` collapse & `Win32 Anchor / Always-on-Top`, item 16 kept in Core). All **15** remaining features ship as **standalone Official Plugins** inside `official-plugins/`, running strictly on the public **Plugin SDK v2 (`Kernel v4` sockets)**!  
 > **Reference:** [PLUGIN_SDK_V2.md](../PLUGIN_SDK_V2.md) · [PLUGIN_ARCHITECTURE_BENCHMARK.md](../../research/PLUGIN_ARCHITECTURE_BENCHMARK.md) · [DESIGN_SYSTEM.md](../../ui/DESIGN_SYSTEM.md).  
-> **Status:** Architecture Specification Only (no code started).
+> **Status:** Implemented (`v3.0.0`).
 
 ---
 
@@ -23,7 +23,7 @@ flowchart TB
     CMDS["Minimal Tauri IPC\n(Replay + Plugin Host + fs:ask Tokens)"]
   end
 
-  subgraph PACK["official-plugins/ (13 Standalone Plugins — Public SDK v2 Only!)"]
+  subgraph PACK["official-plugins/ (15 Standalone Plugins — Public SDK v2 Only!)"]
     direction LR
     G1["Kernel-Seam Plugins\nmulti-file-catalog\ntimezone-presets\nhotkey-profiles"]
     G2["Replay Ergonomics\njump-slots\ntarget-markers\nsessions-overlay"]
@@ -56,4 +56,4 @@ flowchart TB
 ## 4. Module Specs Index
 1. [01-tauri-shell-and-ui.md](./modules/01-tauri-shell-and-ui.md) — Minimal Core Focus Bar, `Win32 Anchor` (Item 16), `Focus` collapse, `MemoryUsageLevel::Low`, single-window morph.
 2. [02-plugin-runtime-and-slots.md](./modules/02-plugin-runtime-and-slots.md) — Cordis-style `rquickjs` runtime, `provide/inject/effect`, lazy activation, UI slots, iframe CSP, theme sanitizer.
-3. [03-builtin-plugins-and-news.md](./modules/03-builtin-plugins-and-news.md) — Full catalog of all **13 Official Standalone Plugins** (+ 2 future examples & `template-plugin/`).
+3. [03-builtin-plugins-and-news.md](./modules/03-builtin-plugins-and-news.md) — Full catalog of all **15 Official Standalone Plugins** (+ `template-plugin/`).

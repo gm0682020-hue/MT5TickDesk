@@ -55,6 +55,8 @@ export default function apply(ctx) {
       : Boolean(ctx.storage.get("autoPauseOnJump"));
   let nextDayFallbackWhenEmpty = Boolean(ctx.storage.get("nextDayFallbackWhenEmpty"));
   let newSlotInput = "15:00";
+  let newSlotRule = "same_day_if_later_else_next";
+  let slotSeq = 0;
   let cmdDisposers = [];
 
   const getTz = () => ctx.inject("time.projector?");
@@ -170,7 +172,7 @@ export default function apply(ctx) {
       ctx.notice("Open a .ctf archive before jumping");
       return;
     }
-    const baseUtc = snap.utc_sec > 0 ? snap.utc_sec : Math.floor(snap.start_day * 86400);
+    const baseUtc = getCurrentBaseUtc(snap);
     const cur = convertNow(baseUtc);
 
     if (slots.length === 0) {
@@ -195,7 +197,7 @@ export default function apply(ctx) {
       return nextDayFallbackWhenEmpty ? "Next +1d" : null;
     }
     const snap = ctx.replay.state();
-    const baseUtc = snap && snap.utc_sec > 0 ? snap.utc_sec : Math.floor(((snap && snap.start_day) || 0) * 86400);
+    const baseUtc = getCurrentBaseUtc(snap);
     const curTodSec = baseUtc > 0 ? hmsToSec(convertNow(baseUtc).time_hms) : -1;
     const sorted = [...slots]
       .map((s) => ({ slot: s, sec: parseTimeToSec(s.time) ?? 0 }))
@@ -224,6 +226,12 @@ export default function apply(ctx) {
     const rows = slots.map((s, idx) => ({
       id: String(idx),
       cells: [s.time, s.rule === "always_next_day" ? "Next Day" : "Same Day / Next"],
+      action: "toggle-rule",
+      actionLabel: s.rule === "always_next_day" ? "Use Same/Next" : "Use Next Day"
+    }));
+    const removeRows = slots.map((s, idx) => ({
+      id: String(idx),
+      cells: [s.time, s.id],
       action: "remove-slot",
       actionLabel: "Remove"
     }));
@@ -252,12 +260,26 @@ export default function apply(ctx) {
           action: "toggle-empty-fallback"
         },
         { kind: "row-list", id: "jump-slot-list", rows },
+        ...(removeRows.length > 0
+          ? [{ kind: "row-list", id: "jump-slot-remove-list", rows: removeRows }]
+          : []),
         {
           kind: "stack",
           direction: "row",
           gap: 8,
           children: [
             { kind: "input", id: "jump-new-time", label: "Add HH:MM", value: newSlotInput, placeholder: "15:30", action: "edit-new-time" },
+            {
+              kind: "select",
+              id: "jump-new-rule",
+              label: "Rule",
+              value: newSlotRule,
+              options: [
+                { value: "same_day_if_later_else_next", label: "Same Day / Next" },
+                { value: "always_next_day", label: "Always Next Day" }
+              ],
+              action: "edit-new-rule"
+            },
             { kind: "button", id: "jump-add-btn", label: "Add Slot", variant: "primary", action: "add-slot" },
             { kind: "button", id: "jump-clear-btn", label: "Clear All (0)", variant: "ghost", action: "clear-slots" }
           ]
@@ -271,10 +293,6 @@ export default function apply(ctx) {
   ctx.ui.onMessage("jump-bar", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.action === "jump-next") jumpNext();
-    else if (typeof msg.action === "string" && msg.action.startsWith("jump:")) {
-      const idx = Number(msg.action.slice(5));
-      if (slots[idx]) jumpToSlot(slots[idx]);
-    }
   });
 
   ctx.ui.onMessage("jump-settings", (msg) => {
@@ -287,6 +305,21 @@ export default function apply(ctx) {
       newSlotInput = String(msg.value || "");
       renderSettings();
       return;
+    } else if (msg.action === "edit-new-rule") {
+      newSlotRule = msg.value === "always_next_day" ? "always_next_day" : "same_day_if_later_else_next";
+      renderSettings();
+      return;
+    } else if (msg.action === "toggle-rule" && msg.rowId !== undefined) {
+      const idx = Number(msg.rowId);
+      if (!Number.isNaN(idx) && idx >= 0 && idx < slots.length) {
+        slots[idx] = {
+          ...slots[idx],
+          rule:
+            slots[idx].rule === "always_next_day"
+              ? "same_day_if_later_else_next"
+              : "always_next_day"
+        };
+      }
     } else if (msg.action === "add-slot") {
       if (parseTimeToSec(newSlotInput) === null) {
         ctx.notice("Enter HH:MM (00:00 - 23:59)");
@@ -297,7 +330,13 @@ export default function apply(ctx) {
         ctx.notice(`Slot ${clean} already exists`);
         return;
       }
-      slots.push({ id: `slot-${Date.now()}`, label: clean, time: clean, rule: "same_day_if_later_else_next" });
+      slotSeq += 1;
+      slots.push({
+        id: `slot-${Date.now()}-${slotSeq}`,
+        label: clean,
+        time: clean,
+        rule: newSlotRule
+      });
       slots.sort((a, b) => (parseTimeToSec(a.time) ?? 0) - (parseTimeToSec(b.time) ?? 0));
       registerSlotHotkeys();
     } else if (msg.action === "remove-slot" && msg.rowId !== undefined) {
@@ -316,6 +355,8 @@ export default function apply(ctx) {
   });
 
   ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
     snap.plugins[ctx.pluginId] = { slots, autoPauseOnJump, nextDayFallbackWhenEmpty };
     return snap;
   });

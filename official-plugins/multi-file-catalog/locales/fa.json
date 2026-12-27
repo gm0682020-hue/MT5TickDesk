@@ -4,14 +4,24 @@
     "description": "اسکن و چسباندن فایل‌های تکه‌تکه .ctf به یک خط زمانی یکپارچه بدون هم‌پوشانی همراه با نمایش شکاف‌های دیتایی.",
     "usageGuide": "پوشه‌ای که فایل‌های .ctf در آن هستند را انتخاب کنید تا به شکل یک تایم‌لاین پیوسته مرتب شوند.",
     "widgets": {
-      "catalog-pill": "کاتالوگ",
       "catalog-settings": "کاتالوگ"
     }
   },
   "strings": {
     "Catalog": "کاتالوگ",
     "Multi-File Catalog": "کاتالوگ چندفایلی",
+    "Add .ctf File": "افزودن فایل .ctf",
     "Scan Folder": "اسکن پوشه",
+    "Clear": "پاک کردن",
+    "Active": "فعال",
+    "Use Stitched": "استفاده از تایم‌لاین پیوسته",
+    "Stitched Symbols": "نمادهای یکپارچه",
+    "Folder Scan Inventory": "موجودی پوشه اسکن‌شده",
+    "No stitched archives loaded yet.": "هنوز آرشیو یکپارچه‌ای بارگذاری نشده است.",
+    "Click Scan Folder to inspect a directory of .ctf files.": "برای بررسی پوشه فایل‌های .ctf روی اسکن پوشه کلیک کنید.",
+    "No .ctf archives added. Click Add .ctf File to build a stitched timeline.": "هیچ آرشیو .ctf افزوده نشده است. برای ساخت خط زمانی پیوسته روی افزودن فایل .ctf کلیک کنید.",
+    "No folder scanned yet.": "هنوز پوشه‌ای اسکن نشده است.",
+    "Blind Mode (mask end dates)": "حالت کور (پنهان‌سازی تاریخ پایان)",
     "Symbols": "نمادها",
     "Segments": "بخش‌ها",
     "Gaps": "شکاف‌ها"

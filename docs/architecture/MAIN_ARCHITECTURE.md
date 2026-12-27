@@ -1,8 +1,8 @@
 # CleanReplay — Main System Architecture (Microkernel + Plugin Ecosystem)
 
-> **Version:** `2.0-microkernel` (Architecture Blueprint — **no production code started**)  
-> **Confirmed Paradigm:** **Ultra-Minimal Replay Microkernel** + **Cordis-Inspired Plugin SDK v2** + **13 Official Standalone Plugins** (`official-plugins/`)  
-> **Confirmed Stack:** `Rust + Tauri v2` (`WebView2` on Win 10/11, `WebKitGTK` on Linux) · `QuickJS (rquickjs)` + Declarative & Sandboxed `iframe` UI Slots · Zero-DLL Atomic Mailbox · Thin `MQL5` Bridge (`Custom Symbol`)  
+> **Version:** `3.0.0` (Implemented — MT5TickDesk Microkernel + 15 Official Plugins)  
+> **Confirmed Paradigm:** **Ultra-Minimal Replay Microkernel** + **Cordis-Inspired Plugin SDK v2 (`Kernel v4` sockets)** + **15 Official Standalone Plugins** (`official-plugins/`)  
+> **Confirmed Stack:** `Rust + Tauri v2` (`WebView2` on Win 10/11, `WebKitGTK` on Linux) · `QuickJS (rquickjs)` + Declarative & Sandboxed `iframe` UI Slots · Atomic File Mailbox (`OrderSend = 0`; optional `shell32.dll::ShellExecuteW` ONLY for auto-launch) · Thin `MQL5` Bridge (`Custom Symbol`)  
 > **Hard Constraints:** Native MT5 charts · Lossless raw tick replay · **≤ 300 MB total RAM** · Win 10/11 + Linux (Wine/Bottles) · Crisp Light base (`Calm Dark` = official plugin!) · 1-click installer
 
 ---
@@ -11,7 +11,7 @@
 
 | Tier | Document | Scope |
 |---|---|---|
-| **Main** | `docs/architecture/MAIN_ARCHITECTURE.md` *(you are here)* | Microkernel + 13 official plugins, seams, invariants, RAM budget, failure modes |
+| **Main** | `docs/architecture/MAIN_ARCHITECTURE.md` *(you are here)* | Microkernel + 15 official plugins, seams, invariants, RAM budget, failure modes |
 | **Plugin SDK v2** | [PLUGIN_SDK_V2.md](./PLUGIN_SDK_V2.md) | `ctx.provide/inject/effect`, 3 hook types, manifest v2, `session.collect`, security |
 | **Plugin Research** | [PLUGIN_ARCHITECTURE_BENCHMARK.md](../research/PLUGIN_ARCHITECTURE_BENCHMARK.md) | Benchmark of 11 systems including **DeepSeek Harness (`Cordis`)**, VS Code, Obsidian, Figma, Zed, Raycast, Grafana, Backstage, Blender, Neovim, Tapable/Pluggy |
 | **Baseline (Verified)** | Live MT5 `6410` | `60B MqlTick`, `future_vline`, `7.79 ms/10k`, toolchain |
@@ -21,7 +21,7 @@
 | **Phase 2 Sub** | [phase2-mt5-bridge/SUB_ARCHITECTURE.md](./phase2-mt5-bridge/SUB_ARCHITECTURE.md) | Thin `MQL5` bridge (`EA + Helper Indicator`) exposing dumb chart/hotkey primitives |
 | └─ Modules 2.1–2.2 | [CleanReplayBridge](./phase2-mt5-bridge/modules/01-bridge-ea.md) · [CleanReplayHelper](./phase2-mt5-bridge/modules/02-chart-helper-indicator.md) | Command dispatch, `CustomTicksAdd`, namespaced objects, hotkeys, drawing/template IO |
 | **Phase 3 Sub** | [phase3-desktop-ui-plugins/SUB_ARCHITECTURE.md](./phase3-desktop-ui-plugins/SUB_ARCHITECTURE.md) | Tauri v2 minimal shell (`Crisp Light` + Win32 Anchor) + Plugin Host + Official Plugin Pack |
-| └─ Modules 3.1–3.3 | [shell & ui](./phase3-desktop-ui-plugins/modules/01-tauri-shell-and-ui.md) · [plugin runtime & slots](./phase3-desktop-ui-plugins/modules/02-plugin-runtime-and-slots.md) · [official plugin pack](./phase3-desktop-ui-plugins/modules/03-builtin-plugins-and-news.md) | Core shell + complete catalog of all **13 official plugins** + `template-plugin` |
+| └─ Modules 3.1–3.3 | [shell & ui](./phase3-desktop-ui-plugins/modules/01-tauri-shell-and-ui.md) · [plugin runtime & slots](./phase3-desktop-ui-plugins/modules/02-plugin-runtime-and-slots.md) · [official plugin pack](./phase3-desktop-ui-plugins/modules/03-builtin-plugins-and-news.md) | Core shell + complete catalog of all **15 official plugins** + `template-plugin` |
 | **Phase 4 Sub** | [phase4-packaging-distribution/SUB_ARCHITECTURE.md](./phase4-packaging-distribution/SUB_ARCHITECTURE.md) | Installer bundling Core + selectable Official Plugins pack (Win NSIS + Linux AppImage/deb) |
 | └─ Modules 4.1–4.2 | [windows installer](./phase4-packaging-distribution/modules/01-windows-installer.md) · [linux & ci](./phase4-packaging-distribution/modules/02-linux-and-ci.md) | `hooks.nsh`, Wayland/NVIDIA wrapper, Wine `install-mt5.sh`, GitHub Actions CI |
 
@@ -57,7 +57,7 @@ flowchart TB
     ENG <--> BR
   end
 
-  subgraph OFFICIAL["Official Standalone Plugins Pack (official-plugins/ — 13 Plugins!)"]
+  subgraph OFFICIAL["Official Standalone Plugins Pack (official-plugins/ — 15 Plugins!)"]
     direction LR
     P1["multi-file-catalog\n(data.provider@1)"]
     P2["timezone-presets\n(time.projector@1)"]
@@ -72,6 +72,8 @@ flowchart TB
     P11["sessions-overlay\n(Asia/London/NY)"]
     P12["chart-snap\n(Trade screenshots)"]
     P13["theme-calm-dark\n(--cr-* CSS pack)"]
+    P14["paper-trader\n(trader@1 · Demo-only)"]
+    P15["journal-addon-trader\n(3-way export bridge)"]
   end
 
   BR <--> MBOX <--> EA
@@ -87,7 +89,7 @@ flowchart TB
 | Single `.ctf` lossless tick streaming (`O(1)` seek) | **Core** | Irreducible input needed to replay ticks |
 | Playback loop (`Play/Pause/Speed/+1t/+1b`) + `seekTo(utc)` | **Core** | The app itself *is* replay |
 | `UTC` clock kernel + mandatory **`DST error 5310` guard** | **Core** | Hard MT5 safety invariant |
-| `60B MqlTick` encoder + Zero-DLL mailbox + `CustomSymbol` | **Core / MT5 Bridge** | Verified MT5 wire contract |
+| `60B MqlTick` encoder + Atomic file mailbox + `CustomSymbol` (`OrderSend = 0`; optional `ShellExecuteW` auto-launch only) | **Core / MT5 Bridge** | Verified MT5 wire contract |
 | Dumb chart/hotkey primitives (`setObject`, `exportDrawings`, `saveTemplate`, `screenshot`, `onHotkey`) | **Core / MT5 Bridge** | Required seams so plugins can stay decoupled |
 | `Plugin Kernel` (`provide/inject/effect`, `QuickJS`, UI slots, permissions, inspector) | **Core** | Enables the entire plugin architecture |
 | Base `Crisp Light` Focus Bar + **`Focus` collapse + `Win32 Anchor / Always-on-Top` (Item 16)** | **Core** | Minimal OS window behavior (explicitly kept in Core) |
@@ -138,5 +140,5 @@ flowchart TB
 - **Phase 0 (✅ COMPLETE):** Toolchain, 25 `.ctf` audit, `simulator_ff_events.bin`, live MT5 `6410` probes (`60B MqlTick`, `future_vline`, `7.79 ms/10k`, `0.75 ms` atomic UTF-8 mailbox).
 - **Phase 1 (Docs Ready → Await Go):** Pure Rust **Microkernel** (`crates/core` minimal replay + dumb seams), `crates/bridge` (`60B` tick + mailbox), and `crates/plugins` (**Plugin SDK v2 kernel**: manifest v2, DAG validator, Cordis `provide/inject/effect`, `rquickjs` sandbox, permissions, tests!).
 - **Phase 2 (Docs Ready):** Thin MQL5 layer (`CleanReplayBridge.mq5` + `CleanReplayHelper.mq5`) with namespaced `CR_PLG_*` object API & raw hotkey forwarding.
-- **Phase 3 (Docs Ready):** Minimal Tauri v2 shell (`Crisp Light` + `Focus` + `Win32 Anchor` Item 16) + Plugin Manager/Inspector + **13 Official Standalone Plugins** (`official-plugins/`). RAM soak test `≤ 300 MB` + TradeMetrix visual audit.
+- **Phase 3 (Implemented):** Minimal Tauri v2 shell (`Crisp Light` + `Focus` + `Win32 Anchor` Item 16) + Plugin Manager/Inspector + **15 Official Standalone Plugins** (`official-plugins/`). RAM soak test `≤ 300 MB` + TradeMetrix visual audit.
 - **Phase 4 (Docs Ready):** Windows NSIS `.exe` (`hooks.nsh` + selectable Official Plugins pack), Linux `.AppImage`/`.deb` + `install-mt5.sh`, GitHub Actions CI, `template-plugin/`, Persian Quick-Start.

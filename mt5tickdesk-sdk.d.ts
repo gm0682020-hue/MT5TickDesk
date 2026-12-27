@@ -88,6 +88,7 @@ declare global {
     id: string;
     name: string;
     version: string;
+    /** Manifest schema version accepted by `manifest.rs` (`"2.0"` or `"2.1"` under Kernel v4). */
     apiVersion: "2.0" | "2.1";
     description?: string;
     summary?: string;
@@ -452,14 +453,21 @@ declare global {
   }
 
   export interface I18nApi {
-    /** Returns the translated string for `key` using the active locale with deterministic fallback. */
-    t(key: string, vars?: Record<string, string | number>): string;
     /** Returns the active locale code (e.g. "en", "fa"). */
-    locale(): string;
+    lang(): string;
+    /** Returns the active text direction ("ltr" or "rtl"). */
+    dir(): "ltr" | "rtl";
+    /** Returns the translated string for `key` using the active locale, falling back to `fallback` or `key`. */
+    t(key: string, fallback?: string): string;
   }
 
   export interface TzApi {
-    /** Pure Rust `chrono-tz` UTC-to-IANA conversion primitive. Requires `time:read` or any time permission. */
+    /**
+     * Pure Rust `chrono-tz` UTC-to-zone conversion primitive.
+     * Supports standard IANA zones (e.g. `"America/New_York"`), `"UTC"`, `"UTC+N"` / `"UTC-N"`,
+     * `"CUSTOM_OFFSET"`, and `"NY_CLOSE_EET"` (America/New_York DST offset + 7h).
+     * Requires `time:read` (or `kernel:time-projector`, `data:read`, or `chart:drawings`).
+     */
     convert(utcSec: number, ianaZone: string, extraOffsetMinutes?: number): TzConversionResult;
   }
 
@@ -543,11 +551,17 @@ declare global {
   }
 
   export interface NetApi {
-    /** Requires `net:fetch` (default OFF, explicit domain allowlist required). */
+    /**
+     * Requires `net:fetch` (default OFF; hosts may reject with `PermissionDenied` unless explicitly implemented/enabled).
+     */
     fetch(url: string, opts?: unknown): unknown;
   }
 
   export interface WorkersApi {
+    /**
+     * Synchronous cooperative slicing helper running on the calling QuickJS thread.
+     * Does NOT spawn a background thread or Web Worker; subject to `limits.maxExecMs` and `limits.maxMemoryMb`.
+     */
     runChunked<T, R>(items: T[], chunkSize: number, fn: (slice: T[], offset: number) => R): R[];
   }
 
@@ -560,9 +574,16 @@ declare global {
 
     /** Registers a versioned service in the Cordis DI registry (gated on `manifest.provides`; auto-removed on unload). */
     provide<T = unknown>(serviceName: string, api: T): Disposer;
-    /** Resolves an injected service declared in `manifest.inject`, or null if optional and absent. */
+    /**
+     * Resolves an injected service declared in `manifest.inject`, or `null` if optional and absent.
+     * Supports exact (`"journal@1"`), unversioned (`"time.projector"`), and optional trailing-`?`
+     * syntax (`"journal@1?"`, `"time.projector?"`).
+     */
     inject<T = unknown>(serviceName: string): T | null;
-    /** Checks if a service declared in caller's `inject`/`provides` is currently active. */
+    /**
+     * Checks if a service declared in caller's `inject`/`provides` is currently active.
+     * Supports optional trailing-`?` and unversioned prefix queries (e.g. `"time.projector?"`).
+     */
     has(serviceName: string): boolean;
 
     /** Registers a tracked effect; returned disposer runs strictly in LIFO order on unload/reload. */
@@ -570,15 +591,26 @@ declare global {
 
     /** Subscribes to an action event (`tick.batch`, `replay.state`, `session.restore`, `hotkey.pressed`, `onBeforeClose`, etc.). */
     on<T = unknown>(event: string, handler: (payload: T) => void): Disposer;
-    /** Emits a non-reserved event to registered action listeners. */
+    /**
+     * Emits a custom event or an authorized canonical domain event to registered action listeners.
+     * Host-only canonical events (e.g. `tick.batch`, `beforeSeek`, `onBeforeClose`) and domain events
+     * owned by another service/permission (e.g. `session.restore`, `trade.opened`) throw `PermissionDenied`.
+     */
     emit<T = unknown>(event: string, payload: T): void;
     /** Registers a priority-ordered waterfall filter (`session.collect`, `export.collect`, `trade.riskCalc`, `scene.transform`). */
     filter<T = unknown>(hook: string, handler: (value: T) => T, opts?: HookFilterOptions): Disposer;
-    filter<T = unknown>(hook: string, priority: number, handler: (value: T) => T): Disposer;
+    /** Alias for `applyFilter(hook, initialValue)` when called with a non-function second argument. */
+    filter<T = unknown>(hook: string, initialValue: T): T;
     /** Invokes a waterfall filter chain across plugins. */
     applyFilter<T = unknown>(hook: string, initialValue: T): T;
     /** Registers a bail/veto interceptor (e.g. `beforeSeek`, `trade.beforeOpen`). */
     intercept<T = unknown>(guard: string, handler: (ctx: T) => InterceptDecision): Disposer;
+    /**
+     * Evaluates registered veto interceptors for `guard` in priority order.
+     * Short-circuits on the first `{ action: "cancel", reason }`, returning `{ allowed: false, reason }`.
+     * Host-only guards and guards owned by another service/permission throw `PermissionDenied`.
+     */
+    checkIntercept<T = unknown>(guard: string, payload?: T): { allowed: boolean; reason?: string };
 
     /** Registers a command handler for a manifest-contributed command ID. */
     command(commandId: string, handler: (args?: unknown) => void): Disposer;

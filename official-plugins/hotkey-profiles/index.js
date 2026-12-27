@@ -113,9 +113,18 @@ function normalizeCombo(comboStr) {
 }
 
 export default function apply(ctx) {
+  let customProfiles =
+    ctx.storage.get("customProfiles") && typeof ctx.storage.get("customProfiles") === "object"
+      ? { ...ctx.storage.get("customProfiles") }
+      : {};
   let activeProfile = ctx.storage.get("activeProfile") || "standard";
+  const getProfileMap = () => ({ ...DEFAULT_PROFILES, ...customProfiles });
   const storedVersion = Number(ctx.storage.get("schemaVersion") || 0);
   const savedBindings = ctx.storage.get("bindings");
+  let pluginOverrides =
+    ctx.storage.get("pluginOverrides") && typeof ctx.storage.get("pluginOverrides") === "object"
+      ? { ...ctx.storage.get("pluginOverrides") }
+      : {};
   const isLegacyV20 =
     storedVersion < SCHEMA_VERSION &&
     savedBindings &&
@@ -125,9 +134,10 @@ export default function apply(ctx) {
   let bindings =
     savedBindings && typeof savedBindings === "object" && !isLegacyV20
       ? { ...DEFAULT_PROFILES.standard.bindings, ...savedBindings }
-      : { ...DEFAULT_PROFILES[activeProfile]?.bindings || DEFAULT_PROFILES.standard.bindings };
+      : { ...(getProfileMap()[activeProfile]?.bindings || DEFAULT_PROFILES.standard.bindings) };
   let selectedAction = null;
   let pendingCombo = "";
+  let newProfileName = "";
   let commandDisposers = [];
 
   const togglePlayPause = () => {
@@ -152,6 +162,10 @@ export default function apply(ctx) {
     for (const [actionName, combo] of Object.entries(bindings)) {
       const cmdId = COMMAND_IDS[actionName] || `hotkeys.${actionName}`;
       const parsed = parseCombo(combo, cmdId);
+      if (parsed) out.push(parsed);
+    }
+    for (const [actionId, combo] of Object.entries(pluginOverrides)) {
+      const parsed = parseCombo(combo, actionId);
       if (parsed) out.push(parsed);
     }
     return out;
@@ -179,9 +193,21 @@ export default function apply(ctx) {
     ctx.storage.set("schemaVersion", SCHEMA_VERSION);
     ctx.storage.set("activeProfile", activeProfile);
     ctx.storage.set("bindings", bindings);
+    ctx.storage.set("pluginOverrides", pluginOverrides);
+    ctx.storage.set("customProfiles", customProfiles);
     ctx.storage.set("bridgeBindings", bridgeBindings);
     registerCommands();
-    ctx.emit("hotkeys.changed", { activeProfile, bindings, bridgeBindings });
+    ctx.emit("hotkeys.changed", { activeProfile, bindings, pluginOverrides, bridgeBindings });
+  };
+
+  const getPluginActions = () => {
+    const builtinIds = new Set(Object.values(COMMAND_IDS));
+    return ctx.hotkeys && typeof ctx.hotkeys.list === "function"
+      ? ctx.hotkeys.list().filter((a) => {
+          const aid = a.actionId || a.id || "";
+          return Boolean(aid) && !builtinIds.has(aid);
+        })
+      : [];
   };
 
   const render = () => {
@@ -193,21 +219,23 @@ export default function apply(ctx) {
       comboOwners.get(norm).push(k);
     }
 
-    const pluginActions =
-      ctx.hotkeys && typeof ctx.hotkeys.list === "function"
-        ? ctx.hotkeys.list().filter((a) => !Object.values(COMMAND_IDS).includes(a.id))
-        : [];
+    const pluginActions = getPluginActions();
     for (const a of pluginActions) {
-      const norm = normalizeCombo(a.key || a.defaultKey || "");
+      const aid = a.actionId || a.id;
+      const effectiveKey = pluginOverrides[aid] ?? a.key ?? a.defaultKey ?? "";
+      const norm = normalizeCombo(effectiveKey);
       if (!norm) continue;
       if (!comboOwners.has(norm)) comboOwners.set(norm, []);
-      comboOwners.get(norm).push(a.label || a.id);
+      comboOwners.get(norm).push(a.label || aid);
     }
 
     const conflicts = [];
     for (const [combo, owners] of comboOwners.entries()) {
       if (owners.length > 1) conflicts.push(`${combo}: ${owners.join(", ")}`);
     }
+
+    const profiles = getProfileMap();
+    const isCustomActive = Object.prototype.hasOwnProperty.call(customProfiles, activeProfile);
 
     const rows = Object.entries(bindings).map(([k, v]) => {
       const norm = normalizeCombo(v);
@@ -223,11 +251,45 @@ export default function apply(ctx) {
         kind: "segmented",
         id: "hotkey-profile-seg",
         value: activeProfile,
-        options: [
-          { value: "standard", label: "Standard" },
-          { value: "leftHand", label: "One-Handed Left" }
-        ],
+        options: Object.entries(profiles).map(([id, p]) => ({
+          value: id,
+          label: id === "standard" ? "Standard" : p.label || id
+        })),
         action: "switch-profile"
+      },
+      {
+        kind: "stack",
+        id: "hotkey-profile-manage",
+        direction: "row",
+        gap: 8,
+        children: [
+          {
+            kind: "input",
+            id: "hotkey-new-profile-name",
+            label: "New Profile Name",
+            value: newProfileName,
+            placeholder: "e.g. Scalping",
+            action: "edit-profile-name"
+          },
+          {
+            kind: "button",
+            id: "hotkey-create-profile",
+            label: "Save Profile",
+            variant: "secondary",
+            action: "create-profile"
+          },
+          ...(isCustomActive
+            ? [
+                {
+                  kind: "button",
+                  id: "hotkey-delete-profile",
+                  label: "Delete Profile",
+                  variant: "ghost",
+                  action: "delete-profile"
+                }
+              ]
+            : [])
+        ]
       }
     ];
     if (conflicts.length > 0) {
@@ -242,20 +304,38 @@ export default function apply(ctx) {
     if (pluginActions.length > 0) {
       children.push({
         kind: "text",
-        text: "Plugin-registered actions",
+        text: "Plugin-registered actions (click to rebind)",
         muted: true
       });
       children.push({
         kind: "row-list",
         id: "hotkey-plugin-list",
-        rows: pluginActions.map((a) => ({
-          id: `plg:${a.id}`,
-          cells: [`${a.group || a.pluginId || "Plugin"} · ${a.label || a.id}`, String(a.key || a.defaultKey || "-")]
-        }))
+        rows: pluginActions.map((a) => {
+          const aid = a.actionId || a.id;
+          const rowId = `plg:${aid}`;
+          const eff = pluginOverrides[aid] ?? a.key ?? a.defaultKey ?? "-";
+          const norm = normalizeCombo(eff);
+          const dup = norm && (comboOwners.get(norm) || []).length > 1 ? " [CONFLICT]" : "";
+          return {
+            id: rowId,
+            cells: [
+              `${a.group || a.pluginId || "Plugin"} · ${a.label || aid}`,
+              `${selectedAction === rowId ? `${eff} (editing)` : String(eff || "-")}${dup}`
+            ],
+            action: "select-binding"
+          };
+        })
       });
     }
 
-    if (selectedAction && Object.prototype.hasOwnProperty.call(bindings, selectedAction)) {
+    const canEditSelected =
+      selectedAction &&
+      (Object.prototype.hasOwnProperty.call(bindings, selectedAction) ||
+        selectedAction.startsWith("plg:"));
+    if (canEditSelected) {
+      const displayTarget = selectedAction.startsWith("plg:")
+        ? selectedAction.slice(4)
+        : selectedAction;
       children.push({
         kind: "stack",
         id: "hotkey-editor",
@@ -265,7 +345,7 @@ export default function apply(ctx) {
           {
             kind: "input",
             id: "hotkey-edit-input",
-            label: `Rebind ${selectedAction}`,
+            label: `Rebind ${displayTarget}`,
             value: pendingCombo,
             placeholder: "e.g. Space, Shift+., Ctrl+Z",
             action: "edit-combo"
@@ -305,7 +385,10 @@ export default function apply(ctx) {
   };
 
   const applyRebind = (targetKey, rawCombo) => {
-    if (!targetKey || !Object.prototype.hasOwnProperty.call(bindings, targetKey)) return false;
+    if (!targetKey) return false;
+    const isPlugin = targetKey.startsWith("plg:");
+    const isBuiltin = Object.prototype.hasOwnProperty.call(bindings, targetKey);
+    if (!isPlugin && !isBuiltin) return false;
     const normalized = normalizeCombo(rawCombo);
     if (!normalized) {
       ctx.notice("Enter a valid key combo (e.g. Space, F1, Shift+., Ctrl+Z)");
@@ -314,38 +397,99 @@ export default function apply(ctx) {
     const existingOwner = Object.entries(bindings).find(
       ([k, v]) => k !== targetKey && normalizeCombo(v) === normalized
     );
-    bindings = { ...bindings, [targetKey]: normalized };
+    if (isPlugin) {
+      const aid = targetKey.slice(4);
+      pluginOverrides = { ...pluginOverrides, [aid]: normalized };
+    } else {
+      bindings = { ...bindings, [targetKey]: normalized };
+    }
     selectedAction = null;
     pendingCombo = "";
     syncHotkeys();
     render();
+    const label = isPlugin ? targetKey.slice(4) : targetKey;
     if (existingOwner) {
       ctx.notice(`Warning: ${normalized} is also bound to ${existingOwner[0]}`);
     } else {
-      ctx.notice(`Bound ${targetKey} -> ${normalized}`);
+      ctx.notice(`Bound ${label} -> ${normalized}`);
     }
     return true;
   };
 
   ctx.ui.onMessage("hotkey-settings", (msg) => {
     if (!msg || typeof msg !== "object") return;
-    if (msg.action === "switch-profile" && DEFAULT_PROFILES[msg.value]) {
+    const profiles = getProfileMap();
+    if (msg.action === "switch-profile" && profiles[msg.value]) {
       activeProfile = msg.value;
-      bindings = { ...DEFAULT_PROFILES[activeProfile].bindings };
+      bindings = { ...DEFAULT_PROFILES.standard.bindings, ...(profiles[activeProfile].bindings || {}) };
+      pluginOverrides = { ...(profiles[activeProfile].pluginOverrides || {}) };
       selectedAction = null;
       pendingCombo = "";
       syncHotkeys();
       render();
-      ctx.notice(`Hotkey profile: ${DEFAULT_PROFILES[activeProfile].label}`);
+      ctx.notice(`Hotkey profile: ${profiles[activeProfile].label || activeProfile}`);
+    } else if (msg.action === "edit-profile-name") {
+      newProfileName = String(msg.value || "");
+      render();
+    } else if (msg.action === "create-profile") {
+      const rawName = String(msg.value || newProfileName || "").trim();
+      if (!rawName) {
+        ctx.notice("Enter a profile name first");
+        return;
+      }
+      const slug = rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32);
+      if (!slug || Object.prototype.hasOwnProperty.call(DEFAULT_PROFILES, slug)) {
+        ctx.notice("Choose a unique custom profile name");
+        return;
+      }
+      customProfiles = {
+        ...customProfiles,
+        [slug]: {
+          label: rawName,
+          bindings: { ...bindings },
+          pluginOverrides: { ...pluginOverrides }
+        }
+      };
+      activeProfile = slug;
+      newProfileName = "";
+      syncHotkeys();
+      render();
+      ctx.notice(`Saved custom profile: ${rawName}`);
+    } else if (msg.action === "delete-profile") {
+      const target = String(msg.value || activeProfile);
+      if (!Object.prototype.hasOwnProperty.call(customProfiles, target)) return;
+      const nextCustom = { ...customProfiles };
+      delete nextCustom[target];
+      customProfiles = nextCustom;
+      if (activeProfile === target) {
+        activeProfile = "standard";
+        bindings = { ...DEFAULT_PROFILES.standard.bindings };
+        pluginOverrides = {};
+      }
+      syncHotkeys();
+      render();
+      ctx.notice(`Deleted profile: ${target}`);
     } else if (msg.action === "select-binding" && msg.rowId) {
       const targetKey = String(msg.rowId);
-      if (!Object.prototype.hasOwnProperty.call(bindings, targetKey)) return;
+      const isPlugin = targetKey.startsWith("plg:");
+      const isBuiltin = Object.prototype.hasOwnProperty.call(bindings, targetKey);
+      if (!isPlugin && !isBuiltin) return;
       const directCombo = msg.value ?? msg.combo;
       if (typeof directCombo === "string" && directCombo.trim()) {
         applyRebind(targetKey, directCombo);
       } else {
         selectedAction = targetKey;
-        pendingCombo = String(bindings[targetKey] || "");
+        if (isPlugin) {
+          const aid = targetKey.slice(4);
+          const act = getPluginActions().find((a) => (a.actionId || a.id) === aid);
+          pendingCombo = String(pluginOverrides[aid] ?? (act && (act.key || act.defaultKey)) ?? "");
+        } else {
+          pendingCombo = String(bindings[targetKey] || "");
+        }
         render();
       }
     } else if (msg.action === "edit-combo") {
@@ -364,6 +508,7 @@ export default function apply(ctx) {
     } else if (msg.action === "reset") {
       activeProfile = "standard";
       bindings = { ...DEFAULT_PROFILES.standard.bindings };
+      pluginOverrides = {};
       selectedAction = null;
       pendingCombo = "";
       syncHotkeys();
@@ -373,13 +518,27 @@ export default function apply(ctx) {
   });
 
   ctx.filter("session.collect", (snap) => {
-    snap.plugins[ctx.pluginId] = { activeProfile, bindings };
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
+    snap.plugins[ctx.pluginId] = {
+      schemaVersion: SCHEMA_VERSION,
+      activeProfile,
+      bindings,
+      pluginOverrides,
+      customProfiles
+    };
     return snap;
   });
 
   ctx.on("session.restore", (plugins) => {
     const saved = plugins && plugins[ctx.pluginId];
     if (saved && saved.bindings) {
+      if (saved.customProfiles && typeof saved.customProfiles === "object") {
+        customProfiles = { ...saved.customProfiles };
+      }
+      if (saved.pluginOverrides && typeof saved.pluginOverrides === "object") {
+        pluginOverrides = { ...saved.pluginOverrides };
+      }
       activeProfile = saved.activeProfile || "standard";
       bindings = { ...DEFAULT_PROFILES.standard.bindings, ...saved.bindings };
       selectedAction = null;

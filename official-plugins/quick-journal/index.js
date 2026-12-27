@@ -60,18 +60,31 @@ function sanitizeSchema(raw) {
         }))
       : DEFAULT_SCHEMA.outcomes.map((o) => ({ ...o }));
 
+  const multiItems = setups.filter((st) => st.mode !== "exclusive").map((st) => st.label);
+  const exclusiveItems = setups.filter((st) => st.mode === "exclusive").map((st) => st.label);
+  const setupGroups = [];
+  if (multiItems.length > 0) {
+    setupGroups.push({
+      id: "multi",
+      label: "Setups (Multi)",
+      selection: "multi",
+      items: multiItems
+    });
+  }
+  if (exclusiveItems.length > 0) {
+    setupGroups.push({
+      id: "exclusive",
+      label: "Setups (Exclusive)",
+      selection: "exclusive",
+      items: exclusiveItems
+    });
+  }
+
   return {
     directions: dirs,
     setups,
     outcomes: outs,
-    setupGroups: [
-      {
-        id: "primary",
-        label: "Setups",
-        selection: "multi",
-        items: setups.map((st) => st.label)
-      }
-    ],
+    setupGroups,
     includeMissed: Boolean(s.includeMissed),
     includeNote: Boolean(s.includeNote),
     includeRMultiple: Boolean(s.includeRMultiple),
@@ -116,7 +129,9 @@ export default function apply(ctx) {
   let trades = Array.isArray(ctx.storage.get("trades")) ? ctx.storage.get("trades") : [];
   let nextSeq = Number(
     ctx.storage.get("nextSeq") ||
-      (trades.length > 0 ? Math.max(...trades.map((t) => Number(t.seq) || 0)) + 1 : 1)
+      (trades.length > 0
+        ? trades.reduce((mx, t) => Math.max(mx, Number(t.seq) || 0), 0) + 1
+        : 1)
   );
   let draft = emptyDraft();
   let lastCommit = { seq: 0, tokens: [] };
@@ -257,28 +272,48 @@ export default function apply(ctx) {
     }
   };
 
-  // Strict Blind Mode live view: zero win-rate, counts, streaks, or equity fields!
+  // Strict Blind Mode live view: masks symbol, replay_date, result, and total_trades while blindMode is active!
   const buildLiveView = () => {
+    const isBlind = Boolean(schema.blindMode);
     const n = schema.recentCount;
+    const hotkeysMap = {};
+    for (const d of schema.directions) if (d.key) hotkeysMap[`journal.dir.${d.id}`] = d.key;
+    for (const st of schema.setups) if (st.key) hotkeysMap[`journal.setup.${st.id}`] = st.key;
+    for (const o of schema.outcomes) if (o.key) hotkeysMap[`journal.res.${o.id}`] = o.key;
+    hotkeysMap["journal.save"] = "Enter";
+    hotkeysMap["journal.cancel"] = "Escape";
+    hotkeysMap["journal.undo"] = "Ctrl+Z";
+    if (ctx.hotkeys && typeof ctx.hotkeys.list === "function") {
+      try {
+        for (const h of ctx.hotkeys.list()) {
+          const aid = h && (h.actionId || h.id);
+          if (aid && aid.startsWith("journal.") && h.key) {
+            hotkeysMap[aid] = String(h.key);
+          }
+        }
+      } catch (_e) { /* ignore */ }
+    }
     const recent = trades
       .slice(-n)
       .reverse()
       .map((t) => ({
         id: t.id,
         seq: t.seq,
-        replay_date: t.replay_date,
-        symbol: t.symbol,
+        replay_date: isBlind ? "MASKED" : t.replay_date,
+        symbol: isBlind ? "MASKED" : t.symbol,
         direction: t.direction,
         setups: Array.isArray(t.setups) ? [...t.setups] : [],
-        result: t.result,
-        extra: t.extra || {}
+        result: isBlind ? "MASKED" : t.result,
+        extra: isBlind
+          ? { missed: Boolean(t.extra && t.extra.missed), note: (t.extra && t.extra.note) || "" }
+          : (t.extra || {})
       }));
-    return {
-      replay_date: getReplayDate(),
+    const view = {
+      replay_date: isBlind ? "MASKED" : getReplayDate(),
       recent_trades: recent,
-      total_trades: trades.length,
       recent_limit: n,
-      blind_mode: schema.blindMode,
+      blind_mode: isBlind,
+      hotkeys: hotkeysMap,
       schema: {
         ...schema,
         directions: schema.directions.map((d) => d.label),
@@ -287,6 +322,10 @@ export default function apply(ctx) {
       draft: buildRailPayload(),
       can_undo: undoSnapshot !== null
     };
+    if (!isBlind) {
+      view.total_trades = trades.length;
+    }
+    return view;
   };
 
   const pushLiveView = () => {
@@ -294,11 +333,6 @@ export default function apply(ctx) {
       type: "state",
       view: buildLiveView()
     });
-  };
-
-  const renderToggle = () => {
-    // Date is now displayed directly beside the replay clock on the top row of FocusBar
-    // (no duplicate bottom-row date pill).
   };
 
   const renderSettings = () => {
@@ -324,6 +358,34 @@ export default function apply(ctx) {
           label: "Strict Blind Mode (hide all statistics during replay)",
           checked: schema.blindMode,
           action: "toggle-blind"
+        },
+        {
+          kind: "stack",
+          direction: "row",
+          gap: 12,
+          children: [
+            {
+              kind: "checkbox",
+              id: "j-inc-missed",
+              label: "Include Missed setup field",
+              checked: schema.includeMissed,
+              action: "toggle-missed"
+            },
+            {
+              kind: "checkbox",
+              id: "j-inc-note",
+              label: "Include Note field",
+              checked: schema.includeNote,
+              action: "toggle-note"
+            },
+            {
+              kind: "checkbox",
+              id: "j-inc-r",
+              label: "Include R-Multiple field",
+              checked: schema.includeRMultiple,
+              action: "toggle-r"
+            }
+          ]
         },
         {
           kind: "row-list",
@@ -426,9 +488,35 @@ export default function apply(ctx) {
       extra: { ...t.extra }
     }));
     const prevSeq = nextSeq;
-    const dirLabel = String(payload.direction || schema.directions[0].label);
-    const setupLabels = Array.isArray(payload.setups) ? payload.setups.map(String) : [];
-    const resLabel = String(payload.result || schema.outcomes[0].label);
+    const rawDir = String(payload.direction || schema.directions[0].label).trim();
+    const matchedDir = schema.directions.find(
+      (d) => d.label.toLowerCase() === rawDir.toLowerCase() || d.id.toLowerCase() === rawDir.toLowerCase()
+    );
+    const dirLabel = matchedDir ? matchedDir.label : rawDir;
+
+    const rawSetups = Array.isArray(payload.setups) ? payload.setups.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    const setupLabels = rawSetups.map((rs) => {
+      const found = schema.setups.find(
+        (s) => s.label.toLowerCase() === rs.toLowerCase() || s.id.toLowerCase() === rs.toLowerCase()
+      );
+      return found ? found.label : rs;
+    });
+
+    const rawRes = String(payload.result || schema.outcomes[0].label).trim();
+    const matchedOut = schema.outcomes.find(
+      (o) => o.label.toLowerCase() === rawRes.toLowerCase() || o.id.toLowerCase() === rawRes.toLowerCase()
+    );
+    const resLabel = matchedOut ? matchedOut.label : rawRes;
+
+    const extra = payload.extra && typeof payload.extra === "object" ? { ...payload.extra } : {};
+    if (payload.r_multiple !== undefined && extra.r_multiple === undefined) {
+      const rNum = Number(payload.r_multiple);
+      if (Number.isFinite(rNum)) extra.r_multiple = rNum;
+    } else if (extra.r_multiple !== undefined && extra.r_multiple !== null && extra.r_multiple !== "") {
+      const rNum = Number(extra.r_multiple);
+      if (Number.isFinite(rNum)) extra.r_multiple = rNum;
+      else delete extra.r_multiple;
+    }
 
     const seq = nextSeq++;
     const entry = {
@@ -439,7 +527,7 @@ export default function apply(ctx) {
       direction: dirLabel,
       setups: setupLabels,
       result: resLabel,
-      extra: payload.extra && typeof payload.extra === "object" ? { ...payload.extra } : {},
+      extra,
       logged_at_utc: Math.floor(Date.now() / 1000),
       edited_at_utc: null
     };
@@ -573,14 +661,34 @@ export default function apply(ctx) {
     const prevTrades = trades.map((t) => ({ ...t, setups: [...t.setups], extra: { ...t.extra } }));
     const prevSeq = nextSeq;
     const cur = trades[idx];
+    const nextExtra = payload.extra && typeof payload.extra === "object" ? { ...payload.extra } : { ...cur.extra };
+    if (payload.r_multiple !== undefined && nextExtra.r_multiple === undefined) {
+      const rNum = Number(payload.r_multiple);
+      if (Number.isFinite(rNum)) nextExtra.r_multiple = rNum;
+    }
+    const rawDir = payload.direction !== undefined ? String(payload.direction).trim() : cur.direction;
+    const matchedDir = schema.directions.find(
+      (d) => d.label.toLowerCase() === rawDir.toLowerCase() || d.id.toLowerCase() === rawDir.toLowerCase()
+    );
+    const rawRes = payload.result !== undefined ? String(payload.result).trim() : cur.result;
+    const matchedOut = schema.outcomes.find(
+      (o) => o.label.toLowerCase() === rawRes.toLowerCase() || o.id.toLowerCase() === rawRes.toLowerCase()
+    );
+    const nextSetups = Array.isArray(payload.setups)
+      ? payload.setups.map((rs) => {
+          const s = String(rs || "").trim();
+          const found = schema.setups.find((x) => x.label.toLowerCase() === s.toLowerCase() || x.id.toLowerCase() === s.toLowerCase());
+          return found ? found.label : s;
+        }).filter(Boolean)
+      : cur.setups;
     trades[idx] = {
       ...cur,
       seq: cur.seq,
       replay_date: cur.replay_date,
-      direction: String(payload.direction || cur.direction),
-      setups: Array.isArray(payload.setups) ? payload.setups.map(String) : cur.setups,
-      result: String(payload.result || cur.result),
-      extra: payload.extra && typeof payload.extra === "object" ? { ...payload.extra } : cur.extra,
+      direction: matchedDir ? matchedDir.label : rawDir,
+      setups: nextSetups,
+      result: matchedOut ? matchedOut.label : rawRes,
+      extra: nextExtra,
       edited_at_utc: Math.floor(Date.now() / 1000)
     };
     armUndo(prevTrades, prevSeq, `edit #${cur.seq}`);
@@ -641,35 +749,12 @@ export default function apply(ctx) {
     return false;
   };
 
-  ctx.command("journal.cancel", () => { resetDraft("command-cancel"); pushLiveView(); });
-  ctx.command("journal.save", (args) => {
-    if (args && typeof args === "object" && args.direction) {
-      addTrade(args);
-    } else if (draft.level > 0) {
-      handleEnterCommit();
-    } else {
-      ctx.ui.post("journal-drawer", { type: "requestSave" });
-    }
-  });
-  ctx.command("journal.undo", undoLast);
-
-  ctx.on("hotkey.pressed", (evt) => {
-    handleKeyEvent(evt);
-  });
-
-  ctx.ui.onMessage("journal-drawer", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "ready" || msg.type === "refresh") pushLiveView();
-    else if (msg.type === "hotkey") handleKeyEvent(msg);
-    else if (msg.type === "addTrade") addTrade(msg.payload || {});
-    else if (msg.type === "editTrade") editTrade(msg.payload || {});
-    else if (msg.type === "deleteTrade") deleteTrade(msg.id);
-    else if (msg.type === "undo") undoLast();
-  });
-
-  ctx.ui.onMessage("journal-schema", (msg) => {
+  const handleSchemaMsg = (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.action === "toggle-blind") schema.blindMode = Boolean(msg.checked);
+    else if (msg.action === "toggle-missed") schema.includeMissed = Boolean(msg.checked);
+    else if (msg.action === "toggle-note") schema.includeNote = Boolean(msg.checked);
+    else if (msg.action === "toggle-r") schema.includeRMultiple = Boolean(msg.checked);
     else if (msg.action === "set-recent") {
       schema.recentCount = Math.max(1, Math.min(25, Math.trunc(Number(msg.value) || 5)));
     } else if (msg.action === "edit-setup-label") newSetupLabel = String(msg.value || "");
@@ -677,11 +762,26 @@ export default function apply(ctx) {
     else if (msg.action === "edit-setup-color") newSetupColor = String(msg.value || "#2563EB");
     else if (msg.action === "edit-setup-mode") newSetupMode = msg.value === "exclusive" ? "exclusive" : "multi";
     else if (msg.action === "add-setup") {
-      if (!newSetupLabel.trim()) return;
+      const cleanLabel = newSetupLabel.trim();
+      const cleanKey = normKey(newSetupKey);
+      if (!cleanLabel) return;
+      if (schema.setups.some((s) => s.label.toLowerCase() === cleanLabel.toLowerCase())) {
+        ctx.notice(`Setup '${cleanLabel}' already exists`);
+        return;
+      }
+      const existingKeys = new Set([
+        ...schema.directions.map((d) => d.key),
+        ...schema.setups.map((s) => s.key),
+        ...schema.outcomes.map((o) => o.key)
+      ].filter(Boolean));
+      if (cleanKey && existingKeys.has(cleanKey)) {
+        ctx.notice(`Hotkey '${cleanKey}' is already in use`);
+        return;
+      }
       schema.setups.push({
-        id: `setup-${Date.now()}`,
-        label: newSetupLabel.trim(),
-        key: normKey(newSetupKey),
+        id: `setup-${Date.now()}-${schema.setups.length + 1}`,
+        label: cleanLabel,
+        key: cleanKey,
         color: newSetupColor || "#2563EB",
         mode: newSetupMode
       });
@@ -701,51 +801,13 @@ export default function apply(ctx) {
     persist();
     renderSettings();
     pushLiveView();
-  });
-
-  // Only push iframe updates when replay date actually changes — prevents 15Hz DOM wipes while user types notes!
-  ctx.on("tick.batch", () => {
-    const curDate = getReplayDate();
-    if (curDate !== lastReplayDate) {
-      lastReplayDate = curDate;
-      renderToggle();
-      pushLiveView();
-    }
-  });
-  ctx.on("replay.state", () => {
-    lastReplayDate = getReplayDate();
-    renderToggle();
-    pushLiveView();
-  });
-  ctx.on("timezone.changed", () => {
-    lastReplayDate = getReplayDate();
-    renderToggle();
-    pushLiveView();
-  });
+  };
 
   ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
     snap.plugins[ctx.pluginId] = { schema, trades, nextSeq };
     return snap;
-  });
-
-  ctx.on("session.restore", (plugins) => {
-    const saved = plugins && plugins[ctx.pluginId];
-    if (saved) {
-      if (undoTimer !== null) {
-        ctx.clearTimeout(undoTimer);
-        undoTimer = null;
-      }
-      undoSnapshot = null;
-      if (saved.schema) schema = sanitizeSchema(saved.schema);
-      if (Array.isArray(saved.trades)) trades = saved.trades;
-      if (typeof saved.nextSeq === "number") nextSeq = saved.nextSeq;
-      persist();
-      registerDynamicHotkeys();
-      renderToggle();
-      renderRail();
-      renderSettings();
-      pushLiveView();
-    }
   });
 
   ctx.filter(
@@ -772,11 +834,76 @@ export default function apply(ctx) {
   );
 
   ctx.effect(() => {
+    const disposers = [];
+    const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    track(ctx.command("journal.cancel", () => { resetDraft("command-cancel"); pushLiveView(); }));
+    track(ctx.command("journal.save", (args) => {
+      if (args && typeof args === "object" && args.direction) {
+        addTrade(args);
+      } else if (draft.level > 0) {
+        handleEnterCommit();
+      } else {
+        ctx.ui.post("journal-drawer", { type: "requestSave" });
+      }
+    }));
+    track(ctx.command("journal.undo", undoLast));
+    track(ctx.on("hotkey.pressed", (evt) => {
+      handleKeyEvent(evt);
+    }));
+    track(ctx.on("hotkeys.changed", () => {
+      pushLiveView();
+    }));
+    track(ctx.ui.onMessage("journal-drawer", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "ready" || msg.type === "refresh") pushLiveView();
+      else if (msg.type === "hotkey") handleKeyEvent(msg);
+      else if (msg.type === "addTrade") addTrade(msg.payload || {});
+      else if (msg.type === "editTrade") editTrade(msg.payload || {});
+      else if (msg.type === "deleteTrade") deleteTrade(msg.id);
+      else if (msg.type === "undo") undoLast();
+    }));
+    track(ctx.ui.onMessage("journal-schema", handleSchemaMsg));
+    // Only push iframe updates when replay date actually changes — prevents 15Hz DOM wipes while user types notes!
+    track(ctx.on("tick.batch", () => {
+      const curDate = getReplayDate();
+      if (curDate !== lastReplayDate) {
+        lastReplayDate = curDate;
+        pushLiveView();
+      }
+    }));
+    track(ctx.on("replay.state", () => {
+      lastReplayDate = getReplayDate();
+      pushLiveView();
+    }));
+    track(ctx.on("timezone.changed", () => {
+      lastReplayDate = getReplayDate();
+      pushLiveView();
+    }));
+    track(ctx.on("session.restore", (plugins) => {
+      const saved = plugins && plugins[ctx.pluginId];
+      if (saved) {
+        if (undoTimer !== null) {
+          ctx.clearTimeout(undoTimer);
+          undoTimer = null;
+        }
+        undoSnapshot = null;
+        if (saved.schema) schema = sanitizeSchema(saved.schema);
+        if (Array.isArray(saved.trades)) trades = saved.trades;
+        if (typeof saved.nextSeq === "number") nextSeq = saved.nextSeq;
+        persist();
+        registerDynamicHotkeys();
+        renderRail();
+        renderSettings();
+        pushLiveView();
+      }
+    }));
     registerDynamicHotkeys();
-    renderToggle();
     renderRail();
     renderSettings();
     return () => {
+      for (const d of disposers) {
+        try { d(); } catch (_e) { /* ignore */ }
+      }
       for (const d of dynamicCmdDisposers) {
         try { d(); } catch (_e) { /* ignore */ }
       }

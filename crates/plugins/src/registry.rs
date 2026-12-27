@@ -55,8 +55,8 @@ impl ServiceRegistry {
         Ok(order)
     }
 
-    /// Adds/updates a single manifest and re-validates the dependency DAG.
-    pub fn upsert_manifest(&mut self, manifest: PluginManifest) -> Result<Vec<String>, PluginError> {
+    /// Validates replacing `manifest.id` with `manifest` against the current DAG without mutating state.
+    pub fn validate_upsert_manifest(&self, manifest: &PluginManifest) -> Result<Vec<String>, PluginError> {
         manifest.validate()?;
         let mut next: Vec<PluginManifest> = self
             .manifests
@@ -65,9 +65,14 @@ impl ServiceRegistry {
             .cloned()
             .collect();
         next.push(manifest.clone());
+        resolve_load_order(&next)
+    }
+
+    /// Adds/updates a single manifest and re-validates the dependency DAG.
+    pub fn upsert_manifest(&mut self, manifest: PluginManifest) -> Result<Vec<String>, PluginError> {
+        let order = self.validate_upsert_manifest(&manifest)?;
         let was_enabled = self.enabled.contains(&manifest.id);
         let is_new = !self.manifests.contains_key(&manifest.id);
-        let order = resolve_load_order(&next)?;
         if is_new || was_enabled {
             self.enabled.insert(manifest.id.clone());
         }

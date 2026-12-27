@@ -10,7 +10,7 @@ flowchart TB
   Tauri["Tauri v2 Host (src-tauri/)\nEventTracer · SiblingWindowManager · CapsLockHook\nWorkspaceManager · PluginPkg Updater · AppHostApi"]
   Core["Replay Core (crates/core/)\n.ctf Reader · ReplayEngine · TzGuard 5310"]
   Bridge["MT5 Bridge Codec (crates/bridge/)\n60B MqlTick · CRTB CRC-32 · Atomic Mailbox"]
-  Plugins["Plugin Kernel v3 (crates/plugins/ — MIT)\nDAG Registry · LIFO Effects · rquickjs Sandboxes"]
+  Plugins["Plugin Kernel v4 (crates/plugins/ — MIT)\nDAG Registry · LIFO Effects · rquickjs Sandboxes"]
   MT5["MetaTrader 5\nMT5TickDesk.ex5 · CleanReplayHelper.ex5"]
 
   UI <--> Tauri

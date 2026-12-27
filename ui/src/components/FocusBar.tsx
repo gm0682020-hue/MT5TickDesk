@@ -28,6 +28,7 @@ import type {
   SavePluginsConfig,
   StudioTabId,
 } from '../types';
+import { resolveLocaleDir, t } from '../i18n';
 import {
   formatClockHms,
   formatIsoDateTime,
@@ -64,6 +65,8 @@ interface FocusBarProps {
   bridgeStatus: BridgeStatusDto;
   plugins: PluginSummaryDto[];
   themeVersion: number;
+  lang?: string;
+  dir?: 'ltr' | 'rtl';
   appSettings?: AppSettings;
   savePluginsCfg?: SavePluginsConfig | null;
   outboxError?: OutboxFailureInfo | null;
@@ -108,6 +111,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   bridgeStatus,
   plugins,
   themeVersion,
+  lang: langProp,
+  dir: dirProp,
   appSettings,
   savePluginsCfg,
   outboxError,
@@ -146,6 +151,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   onToggleTopmost,
   onOpenStudio,
 }) => {
+  const uiLang = langProp || appSettings?.language || 'en';
+  const uiDir = dirProp ?? resolveLocaleDir(uiLang, plugins);
   const [stepIndex, setStepIndex] = useState(0);
   const speedMode: 'time' | 'ticks' = snapshot.speed_mode === 'ticks' ? 'ticks' : 'time';
   const speedValue = snapshot.speed_value ?? snapshot.speed;
@@ -167,12 +174,12 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   const isBridgeStale = hasSource && bridgeStatus.status !== 'Connected';
   const activeStep = STEP_MODES[stepIndex];
   const rawClockText = formatClockHms(snapshot.chart_ms, snapshot.utc_sec);
-  const clockText = hasSource && rawClockText === '--:--:--' ? 'Ready' : rawClockText;
+  const clockText = hasSource && rawClockText === '--:--:--' ? t(uiLang, 'ready') : rawClockText;
   const fullIso = formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec);
   const shortDate = fullIso.length >= 10 && /^\d{4}-/.test(fullIso) ? fullIso.slice(5, 10) : '';
   const dateClockText =
     hasSource && rawClockText === '--:--:--'
-      ? 'Ready'
+      ? t(uiLang, 'ready')
       : shortDate
         ? `${shortDate} ${clockText}`
         : clockText;
@@ -229,7 +236,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                   : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)] border border-transparent'
               }`}
             >
-              Real Time
+              {t(uiLang, 'realTime')}
             </button>
             <button
               type="button"
@@ -241,7 +248,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                   : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)] border border-transparent'
               }`}
             >
-              Ticks / s
+              {t(uiLang, 'ticksPerSec')}
             </button>
           </div>
 
@@ -307,7 +314,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
         {/* Compact Step Unit Row */}
         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--cr-border-soft)]">
           <span className="text-[10px] text-[var(--cr-muted)]">
-            Step button (<span className="font-mono">.</span>)
+            {t(uiLang, 'stepButtonLabel')} (<span className="font-mono">.</span>)
           </span>
           <div className="flex items-center gap-1">
             {STEP_MODES.map((m, idx) => (
@@ -335,11 +342,11 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     return (
       <div
         id="cr-help-tray"
-        dir="auto"
+        dir={uiDir}
         className="w-full px-3 py-2 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] grid grid-cols-2 gap-x-4 gap-y-1 text-[10px]"
       >
-        <div className="font-semibold text-[var(--cr-ink)] mb-0.5">Controls</div>
-        <div className="font-semibold text-[var(--cr-ink)] mb-0.5">Plugin Bar & Keys</div>
+        <div className="font-semibold text-[var(--cr-ink)] mb-0.5">{t(uiLang, 'helpControls')}</div>
+        <div className="font-semibold text-[var(--cr-ink)] mb-0.5">{t(uiLang, 'helpPluginKeys')}</div>
         <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Play / .</span> — Play/Pause (Space) &amp; step (.)</div>
         <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">12:00 / Next</span> — Jump to session time</div>
         <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Speed</span> — Drag slider (Time vs Ticks/s)</div>
@@ -452,7 +459,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
       <div
         dir="ltr"
         role="toolbar"
-        aria-label="Focus Bar (mini)"
+        aria-label={t(uiLang, 'focusBarMini')}
         className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] select-none overflow-hidden shadow-sm"
         style={{
           borderRadius: `${radius}px`,
@@ -547,7 +554,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
       <div
         dir="ltr"
         role="toolbar"
-        aria-label="Focus Bar (dock)"
+        aria-label={t(uiLang, 'focusBarDock')}
         className="w-full px-1.5 py-1 flex flex-col gap-1 bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-lg select-none shrink-0"
       >
         <div className="h-6 w-full flex items-center justify-between gap-1 min-w-0">
@@ -645,7 +652,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     <div
       dir="ltr"
       role="toolbar"
-      aria-label="Focus Bar"
+      aria-label={t(uiLang, 'focusBar')}
       className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] rounded-xl select-none shrink-0 overflow-hidden shadow-sm"
     >
       <div className="w-full flex items-stretch">
@@ -717,7 +724,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                   title="MT5 Bridge disconnected — click to inspect Settings & Logs"
                   className="text-[11px] font-semibold text-[var(--cr-be)] hover:underline cursor-pointer shrink-0"
                 >
-                  Offline
+                  {t(uiLang, 'offline')}
                 </button>
               )}
             </div>
@@ -760,8 +767,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
           {(hasBarPluginWidgets || toastText || outboxError || appSettings?.showBarModeToggle || appSettings?.autoPauseEnabled) && (
             <div className="min-h-9 py-1 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex flex-wrap items-center justify-between gap-1.5 overflow-x-auto">
               <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
-                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
                 {appSettings?.showBarModeToggle && (
                   <button
                     type="button"
@@ -769,7 +776,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                     title="Toggle candle step target: Bar Start vs Bar End"
                     className="h-6 px-1.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[10px] font-mono text-[var(--cr-ink)] cursor-pointer shrink-0"
                   >
-                    {appSettings.barStepAtEnd ? 'Bar End' : 'Bar Start'}
+                    {appSettings.barStepAtEnd ? t(uiLang, 'barEnd') : t(uiLang, 'barStart')}
                   </button>
                 )}
                 {appSettings?.autoPauseEnabled && (
@@ -789,7 +796,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                     title={`MT5 failed batch #${outboxError.batchSeq}: ${outboxError.reason}`}
                     className="h-6 px-2 rounded-md border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] text-[10px] font-semibold text-[var(--cr-sl)] cursor-pointer shrink-0"
                   >
-                    Retry #{outboxError.batchSeq}
+                    {t(uiLang, 'retryBatch')} #{outboxError.batchSeq}
                   </button>
                 )}
                 {toastText && (
@@ -803,8 +810,8 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                     {toastText}
                   </button>
                 )}
-                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
-                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="status.pills" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
+                <SlotHost slot="bar.right" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
               </div>
             </div>
           )}

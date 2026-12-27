@@ -111,11 +111,7 @@ export const JournalCornerWindow: React.FC = () => {
           <button
             type="button"
             onClick={() => void toggleCompact()}
-            title={
-              compact
-                ? (lang === 'fa' ? 'نمایش فرم کامل ثبت معامله' : 'Show full journal form')
-                : (lang === 'fa' ? 'فقط لیست معاملات ثبت‌شده (اندازه کوچک)' : 'Trades only (hide new-entry form & shrink)')
-            }
+            title={compact ? t(lang, 'showFullJournalForm') : t(lang, 'tradesOnlyCompact')}
             aria-label={compact ? 'Show full journal form' : 'Show logged trades only'}
             aria-pressed={compact}
             className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer ${
@@ -166,7 +162,7 @@ export const JournalCornerWindow: React.FC = () => {
           />
         ) : (
           <div className="flex-1 flex items-center justify-center p-4 text-center text-[11px] text-[var(--cr-muted)]">
-            Enable the Blind Quick-Journal plugin in Settings -&gt; Plugins to log trades here.
+            {t(lang, 'enableJournalHint')}
           </div>
         )}
       </div>

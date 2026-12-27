@@ -317,6 +317,7 @@ pub fn run() {
                                     let st = app_exit.state::<AppState>();
                                     st.pump_stop.store(true, Ordering::SeqCst);
                                 }
+                                capslock_hook::stop_capslock_hook();
                                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                                 let app_inner = app_exit.clone();
                                 std::thread::spawn(move || {

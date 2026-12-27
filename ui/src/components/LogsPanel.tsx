@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, ChevronDown, ChevronRight, Copy, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
+import { resolveLocaleDir, t } from '../i18n';
 import { ipc } from '../ipc';
 import type { TraceSpan } from '../types';
 
 const LEVELS = ['ALL', 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
 const SOURCES = ['all', 'replay', 'bridge', 'mt5', 'tz', 'plugin', 'plugin_pkg', 'hotkey', 'workspace', 'window', 'trace', 'ui', 'app'] as const;
 
-export const LogsPanel: React.FC = () => {
+interface LogsPanelProps {
+  lang?: string;
+  dir?: 'ltr' | 'rtl';
+}
+
+export const LogsPanel: React.FC<LogsPanelProps> = ({ lang = 'en', dir: dirProp }) => {
+  const dir: 'ltr' | 'rtl' = dirProp ?? resolveLocaleDir(lang);
   const [spans, setSpans] = useState<TraceSpan[]>([]);
   const [level, setLevel] = useState<string>('ALL');
   const [source, setSource] = useState<string>('all');
@@ -139,7 +146,7 @@ export const LogsPanel: React.FC = () => {
           >
             {LEVELS.map((l) => (
               <option key={l} value={l}>
-                {l === 'ALL' ? 'All Levels' : l}
+                {l === 'ALL' ? t(lang, 'allLevels') : l}
               </option>
             ))}
           </select>
@@ -152,7 +159,7 @@ export const LogsPanel: React.FC = () => {
           >
             {SOURCES.map((s) => (
               <option key={s} value={s}>
-                {s === 'all' ? 'All Sources' : s.toUpperCase()}
+                {s === 'all' ? t(lang, 'allSources') : s.toUpperCase()}
               </option>
             ))}
           </select>
@@ -167,7 +174,7 @@ export const LogsPanel: React.FC = () => {
                   : 'text-[var(--cr-muted)]'
               }`}
             >
-              Trace Tree
+              {t(lang, 'traceTree')}
             </button>
             <button
               type="button"
@@ -178,7 +185,7 @@ export const LogsPanel: React.FC = () => {
                   : 'text-[var(--cr-muted)]'
               }`}
             >
-              Timeline
+              {t(lang, 'timeline')}
             </button>
           </div>
         </div>
@@ -190,7 +197,7 @@ export const LogsPanel: React.FC = () => {
             className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <RefreshCw size={12} />
-            <span>Refresh</span>
+            <span>{t(lang, 'refresh')}</span>
           </button>
           <button
             type="button"
@@ -198,7 +205,7 @@ export const LogsPanel: React.FC = () => {
             className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <FolderOpen size={12} />
-            <span>Traces Dir</span>
+            <span>{t(lang, 'tracesDir')}</span>
           </button>
           <button
             type="button"
@@ -206,7 +213,7 @@ export const LogsPanel: React.FC = () => {
             className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <Copy size={12} />
-            <span>{copied ? 'Copied' : 'JSONL'}</span>
+            <span>{copied ? t(lang, 'copied') : 'JSONL'}</span>
           </button>
           <button
             type="button"
@@ -214,7 +221,7 @@ export const LogsPanel: React.FC = () => {
             className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer"
           >
             <Archive size={12} />
-            <span>Diagnostic Zip</span>
+            <span>{t(lang, 'diagnosticZip')}</span>
           </button>
           <button
             type="button"
@@ -222,7 +229,7 @@ export const LogsPanel: React.FC = () => {
             className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-sl)] cursor-pointer"
           >
             <Trash2 size={12} />
-            <span>Clear</span>
+            <span>{t(lang, 'clear')}</span>
           </button>
         </div>
       </div>
@@ -237,7 +244,7 @@ export const LogsPanel: React.FC = () => {
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="h-3.5 w-3.5 accent-[var(--cr-primary)]"
             />
-            <span>Live Stream</span>
+            <span>{t(lang, 'liveStream')}</span>
           </label>
           <label className="inline-flex items-center gap-1.5 text-[var(--cr-ink-secondary)] cursor-pointer select-none">
             <input
@@ -246,7 +253,7 @@ export const LogsPanel: React.FC = () => {
               onChange={(e) => void handleToggleFullTrace(e.target.checked)}
               className="h-3.5 w-3.5 accent-[var(--cr-primary)]"
             />
-            <span>Record Full Trace (persist TRACE/DEBUG to JSONL)</span>
+            <span>{t(lang, 'recordFullTrace')}</span>
           </label>
           <label className="inline-flex items-center gap-1.5 text-[var(--cr-muted)] cursor-pointer select-none">
             <input
@@ -255,7 +262,7 @@ export const LogsPanel: React.FC = () => {
               onChange={(e) => setIncludeTradesInZip(e.target.checked)}
               className="h-3.5 w-3.5 accent-[var(--cr-primary)]"
             />
-            <span>Include Trades in Zip</span>
+            <span>{t(lang, 'includeTradesInZip')}</span>
           </label>
         </div>
         <span className="font-mono text-[var(--cr-muted)] tabular-nums">
@@ -266,10 +273,10 @@ export const LogsPanel: React.FC = () => {
       </div>
 
       {/* Waterfall / Tree View */}
-      <div className="flex-1 min-h-0 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto font-mono text-[11px] divide-y divide-[var(--cr-border-soft)]">
+      <div dir={dir} className="flex-1 min-h-0 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto font-mono text-[11px] divide-y divide-[var(--cr-border-soft)]">
         {spans.length === 0 ? (
           <div className="p-8 text-center font-sans text-xs text-[var(--cr-muted)]">
-            No Event Trace spans match your filter. Correlated Rust, plugin, hotkey, workspace, and MT5 bridge events appear here automatically.
+            {t(lang, 'noTraceMatch')}
           </div>
         ) : viewMode === 'tree' ? (
           grouped.map((g) => {

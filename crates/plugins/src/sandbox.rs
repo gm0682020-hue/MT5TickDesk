@@ -10,18 +10,27 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use crate::hooks::{canonical, HookEntry};
-use crate::lifecycle::DisposerAction;
+use crate::hooks::{self, canonical, HookEntry};
+use crate::lifecycle::{DisposerAction, PluginState};
 use crate::manifest::{InjectSpec, Permission, PluginManifest};
 use crate::{sha256_hex, tz_convert, KernelShared, PluginError};
 
 const MAX_DISPATCH_DEPTH: u32 = 16;
 const MAX_READ_SLICE_BYTES: usize = 4 * 1024 * 1024;
 
+struct ActiveFrame {
+    plugin_id: String,
+    ctx_ptr: *const (),
+    max_exec_ms: u64,
+    max_memory_mb: u32,
+    deadline_state: Arc<Mutex<DeadlineState>>,
+}
+
 thread_local! {
-    static ACTIVE_CTX_STACK: RefCell<Vec<(String, *const ())>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_CTX_STACK: RefCell<Vec<ActiveFrame>> = const { RefCell::new(Vec::new()) };
     static DISPATCH_DEPTH: Cell<u32> = const { Cell::new(0) };
     static EXEC_LOCK_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static DEFERRED_TEARDOWNS: RefCell<Vec<(String, PluginState, Option<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct DispatchDepthGuard;
@@ -60,13 +69,47 @@ pub(crate) fn leave_exec_lock() {
     EXEC_LOCK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
 }
 
+pub(crate) fn queue_deferred_teardown(
+    plugin_id: String,
+    final_state: PluginState,
+    fault_error: Option<String>,
+) {
+    DEFERRED_TEARDOWNS.with(|q| {
+        let mut q = q.borrow_mut();
+        if let Some(existing) = q.iter_mut().find(|(id, _, _)| id == &plugin_id) {
+            if fault_error.is_some() && existing.2.is_none() {
+                existing.1 = final_state;
+                existing.2 = fault_error;
+            }
+            return;
+        }
+        q.push((plugin_id, final_state, fault_error));
+    });
+}
+
+pub(crate) fn take_deferred_teardowns() -> Vec<(String, PluginState, Option<String>)> {
+    DEFERRED_TEARDOWNS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
 struct ActiveCtxGuard;
 
 impl ActiveCtxGuard {
-    fn push(plugin_id: &str, ctx: &Ctx<'_>) -> Self {
-        let ptr = (ctx as *const Ctx<'_>).cast::<()>();
+    fn push(
+        plugin_id: &str,
+        ctx: &Ctx<'_>,
+        max_exec_ms: u64,
+        max_memory_mb: u32,
+        deadline_state: Arc<Mutex<DeadlineState>>,
+    ) -> Self {
+        let ctx_ptr = (ctx as *const Ctx<'_>).cast::<()>();
         ACTIVE_CTX_STACK.with(|s| {
-            s.borrow_mut().push((plugin_id.to_string(), ptr));
+            s.borrow_mut().push(ActiveFrame {
+                plugin_id: plugin_id.to_string(),
+                ctx_ptr,
+                max_exec_ms,
+                max_memory_mb,
+                deadline_state,
+            });
         });
         Self
     }
@@ -81,7 +124,21 @@ impl Drop for ActiveCtxGuard {
 }
 
 pub(crate) fn is_active_on_current_thread(plugin_id: &str) -> bool {
-    ACTIVE_CTX_STACK.with(|s| s.borrow().iter().any(|(id, _)| id == plugin_id))
+    ACTIVE_CTX_STACK.with(|s| s.borrow().iter().any(|f| f.plugin_id == plugin_id))
+}
+
+fn active_frame_for(
+    plugin_id: &str,
+) -> Result<(*const (), u64, u32, Arc<Mutex<DeadlineState>>), PluginError> {
+    ACTIVE_CTX_STACK
+        .with(|s| {
+            s.borrow()
+                .iter()
+                .rev()
+                .find(|f| f.plugin_id == plugin_id)
+                .map(|f| (f.ctx_ptr, f.max_exec_ms, f.max_memory_mb, f.deadline_state.clone()))
+        })
+        .ok_or_else(|| PluginError::NotActive(plugin_id.to_string()))
 }
 
 pub(crate) fn invoke_reentrant_callback(
@@ -89,18 +146,16 @@ pub(crate) fn invoke_reentrant_callback(
     cb_ref: u64,
     arg: serde_json::Value,
 ) -> Result<serde_json::Value, PluginError> {
-    let ptr = ACTIVE_CTX_STACK
-        .with(|s| {
-            s.borrow()
-                .iter()
-                .rev()
-                .find(|(id, _)| id == plugin_id)
-                .map(|(_, p)| *p)
-        })
-        .ok_or_else(|| PluginError::NotActive(plugin_id.to_string()))?;
-
+    let (ptr, max_exec_ms, max_memory_mb, deadline_state) = active_frame_for(plugin_id)?;
+    let _dl = DeadlineGuard::arm_or_tighten(&deadline_state, max_exec_ms, plugin_id)?;
     let ctx: &Ctx<'_> = unsafe { &*ptr.cast::<Ctx<'_>>() };
-    call_stored_callback(ctx, plugin_id, cb_ref, arg, None)
+    call_stored_callback(
+        ctx,
+        plugin_id,
+        cb_ref,
+        arg,
+        (max_exec_ms, max_memory_mb, &deadline_state),
+    )
 }
 
 pub(crate) fn invoke_reentrant_service_method(
@@ -109,18 +164,17 @@ pub(crate) fn invoke_reentrant_service_method(
     method: &str,
     args: Vec<serde_json::Value>,
 ) -> Result<serde_json::Value, PluginError> {
-    let ptr = ACTIVE_CTX_STACK
-        .with(|s| {
-            s.borrow()
-                .iter()
-                .rev()
-                .find(|(id, _)| id == provider_id)
-                .map(|(_, p)| *p)
-        })
-        .ok_or_else(|| PluginError::NotActive(provider_id.to_string()))?;
-
+    let (ptr, max_exec_ms, max_memory_mb, deadline_state) = active_frame_for(provider_id)?;
+    let _dl = DeadlineGuard::arm_or_tighten(&deadline_state, max_exec_ms, provider_id)?;
     let ctx: &Ctx<'_> = unsafe { &*ptr.cast::<Ctx<'_>>() };
-    call_stored_service_method(ctx, provider_id, service_name, method, args, None)
+    call_stored_service_method(
+        ctx,
+        provider_id,
+        service_name,
+        method,
+        args,
+        (max_exec_ms, max_memory_mb, &deadline_state),
+    )
 }
 
 #[derive(Default)]
@@ -273,24 +327,61 @@ unsafe impl Allocator for TrackedAllocator {
 
 struct DeadlineGuard {
     state: Arc<Mutex<DeadlineState>>,
+    prev_deadline: Option<Instant>,
 }
 
 impl DeadlineGuard {
     fn arm(state: &Arc<Mutex<DeadlineState>>, max_exec_ms: u64) -> Self {
         let mut g = state.lock().unwrap();
-        g.deadline = Some(Instant::now() + Duration::from_millis(max_exec_ms));
-        g.timed_out = false;
-        g.oom_hit.store(false, Ordering::Release);
+        let prev_deadline = g.deadline;
+        let target = Instant::now() + Duration::from_millis(max_exec_ms);
+        if let Some(existing) = prev_deadline {
+            // Nested call on the same sandbox: never extend deadline or clear fault flags.
+            g.deadline = Some(existing.min(target));
+        } else {
+            g.deadline = Some(target);
+            g.timed_out = false;
+            g.oom_hit.store(false, Ordering::Release);
+        }
         Self {
             state: state.clone(),
+            prev_deadline,
         }
+    }
+
+    fn arm_or_tighten(
+        state: &Arc<Mutex<DeadlineState>>,
+        max_exec_ms: u64,
+        plugin_id: &str,
+    ) -> Result<Self, PluginError> {
+        let mut g = state.lock().unwrap();
+        let now = Instant::now();
+        let prev_deadline = g.deadline;
+        if let Some(existing) = prev_deadline {
+            if g.timed_out || now >= existing {
+                g.timed_out = true;
+                return Err(PluginError::Timeout {
+                    plugin_id: plugin_id.to_string(),
+                    max_exec_ms,
+                });
+            }
+            g.deadline = Some(existing.min(now + Duration::from_millis(max_exec_ms)));
+        } else {
+            g.deadline = Some(now + Duration::from_millis(max_exec_ms));
+            g.timed_out = false;
+            g.oom_hit.store(false, Ordering::Release);
+        }
+        Ok(Self {
+            state: state.clone(),
+            prev_deadline,
+        })
     }
 }
 
 impl Drop for DeadlineGuard {
     fn drop(&mut self) {
         let mut g = self.state.lock().unwrap();
-        g.deadline = None;
+        g.deadline = self.prev_deadline;
     }
 }
 
@@ -347,7 +438,13 @@ impl PluginSandbox {
         let apply_res = {
             let _dl = DeadlineGuard::arm(&deadline_state, max_exec_ms);
             context.with(|ctx| -> Result<(), PluginError> {
-                let _active = ActiveCtxGuard::push(&plugin_id, &ctx);
+                let _active = ActiveCtxGuard::push(
+                    &plugin_id,
+                    &ctx,
+                    max_exec_ms,
+                    max_memory_mb,
+                    deadline_state.clone(),
+                );
                 ctx.store_userdata(SandboxUserData {
                     tables: RefCell::new(SandboxTables::default()),
                     last_host_error: RefCell::new(None),
@@ -470,17 +567,23 @@ impl PluginSandbox {
     ) -> Result<serde_json::Value, PluginError> {
         let _dl = DeadlineGuard::arm(&self.deadline_state, self.manifest.limits.max_exec_ms);
         self.context.with(|ctx| {
-            let _active = ActiveCtxGuard::push(&self.plugin_id, &ctx);
+            let _active = ActiveCtxGuard::push(
+                &self.plugin_id,
+                &ctx,
+                self.manifest.limits.max_exec_ms,
+                self.manifest.limits.max_memory_mb,
+                self.deadline_state.clone(),
+            );
             call_stored_callback(
                 &ctx,
                 &self.plugin_id,
                 cb_ref,
                 arg,
-                Some((
+                (
                     self.manifest.limits.max_exec_ms,
                     self.manifest.limits.max_memory_mb,
                     &self.deadline_state,
-                )),
+                ),
             )
         })
     }
@@ -496,7 +599,13 @@ impl PluginSandbox {
     pub fn run_disposer(&self, effect_id: u64) -> Result<(), PluginError> {
         let _dl = DeadlineGuard::arm(&self.deadline_state, self.manifest.limits.max_exec_ms);
         self.context.with(|ctx| {
-            let _active = ActiveCtxGuard::push(&self.plugin_id, &ctx);
+            let _active = ActiveCtxGuard::push(
+                &self.plugin_id,
+                &ctx,
+                self.manifest.limits.max_exec_ms,
+                self.manifest.limits.max_memory_mb,
+                self.deadline_state.clone(),
+            );
             let disp_opt = ctx
                 .userdata::<SandboxUserData>()
                 .and_then(|ud| ud.tables.borrow_mut().disposers.remove(&effect_id));
@@ -524,18 +633,24 @@ impl PluginSandbox {
     ) -> Result<serde_json::Value, PluginError> {
         let _dl = DeadlineGuard::arm(&self.deadline_state, self.manifest.limits.max_exec_ms);
         self.context.with(|ctx| {
-            let _active = ActiveCtxGuard::push(&self.plugin_id, &ctx);
+            let _active = ActiveCtxGuard::push(
+                &self.plugin_id,
+                &ctx,
+                self.manifest.limits.max_exec_ms,
+                self.manifest.limits.max_memory_mb,
+                self.deadline_state.clone(),
+            );
             call_stored_service_method(
                 &ctx,
                 &self.plugin_id,
                 service_name,
                 method,
                 args,
-                Some((
+                (
                     self.manifest.limits.max_exec_ms,
                     self.manifest.limits.max_memory_mb,
                     &self.deadline_state,
-                )),
+                ),
             )
         })
     }
@@ -546,8 +661,9 @@ fn call_stored_callback(
     plugin_id: &str,
     cb_ref: u64,
     arg: serde_json::Value,
-    limits: Option<(u64, u32, &Arc<Mutex<DeadlineState>>)>,
+    limits: (u64, u32, &Arc<Mutex<DeadlineState>>),
 ) -> Result<serde_json::Value, PluginError> {
+    let (max_exec_ms, max_memory_mb, deadline_state) = limits;
     let func = ctx
         .userdata::<SandboxUserData>()
         .and_then(|ud| ud.tables.borrow().callbacks.get(&cb_ref).cloned());
@@ -555,10 +671,8 @@ fn call_stored_callback(
         return Ok(serde_json::Value::Null);
     };
 
-    let js_arg = json_to_js(ctx, &arg).map_err(|e| PluginError::JsException {
-        plugin_id: plugin_id.to_string(),
-        message: format!("arg encode error: {e}"),
-    })?;
+    let js_arg = json_to_js(ctx, &arg)
+        .map_err(|e| classify_js_error(ctx, e, plugin_id, max_exec_ms, max_memory_mb, deadline_state))?;
 
     let res: Result<Value, _> = if arg.is_null() {
         func.call(()).catch(ctx)
@@ -576,18 +690,23 @@ fn call_stored_callback(
             }
             // Drain microtasks if any promise callbacks were queued
             drain_jobs(ctx);
-            js_to_json(ctx, val).map_err(|e| PluginError::JsException {
-                plugin_id: plugin_id.to_string(),
-                message: format!("result decode error: {e}"),
-            })
+            if deadline_state.lock().unwrap().timed_out {
+                return Err(PluginError::Timeout {
+                    plugin_id: plugin_id.to_string(),
+                    max_exec_ms,
+                });
+            }
+            js_to_json(ctx, val)
+                .map_err(|e| classify_js_error(ctx, e, plugin_id, max_exec_ms, max_memory_mb, deadline_state))
         }
-        Err(caught) => match limits {
-            Some((ms, mb, ds)) => Err(classify_caught(ctx, caught, plugin_id, ms, mb, ds)),
-            None => Err(PluginError::JsException {
-                plugin_id: plugin_id.to_string(),
-                message: format_caught_error(caught),
-            }),
-        },
+        Err(caught) => Err(classify_caught(
+            ctx,
+            caught,
+            plugin_id,
+            max_exec_ms,
+            max_memory_mb,
+            deadline_state,
+        )),
     }
 }
 
@@ -597,8 +716,9 @@ fn call_stored_service_method(
     service_name: &str,
     method: &str,
     args: Vec<serde_json::Value>,
-    limits: Option<(u64, u32, &Arc<Mutex<DeadlineState>>)>,
+    limits: (u64, u32, &Arc<Mutex<DeadlineState>>),
 ) -> Result<serde_json::Value, PluginError> {
+    let (max_exec_ms, max_memory_mb, deadline_state) = limits;
     let svc_obj = ctx
         .userdata::<SandboxUserData>()
         .and_then(|ud| ud.tables.borrow().services.get(service_name).cloned())
@@ -606,42 +726,46 @@ fn call_stored_service_method(
 
     let func: Function = svc_obj
         .get(method)
-        .map_err(|e| PluginError::JsException {
-            plugin_id: provider_id.to_string(),
-            message: format!("service '{service_name}' method '{method}' error: {e}"),
-        })?;
+        .map_err(|e| classify_js_error(ctx, e, provider_id, max_exec_ms, max_memory_mb, deadline_state))?;
 
     let mut js_args = Vec::with_capacity(args.len());
     for a in &args {
-        js_args.push(json_to_js(ctx, a).map_err(|e| PluginError::JsException {
-            plugin_id: provider_id.to_string(),
-            message: format!("service arg error: {e}"),
-        })?);
+        js_args.push(
+            json_to_js(ctx, a).map_err(|e| {
+                classify_js_error(ctx, e, provider_id, max_exec_ms, max_memory_mb, deadline_state)
+            })?,
+        );
     }
 
     let mut rargs = rquickjs::function::Args::new(ctx.clone(), js_args.len());
-    rargs.push_args(js_args).map_err(|e| PluginError::JsException {
-        plugin_id: provider_id.to_string(),
-        message: format!("push_args error: {e}"),
+    rargs.push_args(js_args).map_err(|e| {
+        classify_js_error(ctx, e, provider_id, max_exec_ms, max_memory_mb, deadline_state)
     })?;
-    rargs.this(svc_obj).map_err(|e| PluginError::JsException {
-        plugin_id: provider_id.to_string(),
-        message: format!("this bind error: {e}"),
+    rargs.this(svc_obj).map_err(|e| {
+        classify_js_error(ctx, e, provider_id, max_exec_ms, max_memory_mb, deadline_state)
     })?;
 
     let res: Result<Value, _> = func.call_arg(rargs).catch(ctx);
     match res {
-        Ok(val) => js_to_json(ctx, val).map_err(|e| PluginError::JsException {
-            plugin_id: provider_id.to_string(),
-            message: format!("service return decode error: {e}"),
-        }),
-        Err(caught) => match limits {
-            Some((ms, mb, ds)) => Err(classify_caught(ctx, caught, provider_id, ms, mb, ds)),
-            None => Err(PluginError::JsException {
-                plugin_id: provider_id.to_string(),
-                message: format_caught_error(caught),
-            }),
-        },
+        Ok(val) => {
+            if deadline_state.lock().unwrap().timed_out {
+                return Err(PluginError::Timeout {
+                    plugin_id: provider_id.to_string(),
+                    max_exec_ms,
+                });
+            }
+            js_to_json(ctx, val).map_err(|e| {
+                classify_js_error(ctx, e, provider_id, max_exec_ms, max_memory_mb, deadline_state)
+            })
+        }
+        Err(caught) => Err(classify_caught(
+            ctx,
+            caught,
+            provider_id,
+            max_exec_ms,
+            max_memory_mb,
+            deadline_state,
+        )),
     }
 }
 
@@ -946,6 +1070,9 @@ fn build_ctx_object<'js>(
                     if let Ok(sh) = upgrade_shared(&c2) {
                         let mut inner = sh.inner.lock().unwrap();
                         let _ = inner.registry.remove_service_for_plugin(&pid2, &svc2);
+                        if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
+                            lc.effects.remove_service(&svc2);
+                        }
                     }
                     if let Some(ud) = c2.userdata::<SandboxUserData>() {
                         ud.tables.borrow_mut().services.remove(&svc2);
@@ -1127,53 +1254,38 @@ fn build_ctx_object<'js>(
         )?;
     }
 
-    // ctx.emit(event, payload) — protects host-only canonical events from plugin spoofing
+    // ctx.emit(event, payload) — enforces single-source-of-truth canonical event policy (`hooks.rs`)
     {
         let pid = plugin_id.to_string();
         root.set(
             "emit",
             Function::new(ctx.clone(), move |c: Ctx<'js>, event: String, args: Rest<Value<'js>>| {
                 clear_last_host_error(&c);
-                const RESERVED_HOST_EVENTS: &[&str] = &[
-                    canonical::TICK_BATCH,
-                    canonical::REPLAY_STATE,
-                    canonical::AFTER_SEEK,
-                    canonical::HOTKEY_PRESSED,
-                    canonical::LANGUAGE_CHANGED,
-                    canonical::WORKSPACE_SAVE_CHANGED,
-                    canonical::CHART_VIEWPORT_CHANGED,
-                    canonical::CHART_POINTER_CLICK,
-                    canonical::CHART_POINTER_HOVER,
-                    canonical::CHART_OBJECT_DRAGGED,
-                    canonical::CHART_OBJECT_DELETED,
-                    canonical::CHART_OPENED,
-                    canonical::CHART_CLOSED,
-                    canonical::CHART_TF_CHANGED,
-                    canonical::CHART_TEMPLATE_APPLIED,
-                    canonical::SYMBOL_SPEC_UPDATED,
-                    canonical::ACCOUNT_INFO_UPDATED,
-                    canonical::SCENE_ACTION,
-                    canonical::SCENE_RESET,
-                    canonical::PLUGIN_FAULTED,
-                    canonical::SERVICE_REGISTERED,
-                    canonical::SERVICE_REMOVED,
-                ];
-                if RESERVED_HOST_EVENTS.contains(&event.as_str()) {
+                let shared = upgrade_shared(&c)?;
+                let emit_check = {
+                    let inner = shared.inner.lock().unwrap();
+                    match inner.registry.manifest(&pid) {
+                        Some(manifest) => hooks::check_plugin_emit_allowed(&event, manifest),
+                        None => Err(format!("plugin manifest not found for emit '{event}'")),
+                    }
+                };
+                if let Err(reason) = emit_check {
                     return Err(set_host_err_and_throw(
                         &c,
                         PluginError::PermissionDenied {
                             plugin_id: pid.clone(),
-                            permission: format!("emit reserved host event '{event}'"),
+                            permission: reason,
                         },
                     ));
                 }
                 let Some(_depth) = DispatchDepthGuard::try_enter() else {
-                    if let Ok(sh) = upgrade_shared(&c) {
-                        sh.push_log(&pid, "warn", format!("emit '{event}' dropped: max recursion depth {MAX_DISPATCH_DEPTH}"));
-                    }
+                    shared.push_log(
+                        &pid,
+                        "warn",
+                        format!("emit '{event}' dropped: max recursion depth {MAX_DISPATCH_DEPTH}"),
+                    );
                     return Ok::<(), rquickjs::Error>(());
                 };
-                let shared = upgrade_shared(&c)?;
                 let payload = match args.0.into_iter().next() {
                     Some(v) => js_to_json(&c, v)?,
                     None => serde_json::Value::Null,
@@ -1183,10 +1295,14 @@ fn build_ctx_object<'js>(
                     inner.hooks.actions_for(&event)
                 };
                 for h in handlers {
+                    if !shared.is_healthy_active(&h.plugin_id) {
+                        continue;
+                    }
                     if let Err(err) =
                         shared.invoke_callback_shared(&h.plugin_id, h.callback_ref, payload.clone())
                     {
                         shared.push_log(&h.plugin_id, "error", format!("action '{event}' error: {err}"));
+                        shared.handle_plugin_fault(&h.plugin_id, &err);
                     }
                 }
                 Ok::<(), rquickjs::Error>(())
@@ -1218,9 +1334,14 @@ fn build_ctx_object<'js>(
                         }
                         hid
                     };
+                    let pid2 = pid.clone();
                     let disp = Function::new(c.clone(), move |c2: Ctx<'js>| {
                         if let Ok(sh) = upgrade_shared(&c2) {
-                            sh.inner.lock().unwrap().hooks.remove_hook(hook_id);
+                            let mut inner = sh.inner.lock().unwrap();
+                            inner.hooks.remove_hook(hook_id);
+                            if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
+                                lc.effects.remove_hook(hook_id);
+                            }
                         }
                         if let Some(ud) = c2.userdata::<SandboxUserData>() {
                             ud.tables.borrow_mut().callbacks.remove(&cb_ref);
@@ -1278,6 +1399,81 @@ fn build_ctx_object<'js>(
                     }
                     Ok::<(), rquickjs::Error>(())
                 })
+            })?,
+        )?;
+    }
+
+    // ctx.checkIntercept(guard, payload?) -> { allowed: boolean, reason?: string }
+    // Evaluates registered HookKind::Intercept guards with recursion depth limit, DeadlineGuard
+    // propagation, and fault isolation. Gated by the same canonical ownership policy as ctx.emit.
+    {
+        let pid = plugin_id.to_string();
+        root.set(
+            "checkIntercept",
+            Function::new(ctx.clone(), move |c: Ctx<'js>, guard: String, args: Rest<Value<'js>>| {
+                clear_last_host_error(&c);
+                let shared = upgrade_shared(&c)?;
+                let guard_check = {
+                    let inner = shared.inner.lock().unwrap();
+                    match inner.registry.manifest(&pid) {
+                        Some(manifest) => hooks::check_plugin_emit_allowed(&guard, manifest),
+                        None => Err(format!("plugin manifest not found for checkIntercept '{guard}'")),
+                    }
+                };
+                if let Err(reason) = guard_check {
+                    return Err(set_host_err_and_throw(
+                        &c,
+                        PluginError::PermissionDenied {
+                            plugin_id: pid.clone(),
+                            permission: reason,
+                        },
+                    ));
+                }
+                let Some(_depth) = DispatchDepthGuard::try_enter() else {
+                    shared.push_log(
+                        &pid,
+                        "warn",
+                        format!("checkIntercept '{guard}' skipped: max recursion depth {MAX_DISPATCH_DEPTH}"),
+                    );
+                    return json_to_js(&c, &serde_json::json!({ "allowed": true }));
+                };
+                let payload = match args.0.into_iter().next() {
+                    Some(v) => js_to_json(&c, v)?,
+                    None => serde_json::Value::Null,
+                };
+                let handlers: Vec<HookEntry> = {
+                    let inner = shared.inner.lock().unwrap();
+                    inner.hooks.intercepts_for(&guard)
+                };
+                for h in handlers {
+                    if !shared.is_healthy_active(&h.plugin_id) {
+                        continue;
+                    }
+                    match shared.invoke_callback_shared(&h.plugin_id, h.callback_ref, payload.clone()) {
+                        Ok(val) => {
+                            if val.get("action").and_then(|v| v.as_str()) == Some("cancel") {
+                                let reason = val
+                                    .get("reason")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("cancelled by plugin")
+                                    .to_string();
+                                return json_to_js(
+                                    &c,
+                                    &serde_json::json!({ "allowed": false, "reason": reason }),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            shared.push_log(
+                                &h.plugin_id,
+                                "error",
+                                format!("intercept '{guard}' error: {err}"),
+                            );
+                            shared.handle_plugin_fault(&h.plugin_id, &err);
+                        }
+                    }
+                }
+                json_to_js(&c, &serde_json::json!({ "allowed": true }))
             })?,
         )?;
     }
@@ -1458,7 +1654,16 @@ fn build_ctx_object<'js>(
             "clearTimeout",
             Function::new(ctx.clone(), move |c: Ctx<'js>, tid: u64| {
                 let shared = upgrade_shared(&c)?;
-                let cb = shared.inner.lock().unwrap().timers.cancel(&pid, tid);
+                let cb = {
+                    let mut inner = shared.inner.lock().unwrap();
+                    let cb = inner.timers.cancel(&pid, tid);
+                    if cb.is_some() {
+                        if let Some(lc) = inner.lifecycles.get_mut(&pid) {
+                            lc.effects.remove_timer(tid);
+                        }
+                    }
+                    cb
+                };
                 if let Some(cb_ref) = cb {
                     if let Some(ud) = c.userdata::<SandboxUserData>() {
                         ud.tables.borrow_mut().callbacks.remove(&cb_ref);
@@ -1474,7 +1679,16 @@ fn build_ctx_object<'js>(
             "clearInterval",
             Function::new(ctx.clone(), move |c: Ctx<'js>, tid: u64| {
                 let shared = upgrade_shared(&c)?;
-                let cb = shared.inner.lock().unwrap().timers.cancel(&pid, tid);
+                let cb = {
+                    let mut inner = shared.inner.lock().unwrap();
+                    let cb = inner.timers.cancel(&pid, tid);
+                    if cb.is_some() {
+                        if let Some(lc) = inner.lifecycles.get_mut(&pid) {
+                            lc.effects.remove_timer(tid);
+                        }
+                    }
+                    cb
+                };
                 if let Some(cb_ref) = cb {
                     if let Some(ud) = c.userdata::<SandboxUserData>() {
                         ud.tables.borrow_mut().callbacks.remove(&cb_ref);
@@ -2798,6 +3012,11 @@ fn build_net_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Objec
     Ok(obj)
 }
 
+/// Builds `ctx.workers`.
+///
+/// NOTE: `runChunked` executes **synchronously via cooperative slicing on the calling
+/// QuickJS thread**. It does NOT spawn a background thread or Web Worker, and remains
+/// bounded by the plugin's `limits.maxExecMs` and `limits.maxMemoryMb`.
 fn build_workers_api<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     ctx.eval::<(), _>(

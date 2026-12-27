@@ -1,3 +1,4 @@
+use crate::manifest::{Permission, PluginManifest, ServiceToken};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -51,6 +52,201 @@ pub mod canonical {
     pub const CHART_TF_CHANGED: &str = "chart.tfChanged";
     pub const SCENE_RESET: &str = "scene.reset";
     pub const PLUGIN_FAULTED: &str = "plugin.faulted";
+}
+
+/// Single source of truth listing every `canonical::*` event constant.
+/// Automated tests verify this list stays synchronized with `emit_policy`.
+pub const ALL_CANONICAL_EVENTS: &[&str] = &[
+    canonical::TICK_BATCH,
+    canonical::REPLAY_STATE,
+    canonical::SESSION_RESTORE,
+    canonical::HOTKEY_PRESSED,
+    canonical::ON_BEFORE_CLOSE,
+    canonical::SESSION_COLLECT,
+    canonical::EXPORT_COLLECT,
+    canonical::BEFORE_SEEK,
+    canonical::AFTER_SEEK,
+    canonical::TIMEZONE_CHANGED,
+    canonical::BEFORE_JUMP,
+    canonical::AFTER_JUMP,
+    canonical::HOTKEYS_CHANGED,
+    canonical::WORKSPACE_SAVE_CHANGED,
+    canonical::DOCK_GEOMETRY_CHANGED,
+    canonical::JOURNAL_STATE_CHANGED,
+    canonical::CHART_VIEWPORT_CHANGED,
+    canonical::CHART_POINTER_CLICK,
+    canonical::CHART_POINTER_HOVER,
+    canonical::CHART_OBJECT_DRAGGED,
+    canonical::CHART_OBJECT_DELETED,
+    canonical::CHART_CLOSED,
+    canonical::CHART_TEMPLATE_APPLIED,
+    canonical::SYMBOL_SPEC_UPDATED,
+    canonical::ACCOUNT_INFO_UPDATED,
+    canonical::SCENE_ACTION,
+    canonical::SCENE_TRANSFORM,
+    canonical::TRADE_BEFORE_OPEN,
+    canonical::TRADE_BEFORE_MODIFY,
+    canonical::TRADE_BEFORE_CLOSE,
+    canonical::TRADE_RISK_CALC,
+    canonical::TRADE_OPENED,
+    canonical::TRADE_MODIFIED,
+    canonical::TRADE_CLOSED,
+    canonical::SNAP_CAPTURE_META,
+    canonical::LANGUAGE_CHANGED,
+    canonical::SESSION_DIRTY,
+    canonical::JOURNAL_CHANGED,
+    canonical::JOURNAL_COMMIT_TOAST,
+    canonical::SERVICE_REGISTERED,
+    canonical::SERVICE_REMOVED,
+    canonical::CHART_OPENED,
+    canonical::CHART_TF_CHANGED,
+    canonical::SCENE_RESET,
+    canonical::PLUGIN_FAULTED,
+];
+
+/// Authorization policy governing JS `ctx.emit(event, payload)` for canonical events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmitPolicy {
+    /// Strictly reserved for the Rust host kernel (or filter/intercept APIs).
+    HostOnly,
+    /// Only the plugin providing the named exact versioned service (`manifest.provides`).
+    RequiresService(&'static str),
+    /// Only a plugin holding the specified permission.
+    RequiresPermission(Permission),
+    /// Only the plugin providing the exact versioned service AND holding the permission.
+    RequiresServiceAndPermission(&'static str, Permission),
+    /// Only a plugin providing one of the listed exact services OR holding the permission.
+    RequiresAnyServiceOrPermission(&'static [&'static str], Permission),
+}
+
+const SESSION_DIRTY_SERVICES: &[&str] = &["session.manager@1", "journal@1", "trader@1"];
+
+/// Returns the `ctx.emit` authorization policy for a canonical event, or `None` for
+/// plugin-defined custom events.
+pub fn emit_policy(event: &str) -> Option<EmitPolicy> {
+    match event {
+        // Host-only replay, lifecycle, filter, intercept, chart, telemetry, and kernel events
+        canonical::TICK_BATCH
+        | canonical::REPLAY_STATE
+        | canonical::HOTKEY_PRESSED
+        | canonical::ON_BEFORE_CLOSE
+        | canonical::SESSION_COLLECT
+        | canonical::EXPORT_COLLECT
+        | canonical::BEFORE_SEEK
+        | canonical::AFTER_SEEK
+        | canonical::WORKSPACE_SAVE_CHANGED
+        | canonical::DOCK_GEOMETRY_CHANGED
+        | canonical::CHART_VIEWPORT_CHANGED
+        | canonical::CHART_POINTER_CLICK
+        | canonical::CHART_POINTER_HOVER
+        | canonical::CHART_OBJECT_DRAGGED
+        | canonical::CHART_OBJECT_DELETED
+        | canonical::CHART_OPENED
+        | canonical::CHART_CLOSED
+        | canonical::CHART_TF_CHANGED
+        | canonical::CHART_TEMPLATE_APPLIED
+        | canonical::SYMBOL_SPEC_UPDATED
+        | canonical::ACCOUNT_INFO_UPDATED
+        | canonical::SCENE_ACTION
+        | canonical::SCENE_TRANSFORM
+        | canonical::SCENE_RESET
+        | canonical::TRADE_RISK_CALC
+        | canonical::LANGUAGE_CHANGED
+        | canonical::SERVICE_REGISTERED
+        | canonical::SERVICE_REMOVED
+        | canonical::PLUGIN_FAULTED => Some(EmitPolicy::HostOnly),
+
+        // Domain events owned by official/versioned service providers (exact token prevents @99 spoofing)
+        canonical::SESSION_RESTORE => Some(EmitPolicy::RequiresService("session.manager@1")),
+        canonical::TIMEZONE_CHANGED => Some(EmitPolicy::RequiresService("time.projector@1")),
+        canonical::JOURNAL_STATE_CHANGED
+        | canonical::JOURNAL_CHANGED
+        | canonical::JOURNAL_COMMIT_TOAST => Some(EmitPolicy::RequiresService("journal@1")),
+        canonical::TRADE_BEFORE_OPEN
+        | canonical::TRADE_BEFORE_MODIFY
+        | canonical::TRADE_BEFORE_CLOSE
+        | canonical::TRADE_OPENED
+        | canonical::TRADE_MODIFIED
+        | canonical::TRADE_CLOSED => {
+            Some(EmitPolicy::RequiresServiceAndPermission("trader@1", Permission::TradeSim))
+        }
+        canonical::SNAP_CAPTURE_META => {
+            Some(EmitPolicy::RequiresServiceAndPermission("snap@1", Permission::ChartSnap))
+        }
+        canonical::SESSION_DIRTY => Some(EmitPolicy::RequiresAnyServiceOrPermission(
+            SESSION_DIRTY_SERVICES,
+            Permission::JournalWrite,
+        )),
+
+        // Permission-gated domain events (no dedicated service token)
+        canonical::BEFORE_JUMP | canonical::AFTER_JUMP => {
+            Some(EmitPolicy::RequiresPermission(Permission::ReplayControl))
+        }
+        canonical::HOTKEYS_CHANGED => {
+            Some(EmitPolicy::RequiresPermission(Permission::HotkeyRegister))
+        }
+
+        _ => None,
+    }
+}
+
+fn manifest_provides_exact(manifest: &PluginManifest, token: &str) -> bool {
+    manifest
+        .provides
+        .iter()
+        .any(|p| ServiceToken::parse(p).is_ok_and(|t| t.canonical() == token))
+}
+
+/// Validates whether a plugin with `manifest` may call `ctx.emit(event, ...)`.
+pub fn check_plugin_emit_allowed(event: &str, manifest: &PluginManifest) -> Result<(), String> {
+    let Some(policy) = emit_policy(event) else {
+        return Ok(());
+    };
+    match policy {
+        EmitPolicy::HostOnly => Err(format!("emit reserved host event '{event}'")),
+        EmitPolicy::RequiresService(svc) => {
+            if manifest_provides_exact(manifest, svc) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "emit reserved event '{event}' (requires provides '{svc}')"
+                ))
+            }
+        }
+        EmitPolicy::RequiresPermission(perm) => {
+            if manifest.has_permission(perm) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "emit reserved event '{event}' (requires permission '{}')",
+                    perm.as_str()
+                ))
+            }
+        }
+        EmitPolicy::RequiresServiceAndPermission(svc, perm) => {
+            if manifest_provides_exact(manifest, svc) && manifest.has_permission(perm) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "emit reserved event '{event}' (requires provides '{svc}' and permission '{}')",
+                    perm.as_str()
+                ))
+            }
+        }
+        EmitPolicy::RequiresAnyServiceOrPermission(svcs, perm) => {
+            if manifest.has_permission(perm)
+                || svcs.iter().any(|svc| manifest_provides_exact(manifest, svc))
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "emit reserved event '{event}' (requires one of {:?} or permission '{}')",
+                    svcs,
+                    perm.as_str()
+                ))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

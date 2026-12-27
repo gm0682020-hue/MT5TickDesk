@@ -23,6 +23,19 @@
     "Previous": "قبلی",
     "Impact": "اهمیت",
     "Currency": "ارز",
+    "Offline News Importer (12 Formats)": "واردکننده آفلاین اخبار (۱۲ فرمت)",
+    "Right-Edge Dock Stripe Watchlist": "لیست پیگیری نوار رنگی لبه راست",
+    "Marks dock edge when matched on active replay day": "در صورت تطابق در روز ری‌پلی، لبه داک رنگی می‌شود",
+    "Custom CSV Column Mapping (optional)": "نگاشت سفارشی ستون‌های CSV (اختیاری)",
+    "Chart Lines": "خطوط روی چارت",
+    "All Currencies": "همه ارزها",
+    "Medium + High": "متوسط + مهم",
+    "High Only": "فقط مهم",
+    "All Impacts": "همه اهمیت‌ها",
+    "Clear": "پاک کردن",
+    "Add": "افزودن",
+    "No watched events configured.": "هیچ رویدادی در لیست پیگیری نیست.",
+    "No events in current replay window.": "خبری در بازه فعلی ری‌پلی وجود ندارد.",
     "No news events for this day.": "خبری برای این روز ثبت نشده است."
   }
 }

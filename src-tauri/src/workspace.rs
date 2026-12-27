@@ -504,8 +504,11 @@ impl WorkspaceManager {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        let tx_marker = dir.join(".checksum.pending");
+        let _ = atomic_write_path(&tx_marker, rel_path.as_bytes());
         atomic_write_path(&target, bytes).map_err(|e| e.to_string())?;
         self.write_checksums(&dir)?;
+        let _ = fs::remove_file(&tx_marker);
         Ok(target)
     }
 
@@ -620,18 +623,113 @@ impl WorkspaceManager {
         }
         let target = safe_join_relative(&dir, "plugins.json").map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+        let tx_marker = dir.join(".checksum.pending");
+        let _ = atomic_write_path(&tx_marker, b"plugins.json");
         atomic_write_path(&target, &bytes).map_err(|e| e.to_string())?;
         self.write_checksums(&dir)?;
+        let _ = fs::remove_file(&tx_marker);
         Ok(())
+    }
+
+    /// Recovers a save directory whose `checksums.sha256` disagrees with its primary files:
+    /// 1. If `.checksum.pending` exists (crash right between atomic file write and checksum update)
+    ///    and all core JSON files parse cleanly, rebuilds `checksums.sha256` preserving the newer write.
+    /// 2. Otherwise quarantines the corrupt primary files under `corrupt_<timestamp>/` and restores
+    ///    from the latest backup that passes SHA-256 verification.
+    pub fn recover_save_if_needed(&self, dir: &Path) -> Result<Option<String>, String> {
+        if self.verify_checksums(dir) {
+            let _ = fs::remove_file(dir.join(".checksum.pending"));
+            return Ok(None);
+        }
+
+        let tx_marker = dir.join(".checksum.pending");
+        if tx_marker.is_file() {
+            let all_valid_json = ["session.json", "journal.json", "drawings.json", "plugins.json"]
+                .iter()
+                .all(|f| {
+                    let p = dir.join(f);
+                    !p.is_file()
+                        || fs::read(&p)
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                            .is_some()
+                });
+            if all_valid_json {
+                self.write_checksums(dir)?;
+                let _ = fs::remove_file(&tx_marker);
+                return Ok(Some("checksum-rebuilt".to_string()));
+            }
+        }
+
+        let bdir = dir.join("backups");
+        let Ok(rd) = fs::read_dir(&bdir) else {
+            return Err("primary save checksum mismatch and no backups available".to_string());
+        };
+        let mut candidates: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    let id = p.file_name().and_then(|s| s.to_str())?.to_string();
+                    Some((id, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
+
+        let Some((backup_id, snap_dir)) = candidates
+            .into_iter()
+            .find(|(_, p)| self.verify_checksums(p))
+        else {
+            return Err("primary save checksum mismatch and no valid backup found".to_string());
+        };
+
+        let qdir = dir.join(format!("corrupt_{}", Utc::now().format("%Y%m%d_%H%M%S_%3f")));
+        let _ = fs::create_dir_all(&qdir);
+        for f in ["session.json", "journal.json", "drawings.json", "plugins.json", "checksums.sha256"] {
+            let p = dir.join(f);
+            if p.is_file() {
+                let _ = fs::copy(&p, qdir.join(f));
+            }
+        }
+        for f in ["session.json", "journal.json", "drawings.json", "plugins.json"] {
+            let src = snap_dir.join(f);
+            if src.is_file() {
+                let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+                atomic_write_path(&dir.join(f), &bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        let tpl_src = snap_dir.join("templates");
+        if tpl_src.is_dir() {
+            let tpl_dst = dir.join("templates");
+            let _ = fs::create_dir_all(&tpl_dst);
+            if let Ok(rd) = fs::read_dir(&tpl_src) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_file() {
+                        if let Some(name) = p.file_name() {
+                            if let Ok(bytes) = fs::read(&p) {
+                                let _ = atomic_write_path(&tpl_dst.join(name), &bytes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.write_checksums(dir)?;
+        let _ = fs::remove_file(&tx_marker);
+        Ok(Some(backup_id))
     }
 
     /// Creates a verified checkpoint in `<save>/backups/snap_<timestamp>/` and prunes
     /// oldest entries beyond `self.keep_backups` (default `10`).
-    /// Refuses to snapshot if primary `checksums.sha256` verification fails!
+    /// Auto-recovers from `.checksum.pending` or latest valid backup if primary checksum fails!
     pub fn create_checkpoint(&mut self, is_auto: bool) -> Result<WorkspaceBackupEntry, String> {
         let dir = self.active_save_dir()?;
         if !self.verify_checksums(&dir) {
-            return Err("primary save checksum mismatch — refusing to overwrite healthy backups".to_string());
+            self.recover_save_if_needed(&dir)?;
         }
         let backups_dir = dir.join("backups");
         fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
@@ -901,6 +999,50 @@ mod tests {
         let none_arch = ws.delete_save(&s1.name, true).unwrap();
         assert!(none_arch.is_none());
         assert!(!PathBuf::from(&s1.path).exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn checksum_crash_pending_and_backup_auto_recovery() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".test-tmp")
+            .join(format!(
+                "mt5td_ws_rec_{}_{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ));
+        let mut ws = WorkspaceManager::new(base.clone());
+        let saved = ws.create_save("rec-save", None).unwrap();
+        let save_dir = PathBuf::from(&saved.path);
+        ws.create_checkpoint(false).unwrap();
+
+        // Case A: crash between atomic journal write and checksum update (.checksum.pending present)
+        let pending_body = br#"{"trades":[{"id":"new1"}]}"#;
+        atomic_write_path(&save_dir.join(".checksum.pending"), b"journal.json").unwrap();
+        atomic_write_path(&save_dir.join("journal.json"), pending_body).unwrap();
+        assert!(!ws.verify_checksums(&save_dir));
+        let rec_a = ws.recover_save_if_needed(&save_dir).unwrap();
+        assert_eq!(rec_a.as_deref(), Some("checksum-rebuilt"));
+        assert!(ws.verify_checksums(&save_dir));
+        assert_eq!(fs::read(save_dir.join("journal.json")).unwrap(), pending_body);
+
+        // Save healthy checkpoint with new1
+        ws.create_checkpoint(false).unwrap();
+
+        // Case B: corrupt primary journal.json without pending marker -> auto-recovers from valid backup
+        fs::write(save_dir.join("journal.json"), b"{corrupt").unwrap();
+        assert!(!ws.verify_checksums(&save_dir));
+        ws.create_checkpoint(true).expect("checkpoint must auto-recover instead of staying locked out");
+        assert!(ws.verify_checksums(&save_dir));
+        assert_eq!(fs::read(save_dir.join("journal.json")).unwrap(), pending_body);
+        let has_quarantine = fs::read_dir(&save_dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("corrupt_"));
+        assert!(has_quarantine, "corrupt primary snapshot must be quarantined");
 
         let _ = fs::remove_dir_all(&base);
     }

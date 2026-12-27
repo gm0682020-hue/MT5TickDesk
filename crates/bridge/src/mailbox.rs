@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 static MAILBOX_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -186,6 +186,9 @@ pub struct Mailbox {
     retired_ea_instance_ids: VecDeque<i64>,
     ea_restarted: bool,
     last_heartbeat: Option<BridgeHeartbeat>,
+    last_hb_bytes: Option<Vec<u8>>,
+    last_hb_mtime: Option<SystemTime>,
+    last_hb_observed_at: Option<Instant>,
     stale_after_ms: i64,
     disconnect_after_ms: i64,
     quarantined_errors: Vec<String>,
@@ -229,6 +232,9 @@ impl Mailbox {
             retired_ea_instance_ids: VecDeque::with_capacity(32),
             ea_restarted: false,
             last_heartbeat: None,
+            last_hb_bytes: None,
+            last_hb_mtime: None,
+            last_hb_observed_at: None,
             stale_after_ms: DEFAULT_WATCHDOG_STALE_MS,
             disconnect_after_ms: DEFAULT_WATCHDOG_DISCONNECT_MS,
             quarantined_errors: Vec::new(),
@@ -557,6 +563,7 @@ impl Mailbox {
     /// Reads and caches `state.json` if present. Returns `Ok(None)` when `state.json` does not exist.
     pub fn read_heartbeat(&mut self) -> Result<Option<BridgeHeartbeat>> {
         let state_path = self.state_path();
+        let mtime = fs::metadata(&state_path).ok().and_then(|m| m.modified().ok());
         let Some(bytes) = read_bytes_if_present_with_retry(&state_path)? else {
             return Ok(None);
         };
@@ -579,16 +586,44 @@ impl Mailbox {
                 self.next_cmd_seq = last_cmd.saturating_add(1);
             }
         }
+        let first_observation = self.last_hb_observed_at.is_none();
+        let changed = first_observation
+            || self.last_hb_bytes.as_deref() != Some(bytes.as_slice())
+            || (mtime.is_some() && mtime != self.last_hb_mtime)
+            || self.last_heartbeat.as_ref().is_some_and(|prev| {
+                hb.ts_utc_ms != prev.ts_utc_ms
+                    || hb.last_evt_seq != prev.last_evt_seq
+                    || hb.last_cmd_seq != prev.last_cmd_seq
+                    || hb.ea_instance_id != prev.ea_instance_id
+            });
+        if changed {
+            let now = Instant::now();
+            self.last_hb_observed_at = if first_observation {
+                // On first observation, seed age from host-OS file mtime (never MT5 wall clock)
+                // so a stale state.json left over from a closed terminal starts Disconnected.
+                match mtime.and_then(|mt| SystemTime::now().duration_since(mt).ok()) {
+                    Some(age) if age.as_millis() > self.disconnect_after_ms as u128 => None,
+                    Some(age) => now.checked_sub(age).or(Some(now)),
+                    None => Some(now),
+                }
+            } else {
+                Some(now)
+            };
+            self.last_hb_bytes = Some(bytes);
+            self.last_hb_mtime = mtime;
+        }
         self.last_heartbeat = Some(hb.clone());
         Ok(Some(hb))
     }
 
-    /// Evaluates heartbeat staleness at `now_ms` against the `2,000 ms` threshold.
-    pub fn watchdog_status(&self, now_ms: i64) -> BridgeStatus {
-        let Some(hb) = &self.last_heartbeat else {
+    /// Evaluates heartbeat freshness using host-side monotonic `Instant` of the last observed
+    /// heartbeat change (content / mtime / sequence), immune to MT5/Wine wall-clock skew.
+    /// `_now_ms` is retained for signature compatibility.
+    pub fn watchdog_status(&self, _now_ms: i64) -> BridgeStatus {
+        let Some(observed_at) = self.last_hb_observed_at else {
             return BridgeStatus::Disconnected;
         };
-        let age_ms = now_ms.saturating_sub(hb.ts_utc_ms);
+        let age_ms = observed_at.elapsed().as_millis().min(i64::MAX as u128) as i64;
         if age_ms <= self.stale_after_ms {
             BridgeStatus::Connected
         } else if age_ms <= self.disconnect_after_ms {
@@ -863,12 +898,15 @@ mod tests {
     #[test]
     fn heartbeat_and_2000ms_watchdog_transitions() {
         let tmp = TempDir::new("hb");
-        let mut mbox = Mailbox::open(&tmp.path).expect("open mailbox");
+        let mut mbox = Mailbox::open(&tmp.path)
+            .expect("open mailbox")
+            .with_watchdog_thresholds(400, 1200);
 
         // Missing state.json -> None & Disconnected
         assert!(mbox.read_heartbeat().expect("read missing").is_none());
         assert_eq!(mbox.watchdog_status(10_000), BridgeStatus::Disconnected);
 
+        // Wildly skewed MT5 wall clock (ts_utc_ms=10_000) must still read Connected when freshly written
         let hb = json!({
             "protocol": 1,
             "ts_utc_ms": 10_000,
@@ -886,12 +924,32 @@ mod tests {
             .expect("read heartbeat")
             .expect("present");
         assert_eq!(parsed.ts_utc_ms, 10_000);
-        assert_eq!(mbox.watchdog_status(10_000), BridgeStatus::Connected);
-        assert_eq!(mbox.watchdog_status(12_000), BridgeStatus::Connected);
-        assert_eq!(mbox.watchdog_status(12_001), BridgeStatus::Reconnecting);
-        assert!(mbox.watchdog_status(12_001).is_stale());
-        assert_eq!(mbox.watchdog_status(20_000), BridgeStatus::Reconnecting);
-        assert_eq!(mbox.watchdog_status(20_001), BridgeStatus::Disconnected);
+        assert_eq!(mbox.watchdog_status(9_999_999_999_999), BridgeStatus::Connected);
+
+        // No heartbeat change past stale_after_ms (400ms) -> Reconnecting
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(mbox.read_heartbeat().expect("re-read unchanged").is_some(), true);
+        assert_eq!(mbox.watchdog_status(10_000), BridgeStatus::Reconnecting);
+        assert!(mbox.watchdog_status(10_000).is_stale());
+
+        // Past disconnect_after_ms (1200ms) -> Disconnected
+        thread::sleep(Duration::from_millis(800));
+        assert_eq!(mbox.watchdog_status(10_000), BridgeStatus::Disconnected);
+
+        // Heartbeat content change (even with still-skewed ts_utc_ms) -> Connected again
+        let hb2 = json!({
+            "protocol": 1,
+            "ts_utc_ms": 10_001,
+            "symbol": "RPL_DJI30",
+            "chart_ids": [42],
+            "last_time_msc": 1_739_541_600_250i64,
+            "m1_bars": 21,
+            "active_timer_ms": 16
+        });
+        atomic_write_bytes(&mbox.state_path(), &serde_json::to_vec(&hb2).unwrap())
+            .expect("write updated state.json");
+        assert!(mbox.read_heartbeat().expect("read updated").is_some());
+        assert_eq!(mbox.watchdog_status(0), BridgeStatus::Connected);
     }
 
     #[test]
@@ -1146,8 +1204,8 @@ mod tests {
         let missing_hb = br#"{"ts_utc_ms":100}"#;
         assert!(serde_json::from_slice::<BridgeHeartbeat>(missing_hb).is_err());
 
-        // Path traversal in batch_file/dump_file/tpl_file/out_file must fail validate()
-        for bad in ["../secret.bin", "batches/../../evil.bin", "C:\\abs.bin", "other/file.bin"] {
+        // Path traversal and bare filenames without required subdir prefix must fail validate()
+        for bad in ["../secret.bin", "batches/../../evil.bin", "C:\\abs.bin", "other/file.bin", "bare_batch.bin"] {
             let cmd = IpcCommand::new(
                 1,
                 1000,

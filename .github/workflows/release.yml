@@ -165,23 +165,54 @@ jobs:
           node scripts/release-artifacts.mjs sign-and-manifest "$TAG" staging release-notes.md
           (cd staging && sha256sum -c SHA256SUMS.txt)
 
-      - name: Atomically create single Draft Release & publish if latest
+      - name: Atomically create or update Release & publish if latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Deleting pre-existing release draft/entry for $TAG to upload atomically..."
-            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          shopt -s nullglob
+          STAGED_FILES=(staging/*)
+          if [ "${#STAGED_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No staged files found in staging/" >&2
+            exit 1
           fi
-          gh release create "$TAG" staging/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --draft \
-            --title "MT5TickDesk $TAG" \
-            --notes-file release-notes.md
+          for f in "${STAGED_FILES[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "ERROR: Missing or non-regular staged asset: $f" >&2
+              exit 1
+            fi
+          done
+
           if [[ "$TAG" == *-* ]]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+            PUB_FLAGS=(--draft=false --prerelease --latest=false)
           else
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            PUB_FLAGS=(--draft=false --latest)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release found for $TAG — updating assets in place without deleting the release..."
+            OLD_ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            # Upload/replace all new assets first so an error never destroys the live release.
+            gh release upload "$TAG" "${STAGED_FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "MT5TickDesk $TAG" \
+              --notes-file release-notes.md \
+              "${PUB_FLAGS[@]}"
+            # Only remove stale assets AFTER every new asset has uploaded and metadata updated.
+            while IFS= read -r old_name; do
+              [ -z "$old_name" ] && continue
+              if [ ! -f "staging/$old_name" ]; then
+                echo "Removing stale release asset: $old_name"
+                gh release delete-asset "$TAG" "$old_name" --repo "$GITHUB_REPOSITORY" --yes
+              fi
+            done <<< "$OLD_ASSETS"
+          else
+            gh release create "$TAG" "${STAGED_FILES[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --title "MT5TickDesk $TAG" \
+              --notes-file release-notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${PUB_FLAGS[@]}"
           fi
           echo "Published MT5TickDesk $TAG successfully."

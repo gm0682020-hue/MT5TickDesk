@@ -13,7 +13,9 @@ function csvCell(v) {
     return String(v);
   }
   let s = String(v == null ? "" : v);
-  if (/^[=+\-@\t\r]/.test(s)) {
+  // Allow valid negative numbers (e.g. "-1.5", "-20.00") without spreadsheet formula prefix
+  const isNegativeNum = /^-\d+(?:\.\d+)?$/.test(s.trim());
+  if (!isNegativeNum && /^[=+\-@\t\r]/.test(s)) {
     s = "'" + s;
   }
   if (/[",\r\n]/.test(s)) {
@@ -55,9 +57,29 @@ function computeScorecard(trades, setupDefaults) {
   let buyCount = 0;
   let sellCount = 0;
   let totalR = 0;
+  let rCount = 0;
   let missingRCount = 0;
-  let cumEq = 0;
+  let grossWinR = 0;
+  let grossLossR = 0;
+  let winRCount = 0;
+  let lossRCount = 0;
+  let cumR = 0;
+  let peakR = 0;
+  let maxDrawdownR = 0;
+  let curWinStreak = 0;
+  let curLossStreak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
   const equity = [{ seq: 0, date: "", value: 0 }];
+
+  let pnlCount = 0;
+  let cumPnl = 0;
+  let peakPnl = 0;
+  let maxDrawdownPnl = 0;
+  let grossWinPnl = 0;
+  let grossLossPnl = 0;
+  const pnlEquity = [{ seq: 0, date: "", value: 0 }];
+
   const bySetup = new Map();
   const byDay = new Map();
 
@@ -65,9 +87,21 @@ function computeScorecard(trades, setupDefaults) {
     const res = String(t.result || "").toUpperCase();
     const missed = Boolean(t.extra && t.extra.missed);
     if (missed) missedCount += 1;
-    if (res === "TP") tpCount += 1;
-    else if (res === "SL") slCount += 1;
-    else if (res === "BE") beCount += 1;
+    if (res === "TP") {
+      tpCount += 1;
+      curWinStreak += 1;
+      curLossStreak = 0;
+      if (curWinStreak > maxWinStreak) maxWinStreak = curWinStreak;
+    } else if (res === "SL") {
+      slCount += 1;
+      curLossStreak += 1;
+      curWinStreak = 0;
+      if (curLossStreak > maxLossStreak) maxLossStreak = curLossStreak;
+    } else if (res === "BE") {
+      beCount += 1;
+      curWinStreak = 0;
+      curLossStreak = 0;
+    }
 
     const dir = String(t.direction || "").toLowerCase();
     if (dir === "buy" || dir === "long") buyCount += 1;
@@ -77,9 +111,27 @@ function computeScorecard(trades, setupDefaults) {
     if (stepDelta === null) {
       missingRCount += 1;
     } else {
+      rCount += 1;
       totalR += stepDelta;
-      cumEq += stepDelta;
-      equity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumEq * 100) / 100 });
+      cumR += stepDelta;
+      if (cumR > peakR) peakR = cumR;
+      const dd = peakR - cumR;
+      if (dd > maxDrawdownR) maxDrawdownR = dd;
+      if (stepDelta > 0) { grossWinR += stepDelta; winRCount += 1; }
+      else if (stepDelta < 0) { grossLossR += Math.abs(stepDelta); lossRCount += 1; }
+      equity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumR * 100) / 100 });
+    }
+
+    const np = t.extra && typeof t.extra.netPnl === "number" && Number.isFinite(t.extra.netPnl) ? t.extra.netPnl : null;
+    if (np !== null) {
+      pnlCount += 1;
+      cumPnl += np;
+      if (cumPnl > peakPnl) peakPnl = cumPnl;
+      const ddP = peakPnl - cumPnl;
+      if (ddP > maxDrawdownPnl) maxDrawdownPnl = ddP;
+      if (np > 0) grossWinPnl += np;
+      else if (np < 0) grossLossPnl += Math.abs(np);
+      pnlEquity.push({ seq: t.seq, date: t.replay_date, value: Math.round(cumPnl * 100) / 100 });
     }
 
     const setups = Array.isArray(t.setups) && t.setups.length > 0 ? t.setups : ["Unspecified"];
@@ -104,7 +156,14 @@ function computeScorecard(trades, setupDefaults) {
 
   const decided = tpCount + slCount;
   const winRate = decided > 0 ? Math.round((tpCount / decided) * 1000) / 10 : 0;
+  const hasAnyR = rCount > 0;
   const rComplete = missingRCount === 0 && trades.length > 0;
+  const profitFactor =
+    hasAnyR && grossLossR > 0
+      ? Math.round((grossWinR / grossLossR) * 100) / 100
+      : pnlCount > 0 && grossLossPnl > 0
+        ? Math.round((grossWinPnl / grossLossPnl) * 100) / 100
+        : null;
 
   return {
     totalTrades: trades.length,
@@ -116,13 +175,27 @@ function computeScorecard(trades, setupDefaults) {
     missedCount,
     buyCount,
     sellCount,
-    hasR: rComplete,
+    hasR: hasAnyR,
+    rComplete,
+    rCoveredCount: rCount,
+    rCoverageLabel: `${rCount}/${trades.length}`,
     missingRCount,
-    totalR: rComplete ? Math.round(totalR * 100) / 100 : null,
-    expectancyR: rComplete ? Math.round((totalR / trades.length) * 100) / 100 : null,
+    totalR: hasAnyR ? Math.round(totalR * 100) / 100 : null,
+    expectancyR: hasAnyR ? Math.round((totalR / rCount) * 100) / 100 : null,
+    avgWinR: winRCount > 0 ? Math.round((grossWinR / winRCount) * 100) / 100 : null,
+    avgLossR: lossRCount > 0 ? Math.round((-grossLossR / lossRCount) * 100) / 100 : null,
+    maxDrawdownR: hasAnyR ? Math.round(maxDrawdownR * 100) / 100 : null,
+    profitFactor,
+    maxWinStreak,
+    maxLossStreak,
+    hasPnl: pnlCount > 0,
+    pnlCoveredCount: pnlCount,
+    totalPnl: pnlCount > 0 ? Math.round(cumPnl * 100) / 100 : null,
+    maxDrawdownPnl: pnlCount > 0 ? Math.round(maxDrawdownPnl * 100) / 100 : null,
+    pnlEquityCurve: pnlCount > 0 ? pnlEquity : [],
     setupBreakdown: [...bySetup.values()],
     dayBreakdown: [...byDay.values()],
-    equityCurve: rComplete ? equity : []
+    equityCurve: hasAnyR ? equity : []
   };
 }
 
@@ -160,21 +233,72 @@ function buildEquitySvg(points) {
   </svg>`;
 }
 
+function renderPluginSectionHtml(sec) {
+  if (sec.kind === "cards" && Array.isArray(sec.data)) {
+    const cards = sec.data
+      .map((item) => {
+        const imgHtml =
+          item && typeof item.dataUri === "string" && item.dataUri.startsWith("data:image/")
+            ? `<img src="${escHtml(item.dataUri)}" alt="${escHtml(item.label || "Chart Snap")}" style="max-width:100%;border-radius:8px;border:1px solid #E5E7EB;"/>`
+            : "";
+        return `<div class="snap-card"><div class="mono" style="margin-bottom:6px;">${escHtml(item.replay_date || "")} · ${escHtml(item.symbol || "")} ${escHtml(item.tf || "")}</div>${imgHtml}</div>`;
+      })
+      .join("");
+    return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><div class="snap-grid">${cards}</div></section>`;
+  }
+  if (sec.kind === "table" && Array.isArray(sec.data) && sec.data.length > 0 && typeof sec.data[0] === "object") {
+    const cols = Object.keys(sec.data[0]);
+    const head = cols.map((c) => `<th>${escHtml(c)}</th>`).join("");
+    const body = sec.data
+      .map((row) => `<tr>${cols.map((c) => `<td>${escHtml(row && row[c] !== undefined ? row[c] : "")}</td>`).join("")}</tr>`)
+      .join("");
+    return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></section>`;
+  }
+  if (sec.kind === "html") {
+    // Always escape raw plugin HTML to prevent XSS inside standalone report
+    return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><div class="mono" style="white-space:pre-wrap;">${escHtml(typeof sec.data === "string" ? sec.data : JSON.stringify(sec.data, null, 2))}</div></section>`;
+  }
+  if (sec.kind === "markdown") {
+    const lines = String(sec.data == null ? "" : sec.data).split(/\r?\n/);
+    const rendered = lines
+      .map((line) => {
+        if (line.startsWith("### ")) return `<h4>${escHtml(line.slice(4))}</h4>`;
+        if (line.startsWith("## ")) return `<h3>${escHtml(line.slice(3))}</h3>`;
+        if (line.startsWith("# ")) return `<h2>${escHtml(line.slice(2))}</h2>`;
+        if (line.startsWith("- ")) return `<div>&bull; ${escHtml(line.slice(2))}</div>`;
+        return `<p style="margin:4px 0;">${escHtml(line)}</p>`;
+      })
+      .join("");
+    return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div>${rendered}</section>`;
+  }
+  return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><pre class="mono" style="white-space:pre-wrap;margin:0;">${escHtml(JSON.stringify(sec.data, null, 2))}</pre></section>`;
+}
+
 function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
   const stats = includeStats ? computeScorecard(trades, setupDefaults) : null;
-  const rLabel = stats && stats.hasR ? `${stats.totalR}R` : stats ? `Unknown (${stats.missingRCount} missing R)` : "";
-  const expLabel = stats && stats.hasR ? `${stats.expectancyR}R` : stats ? `Unknown (${stats.missingRCount} missing R)` : "";
+  const rLabel = stats && stats.hasR
+    ? `${stats.totalR}R (${stats.rCoverageLabel})`
+    : stats
+      ? `Unknown (${stats.missingRCount} missing R)`
+      : "";
+  const expLabel = stats && stats.hasR ? `${stats.expectancyR}R` : "";
   const kpiHtml = stats
     ? `<section class="grid">
         <div class="kpi"><div class="k-lbl">Total Trades</div><div class="k-val">${stats.totalTrades}</div></div>
         <div class="kpi"><div class="k-lbl">Win Rate</div><div class="k-val">${stats.winRate}%</div></div>
         <div class="kpi"><div class="k-lbl">TP / SL / BE</div><div class="k-val">${stats.tpCount} / ${stats.slCount} / ${stats.beCount}</div></div>
-        <div class="kpi"><div class="k-lbl">Net R / Expectancy</div><div class="k-val" style="font-size:${stats.hasR ? "22px" : "13px"}">${escHtml(rLabel)}${stats.hasR ? ` · ${escHtml(expLabel)}` : ""}</div></div>
+        <div class="kpi"><div class="k-lbl">Net R / Expectancy</div><div class="k-val" style="font-size:${stats.hasR ? "18px" : "13px"}">${escHtml(rLabel)}${stats.hasR ? ` · ${escHtml(expLabel)}` : ""}</div></div>
+        <div class="kpi"><div class="k-lbl">Profit Factor</div><div class="k-val">${stats.profitFactor !== null ? escHtml(stats.profitFactor) : "-"}</div></div>
+        <div class="kpi"><div class="k-lbl">Max Drawdown</div><div class="k-val">${stats.maxDrawdownR !== null ? `${escHtml(stats.maxDrawdownR)}R` : stats.maxDrawdownPnl !== null ? escHtml(stats.maxDrawdownPnl) : "-"}</div></div>
+        <div class="kpi"><div class="k-lbl">Avg Win / Avg Loss</div><div class="k-val" style="font-size:16px">${stats.avgWinR !== null ? `${stats.avgWinR}R` : "-"} / ${stats.avgLossR !== null ? `${stats.avgLossR}R` : "-"}</div></div>
+        <div class="kpi"><div class="k-lbl">Streaks (W / L)</div><div class="k-val">${stats.maxWinStreak} / ${stats.maxLossStreak}</div></div>
       </section>
       <section class="card">
-        <div class="card-h">Cumulative R Curve</div>
-        ${stats.hasR ? buildEquitySvg(stats.equityCurve) : `<p class="mono" style="color:#6B7280;margin:0;">Unknown — enter R multiple for all TP trades (${stats.missingRCount} missing R) or configure per-setup default R.</p>`}
+        <div class="card-h">Cumulative R Curve (${escHtml(stats.rCoverageLabel)} covered)</div>
+        ${stats.hasR ? buildEquitySvg(stats.equityCurve) : `<p class="mono" style="color:#6B7280;margin:0;">Unknown — enter R multiple for TP trades (${stats.missingRCount} missing R) or configure per-setup default R.</p>`}
+        ${stats.missingRCount > 0 && stats.hasR ? `<p class="mono" style="color:#6B7280;margin:6px 0 0;font-size:11px;">Unknown R on ${stats.missingRCount} trade(s); curve computed over ${stats.rCoverageLabel} covered trades.</p>` : ""}
       </section>
+      ${stats.hasPnl ? `<section class="card"><div class="card-h">Net PnL Equity Curve (${stats.totalPnl >= 0 ? "+" : ""}${stats.totalPnl}, ${stats.pnlCoveredCount}/${stats.totalTrades})</div>${buildEquitySvg(stats.pnlEquityCurve)}</section>` : ""}
       <section class="split">
         <div class="card">
           <div class="card-h">Setup Breakdown</div>
@@ -213,21 +337,7 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
 
   const extraSectionsHtml = (sections || [])
     .filter((s) => s.pluginId !== "quick-journal")
-    .map((sec) => {
-      if (sec.kind === "cards" && Array.isArray(sec.data)) {
-        const cards = sec.data
-          .map((item) => {
-            const imgHtml =
-              item && typeof item.dataUri === "string" && item.dataUri.startsWith("data:image/")
-                ? `<img src="${escHtml(item.dataUri)}" alt="${escHtml(item.label || "Chart Snap")}" style="max-width:100%;border-radius:8px;border:1px solid #E5E7EB;"/>`
-                : "";
-            return `<div class="snap-card"><div class="mono" style="margin-bottom:6px;">${escHtml(item.replay_date || "")} · ${escHtml(item.symbol || "")} ${escHtml(item.tf || "")}</div>${imgHtml}</div>`;
-          })
-          .join("");
-        return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><div class="snap-grid">${cards}</div></section>`;
-      }
-      return `<section class="card"><div class="card-h">${escHtml(sec.title)}</div><pre class="mono" style="white-space:pre-wrap;margin:0;">${escHtml(JSON.stringify(sec.data, null, 2))}</pre></section>`;
-    })
+    .map(renderPluginSectionHtml)
     .join("");
 
   return `<!doctype html>
@@ -298,10 +408,14 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
 </html>`;
 }
 
-function renderCsvReport(trades) {
+function renderCsvReport(trades, sections, includeStats, setupDefaults) {
   const header = ["Seq", "ReplayDate", "Origin", "Symbol", "Direction", "Setups", "Result", "Ticket", "Lots", "OpenPrice", "ClosePrice", "Commission", "NetPnl", "Missed", "RMultiple", "Note"].join(",");
   const rows = trades.map((t) => {
     const ex = t.extra || {};
+    const resolvedR =
+      ex.r_multiple !== null && ex.r_multiple !== undefined
+        ? ex.r_multiple
+        : resolveTradeR(t, setupDefaults);
     return [
       csvCell(t.seq),
       csvCell(t.replay_date),
@@ -317,11 +431,41 @@ function renderCsvReport(trades) {
       csvCell(ex.commission ?? ""),
       csvCell(ex.netPnl ?? ""),
       csvCell(Boolean(ex.missed)),
-      csvCell(ex.r_multiple !== null && ex.r_multiple !== undefined ? ex.r_multiple : ""),
+      csvCell(resolvedR !== null && resolvedR !== undefined ? resolvedR : ""),
       csvCell(ex.note || "")
     ].join(",");
   });
-  return `\uFEFF${header}\r\n${rows.join("\r\n")}\r\n`;
+  const lines = [header, ...rows];
+  if (includeStats) {
+    const s = computeScorecard(trades, setupDefaults);
+    lines.push("");
+    lines.push(["SummaryMetric", "Value"].join(","));
+    lines.push([csvCell("TotalTrades"), csvCell(s.totalTrades)].join(","));
+    lines.push([csvCell("WinRatePct"), csvCell(s.winRate)].join(","));
+    lines.push([csvCell("TP/SL/BE"), csvCell(`${s.tpCount}/${s.slCount}/${s.beCount}`)].join(","));
+    lines.push([csvCell("NetR"), csvCell(s.totalR !== null ? s.totalR : "")].join(","));
+    lines.push([csvCell("RCoverage"), csvCell(s.rCoverageLabel)].join(","));
+    lines.push([csvCell("ProfitFactor"), csvCell(s.profitFactor !== null ? s.profitFactor : "")].join(","));
+    lines.push([csvCell("MaxDrawdownR"), csvCell(s.maxDrawdownR !== null ? s.maxDrawdownR : "")].join(","));
+    lines.push([csvCell("MaxWinStreak"), csvCell(s.maxWinStreak)].join(","));
+    lines.push([csvCell("MaxLossStreak"), csvCell(s.maxLossStreak)].join(","));
+    if (s.hasPnl) lines.push([csvCell("TotalNetPnl"), csvCell(s.totalPnl)].join(","));
+  }
+  const extraSecs = (sections || []).filter((sec) => sec && sec.pluginId !== "quick-journal");
+  for (const sec of extraSecs) {
+    lines.push("");
+    lines.push([csvCell(`Section:${sec.title || sec.pluginId}`), csvCell(sec.kind || "data")].join(","));
+    if (Array.isArray(sec.data) && sec.data.length > 0 && typeof sec.data[0] === "object") {
+      const cols = Object.keys(sec.data[0]);
+      lines.push(cols.map(csvCell).join(","));
+      for (const row of sec.data) {
+        lines.push(cols.map((c) => csvCell(row && row[c] !== undefined && c !== "dataUri" ? row[c] : c === "dataUri" ? "[embedded]" : "")).join(","));
+      }
+    } else if (sec.data !== undefined) {
+      lines.push(csvCell(typeof sec.data === "string" ? sec.data : JSON.stringify(sec.data)));
+    }
+  }
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
 function mdEsc(s) {
@@ -359,6 +503,22 @@ export default function apply(ctx) {
   let format = ctx.storage.get("format") || "html";
   let lastExport = ctx.storage.get("lastExport") || null;
   let setupDefaultR = ctx.storage.get("setupDefaultR") || {};
+  let previewRevealed = false;
+
+  const isBlindModeActive = () => {
+    try {
+      const journal = ctx.has("journal@1") ? ctx.inject("journal@1?") : null;
+      if (journal && typeof journal.getSchema === "function") {
+        const sc = journal.getSchema();
+        if (sc && typeof sc.blindMode === "boolean") return sc.blindMode;
+      }
+      if (journal && typeof journal.getLiveView === "function") {
+        const lv = journal.getLiveView();
+        if (lv && typeof lv.blind_mode === "boolean") return lv.blind_mode;
+      }
+    } catch (_) {}
+    return false;
+  };
 
   const collectExportData = () => {
     const journal = ctx.has("journal@1") ? ctx.inject("journal@1?") : null;
@@ -381,11 +541,15 @@ export default function apply(ctx) {
 
   const pushState = () => {
     const { trades, sections } = collectExportData();
-    const previewStats = includeSummaryStats ? computeScorecard(trades, setupDefaultR) : null;
+    const blindMode = isBlindModeActive();
+    const canShowPreview = includeSummaryStats && (!blindMode || previewRevealed);
+    const previewStats = canShowPreview ? computeScorecard(trades, setupDefaultR) : null;
     ctx.ui.post("export-panel", {
       type: "state",
       format,
       includeSummaryStats,
+      blindMode,
+      previewRevealed,
       setupDefaultR,
       tradeCount: trades.length,
       sectionCount: sections.length,
@@ -419,7 +583,7 @@ export default function apply(ctx) {
     if (ext === "html") {
       content = renderHtmlReport(trades, sections, useStats, setupDefaultR);
     } else if (ext === "csv") {
-      content = renderCsvReport(trades);
+      content = renderCsvReport(trades, sections, useStats, setupDefaultR);
     } else if (ext === "md") {
       content = renderMarkdownReport(trades, useStats, setupDefaultR);
     } else {
@@ -449,36 +613,44 @@ export default function apply(ctx) {
     pushState();
   };
 
-  ctx.ui.onMessage("export-summary", (msg) => {
-    if (msg && msg.action === "export-now") {
-      runExport(format, includeSummaryStats);
-    }
-  });
-
-  ctx.ui.onMessage("export-panel", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "ready" || msg.type === "refresh") {
-      pushState();
-    } else if (msg.type === "setOptions") {
-      if (msg.format) format = String(msg.format);
-      if (msg.includeSummaryStats !== undefined) includeSummaryStats = Boolean(msg.includeSummaryStats);
-      if (msg.setupDefaultR && typeof msg.setupDefaultR === "object") {
-        const clean = {};
-        for (const [k, v] of Object.entries(msg.setupDefaultR)) {
-          const n = Number(v);
-          if (Number.isFinite(n)) clean[String(k)] = n;
-        }
-        setupDefaultR = clean;
-        ctx.storage.set("setupDefaultR", setupDefaultR);
+  ctx.effect(() => {
+    const d1 = ctx.ui.onMessage("export-summary", (msg) => {
+      if (msg && msg.action === "export-now") {
+        runExport(format, includeSummaryStats);
       }
-      ctx.storage.set("format", format);
-      ctx.storage.set("includeSummaryStats", includeSummaryStats);
-      pushState();
-    } else if (msg.type === "export") {
-      runExport(msg.format || format, msg.includeSummaryStats);
-    }
+    });
+    const d2 = ctx.ui.onMessage("export-panel", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "ready" || msg.type === "refresh") {
+        pushState();
+      } else if (msg.type === "revealPreview") {
+        previewRevealed = Boolean(msg.revealed);
+        pushState();
+      } else if (msg.type === "setOptions") {
+        if (msg.format) format = String(msg.format);
+        if (msg.includeSummaryStats !== undefined) includeSummaryStats = Boolean(msg.includeSummaryStats);
+        if (msg.setupDefaultR && typeof msg.setupDefaultR === "object") {
+          const clean = {};
+          for (const [k, v] of Object.entries(msg.setupDefaultR)) {
+            const n = Number(v);
+            if (Number.isFinite(n)) clean[String(k)] = n;
+          }
+          setupDefaultR = clean;
+          ctx.storage.set("setupDefaultR", setupDefaultR);
+        }
+        ctx.storage.set("format", format);
+        ctx.storage.set("includeSummaryStats", includeSummaryStats);
+        pushState();
+      } else if (msg.type === "export") {
+        runExport(msg.format || format, msg.includeSummaryStats);
+      }
+    });
+    const d3 = ctx.on("journal.changed", pushState);
+    pushState();
+    return () => {
+      if (typeof d1 === "function") try { d1(); } catch (_) {}
+      if (typeof d2 === "function") try { d2(); } catch (_) {}
+      if (typeof d3 === "function") try { d3(); } catch (_) {}
+    };
   });
-
-  ctx.on("journal.changed", pushState);
-  pushState();
 }

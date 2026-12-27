@@ -13,7 +13,7 @@
 
 ```mermaid
 flowchart LR
-  Host["MT5TickDesk Host\n(Plugin Kernel v3)"]
+  Host["MT5TickDesk Host\n(Plugin Kernel v4)"]
   Plugin["session-persistence\n(v2.1.0 / MIT)"]
   Storage["Scoped Storage\n(plugin-storage/session-persistence/)"]
   UI["UI Slots\n(declarative / iframe)"]
@@ -47,6 +47,6 @@ flowchart LR
 ۲. در `manifest.json` مقدار `apiVersion: "2.1"`، `license: "MIT"` و مجوزهای دقیق بالا را تعریف کنید.  
 ۳. تابع `export default function apply(ctx)` را فقط با API عمومی `mt5tickdesk-sdk.d.ts` پیاده‌سازی کنید.  
 ۴. تمام هوک‌ها، تایمرها، پنجره‌ها و دستورات را داخل `ctx.effect(...)` ثبت کنید تا در زمان خاموش‌کردن یا Reload هیچ نشت منبعی باقی نماند.  
-۵. آیکون `assets/icon.svg`، مستندات دوزبانه، `LICENSE` و `mt5tickdesk-plugin.json` را اضافه کرده و با `.\scripts\pack-plugins.ps1` بسته‌بندی کنید.
+۵. آیکون `assets/icon.svg`، مستندات دوزبانه، `LICENSE` و `mt5tickdesk-plugin.json` را اضافه کرده و با `node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug` بسته‌بندی کنید.
 
 </div>

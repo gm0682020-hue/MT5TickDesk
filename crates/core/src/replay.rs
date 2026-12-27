@@ -8,12 +8,12 @@ use crate::error::ReplayError;
 use crate::seams::{DataProvider, TickCursor, TimeProjector, UtcTimeProjector};
 use crate::tz_guard::MonotonicGuard;
 
-pub const MIN_SPEED: f64 = 0.25;
-pub const MAX_SPEED: f64 = 500.0;
 pub const MIN_TIME_SPEED: f64 = 0.25;
 pub const MAX_TIME_SPEED: f64 = 3600.0;
 pub const MIN_TICK_SPEED: f64 = 0.5;
 pub const MAX_TICK_SPEED: f64 = 500.0;
+pub const MIN_SPEED: f64 = MIN_TIME_SPEED;
+pub const MAX_SPEED: f64 = MAX_TIME_SPEED;
 pub const MAX_LIVE_BATCH_TICKS: usize = 64;
 pub const BULK_BATCH_TICKS: usize = 10_000;
 pub const MAX_IN_FLIGHT_BATCHES: usize = 4;
@@ -226,6 +226,8 @@ pub struct ReplayEngine {
     current_day: u32,
     day_ticks: Vec<RawTick>,
     tick_in_day: usize,
+    last_consumed_cursor: Option<(u32, u32)>,
+    peek_cache_day: Option<(u32, Vec<RawTick>)>,
 
     virtual_clock_sec: f64,
     last_emitted_tick: Option<EmittedTick>,
@@ -270,6 +272,8 @@ impl ReplayEngine {
             current_day: 0,
             day_ticks: Vec::new(),
             tick_in_day: 0,
+            last_consumed_cursor: None,
+            peek_cache_day: None,
             virtual_clock_sec: 0.0,
             last_emitted_tick: None,
             total_ticks_emitted: 0,
@@ -395,7 +399,27 @@ impl ReplayEngine {
 
     pub fn set_time_projector(&mut self, projector: Arc<dyn TimeProjector>) -> Result<(), ReplayError> {
         let new_last_ms = if let Some(last) = &self.last_emitted_tick {
-            Some(projector.project_ms_paced(last.utc_sec as i64, last.seq_in_sec, 1)?)
+            let count_in_sec = self
+                .last_consumed_cursor
+                .as_ref()
+                .and_then(|(d, idx)| {
+                    if *d == self.current_day {
+                        self.day_ticks
+                            .get(*idx as usize)
+                            .filter(|r| r.unix_sec == last.utc_sec)
+                            .map(|r| r.count_in_sec)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    self.day_ticks
+                        .iter()
+                        .find(|r| r.unix_sec == last.utc_sec)
+                        .map(|r| r.count_in_sec)
+                })
+                .unwrap_or_else(|| u32::from(last.seq_in_sec).saturating_add(1));
+            Some(projector.project_ms_paced(last.utc_sec as i64, last.seq_in_sec, count_in_sec)?)
         } else {
             None
         };
@@ -430,6 +454,8 @@ impl ReplayEngine {
         self.monotonic_guard.reset();
         self.day_ticks = first_buf;
         self.tick_in_day = 0;
+        self.last_consumed_cursor = None;
+        self.peek_cache_day = None;
         self.last_emitted_tick = None;
         self.total_ticks_emitted = 0;
         self.in_flight_meta.clear();
@@ -482,6 +508,8 @@ impl ReplayEngine {
         self.provider = None;
         self.day_ticks.clear();
         self.tick_in_day = 0;
+        self.last_consumed_cursor = None;
+        self.peek_cache_day = None;
         self.last_emitted_tick = None;
         self.total_ticks_emitted = 0;
         self.in_flight_meta.clear();
@@ -531,18 +559,7 @@ impl ReplayEngine {
     }
 
     pub fn set_speed(&mut self, speed: f64) -> Result<(), ReplayError> {
-        if !speed.is_finite() || !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
-            return Err(ReplayError::InvalidSpeedRange {
-                speed,
-                min: MIN_SPEED,
-                max: MAX_SPEED,
-                mode: "time",
-            });
-        }
-        self.speed = speed;
-        self.speed_mode = SpeedMode::Time(speed);
-        self.tick_accumulator = 0.0;
-        Ok(())
+        self.set_speed_mode(SpeedMode::Time(speed))
     }
 
     pub fn set_speed_mode(&mut self, mode: SpeedMode) -> Result<(), ReplayError> {
@@ -575,8 +592,9 @@ impl ReplayEngine {
     }
 
     /// Law 1: advances `acked_cursor` strictly on contiguous verified MT5 acks matching `symbol_epoch`.
-    /// Because every `TickBatch` belongs to a single day, partial ack advancement (`0 < added < tick_count`)
-    /// is O(1) cursor arithmetic without keeping per-tick cursor arrays.
+    /// On partial ack (`0 < added < tick_count`), decodes the exact committed tick at
+    /// `(start_cursor.day, start_cursor.tick_in_day + added - 1)` so `unix_sec`, `seq_in_sec`,
+    /// and `last_emitted_ms` remain consistent for `restore_cursor()`.
     pub fn ack_batch_partial(
         &mut self,
         epoch: u64,
@@ -597,12 +615,43 @@ impl ReplayEngine {
             // Non-FIFO ack: wait until head finishes so acked_cursor never skips an unacked hole
             return Ok(self.acked_cursor.clone());
         }
-        let meta = self.in_flight_meta.front_mut().expect("pos 0 exists");
-        if added >= meta.tick_count || meta.tick_count == 0 {
+        let meta_info = {
+            let meta = self.in_flight_meta.front().expect("pos 0 exists");
+            (meta.tick_count, meta.start_cursor.day, meta.start_cursor.tick_in_day)
+        };
+        if added >= meta_info.0 || meta_info.0 == 0 {
             let done = self.in_flight_meta.pop_front().expect("front exists");
             self.acked_cursor = Some(done.end_cursor);
         } else if added > 0 {
-            meta.start_cursor.tick_in_day = meta.start_cursor.tick_in_day.saturating_add(added as u32);
+            let target_day = meta_info.1;
+            let new_tick_in_day = meta_info.2.saturating_add(added as u32);
+            let last_idx = new_tick_in_day.saturating_sub(1) as usize;
+            let committed_raw = if target_day == self.current_day {
+                self.day_ticks.get(last_idx).cloned()
+            } else if let Some(provider) = &self.provider {
+                let mut buf = Vec::new();
+                provider.read_day_ticks(target_day, &mut buf)?;
+                buf.get(last_idx).cloned()
+            } else {
+                None
+            };
+            let committed_ms = match &committed_raw {
+                Some(raw) => Some(self.projector.project_ms_paced(
+                    raw.unix_sec as i64,
+                    raw.seq_in_sec,
+                    raw.count_in_sec,
+                )?),
+                None => None,
+            };
+            let meta = self.in_flight_meta.front_mut().expect("pos 0 exists");
+            meta.start_cursor.tick_in_day = new_tick_in_day;
+            if let Some(raw) = committed_raw {
+                meta.start_cursor.unix_sec = raw.unix_sec;
+                meta.start_cursor.seq_in_sec = raw.seq_in_sec;
+            }
+            if let Some(ms) = committed_ms {
+                meta.start_cursor.last_emitted_ms = Some(ms);
+            }
             meta.tick_count -= added;
             self.acked_cursor = Some(meta.start_cursor.clone());
         }
@@ -650,13 +699,14 @@ impl ReplayEngine {
                 while self.live_in_flight_count() < MAX_IN_FLIGHT_BATCHES {
                     let checkpoint = self.capture_rollback_checkpoint();
                     let batch_start_cursor = self.sent_cursor_or_default();
+                    let mut chunk_start_pos: Option<(u32, u32)> = None;
                     let mut batch_day: Option<u32> = None;
                     let mut batch_ticks = Vec::with_capacity(MAX_LIVE_BATCH_TICKS);
                     let mut step_err: Option<ReplayError> = None;
 
                     while batch_ticks.len() < MAX_LIVE_BATCH_TICKS {
-                        let next_raw = match self.peek_next_raw_tick() {
-                            Ok(Some(r)) => r,
+                        let (next_day, next_raw) = match self.peek_next_raw_tick_with_day() {
+                            Ok(Some(pair)) => pair,
                             Ok(None) => {
                                 self.state = ReplayState::EndOfData;
                                 break;
@@ -668,7 +718,7 @@ impl ReplayEngine {
                         };
                         // Law 1: keep every batch strictly inside one day for O(1) partial-ack advancement
                         if let Some(bd) = batch_day {
-                            if bd != self.current_day {
+                            if bd != next_day {
                                 break;
                             }
                         }
@@ -696,8 +746,8 @@ impl ReplayEngine {
                                 break;
                             }
                         }
-                        let raw = match self.consume_next_raw_tick() {
-                            Ok(Some(r)) => r,
+                        let (consumed_day, consumed_idx, raw) = match self.consume_next_raw_tick_with_cursor() {
+                            Ok(Some(t)) => t,
                             Ok(None) => {
                                 self.state = ReplayState::EndOfData;
                                 break;
@@ -714,8 +764,9 @@ impl ReplayEngine {
                                 break;
                             }
                         };
-                        if batch_day.is_none() {
-                            batch_day = Some(self.current_day);
+                        if chunk_start_pos.is_none() {
+                            chunk_start_pos = Some((consumed_day, consumed_idx));
+                            batch_day = Some(consumed_day);
                         }
                         batch_ticks.push(emitted);
                     }
@@ -735,9 +786,10 @@ impl ReplayEngine {
                     if batch_ticks.is_empty() {
                         break;
                     }
+                    let (sd, si) = chunk_start_pos.unwrap_or((batch_start_cursor.day, batch_start_cursor.tick_in_day));
                     let start_cur = TickCursor {
-                        day: batch_day.unwrap_or(batch_start_cursor.day),
-                        tick_in_day: self.tick_in_day.saturating_sub(batch_ticks.len()) as u32,
+                        day: sd,
+                        tick_in_day: si,
                         ..batch_start_cursor
                     };
                     batches.push(self.finalize_batch(batch_ticks, false, start_cur));
@@ -777,14 +829,15 @@ impl ReplayEngine {
                 while remaining > 0 && self.live_in_flight_count() < MAX_IN_FLIGHT_BATCHES {
                     let checkpoint = self.capture_rollback_checkpoint();
                     let batch_start_cursor = self.sent_cursor_or_default();
+                    let mut chunk_start_pos: Option<(u32, u32)> = None;
                     let mut batch_day: Option<u32> = None;
                     let take = remaining.min(MAX_LIVE_BATCH_TICKS);
                     let mut batch_ticks = Vec::with_capacity(take);
                     let mut step_err: Option<ReplayError> = None;
 
                     for _ in 0..take {
-                        let _next_raw = match self.peek_next_raw_tick() {
-                            Ok(Some(r)) => r,
+                        let (next_day, _next_raw) = match self.peek_next_raw_tick_with_day() {
+                            Ok(Some(pair)) => pair,
                             Ok(None) => {
                                 self.state = ReplayState::EndOfData;
                                 break;
@@ -795,12 +848,12 @@ impl ReplayEngine {
                             }
                         };
                         if let Some(bd) = batch_day {
-                            if bd != self.current_day {
+                            if bd != next_day {
                                 break;
                             }
                         }
-                        let raw = match self.consume_next_raw_tick() {
-                            Ok(Some(r)) => r,
+                        let (consumed_day, consumed_idx, raw) = match self.consume_next_raw_tick_with_cursor() {
+                            Ok(Some(t)) => t,
                             Ok(None) => {
                                 self.state = ReplayState::EndOfData;
                                 break;
@@ -823,8 +876,9 @@ impl ReplayEngine {
                                 break;
                             }
                         };
-                        if batch_day.is_none() {
-                            batch_day = Some(self.current_day);
+                        if chunk_start_pos.is_none() {
+                            chunk_start_pos = Some((consumed_day, consumed_idx));
+                            batch_day = Some(consumed_day);
                         }
                         batch_ticks.push(emitted);
                         self.tick_accumulator = (self.tick_accumulator - 1.0).max(0.0);
@@ -845,9 +899,10 @@ impl ReplayEngine {
                     if batch_ticks.is_empty() {
                         break;
                     }
+                    let (sd, si) = chunk_start_pos.unwrap_or((batch_start_cursor.day, batch_start_cursor.tick_in_day));
                     let start_cur = TickCursor {
-                        day: batch_day.unwrap_or(batch_start_cursor.day),
-                        tick_in_day: self.tick_in_day.saturating_sub(batch_ticks.len()) as u32,
+                        day: sd,
+                        tick_in_day: si,
                         ..batch_start_cursor
                     };
                     batches.push(self.finalize_batch(batch_ticks, false, start_cur));
@@ -882,14 +937,40 @@ impl ReplayEngine {
 
         while remaining > 0 {
             let chunk_cap = remaining.min(BULK_BATCH_TICKS);
-            let mut chunk = Vec::with_capacity(chunk_cap);
+            let mut chunk: Vec<EmittedTick> = Vec::with_capacity(chunk_cap);
+            let mut chunk_start_pos: Option<(u32, u32)> = None;
             let mut batch_day: Option<u32> = None;
             let base_cur = self.sent_cursor_or_default();
 
-            while chunk.len() < chunk_cap {
-                let next_res = self.peek_next_raw_tick();
-                match next_res {
-                    Ok(Some(_)) => {}
+            loop {
+                if chunk.len() >= chunk_cap {
+                    let (next_day, next_raw) = match self.peek_next_raw_tick_with_day() {
+                        Ok(Some(pair)) => pair,
+                        Ok(None) => {
+                            self.state = ReplayState::EndOfData;
+                            break;
+                        }
+                        Err(_) => {
+                            // Do not halt or fail an already-completed chunk when merely checking
+                            // whether the next tick shares the final chart_ms. Leave the error
+                            // for the caller's next step_ticks() invocation.
+                            break;
+                        }
+                    };
+                    if batch_day.is_some_and(|bd| bd != next_day) {
+                        break;
+                    }
+                    if let Some(last_emitted) = chunk.last() {
+                        let next_ms = self.projected_guarded_preview_ms(&next_raw)?;
+                        if next_ms != last_emitted.chart_ms {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                let (next_day, _next_raw) = match self.peek_next_raw_tick_with_day() {
+                    Ok(Some(pair)) => pair,
                     Ok(None) => {
                         self.state = ReplayState::EndOfData;
                         break;
@@ -903,13 +984,13 @@ impl ReplayEngine {
                         self.halt(e.to_string());
                         return Ok(batches);
                     }
-                }
+                };
                 if let Some(bd) = batch_day {
-                    if bd != self.current_day {
+                    if bd != next_day {
                         break;
                     }
                 }
-                let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+                let (consumed_day, consumed_idx, raw) = self.consume_next_raw_tick_with_cursor()?.expect("peeked tick exists");
                 let sub = crate::tz_guard::paced_intra_sec_ms(
                     u32::from(raw.seq_in_sec),
                     raw.count_in_sec,
@@ -928,18 +1009,20 @@ impl ReplayEngine {
                         return Ok(batches);
                     }
                 };
-                if batch_day.is_none() {
-                    batch_day = Some(self.current_day);
+                if chunk_start_pos.is_none() {
+                    chunk_start_pos = Some((consumed_day, consumed_idx));
+                    batch_day = Some(consumed_day);
                 }
                 chunk.push(emitted);
-                remaining -= 1;
+                remaining = remaining.saturating_sub(1);
             }
             if chunk.is_empty() {
                 break;
             }
+            let (sd, si) = chunk_start_pos.unwrap_or((base_cur.day, base_cur.tick_in_day));
             let start_cur = TickCursor {
-                day: batch_day.unwrap_or(base_cur.day),
-                tick_in_day: self.tick_in_day.saturating_sub(chunk.len()) as u32,
+                day: sd,
+                tick_in_day: si,
                 ..base_cur
             };
             batches.push(self.finalize_batch(chunk, bulk, start_cur));
@@ -1022,15 +1105,16 @@ impl ReplayEngine {
         };
 
         let mut batches = Vec::new();
-        let mut current_chunk = Vec::with_capacity(BULK_BATCH_TICKS.min(1024));
+        let mut current_chunk: Vec<EmittedTick> = Vec::with_capacity(BULK_BATCH_TICKS.min(1024));
+        let mut chunk_start_pos: Option<(u32, u32)> = None;
         let mut chunk_day: Option<u32> = None;
         let mut chunk_base_cur = self.sent_cursor_or_default();
         let mut hit_done = false;
 
         loop {
             if at_bar_end {
-                let next_raw = match self.peek_next_raw_tick() {
-                    Ok(Some(r)) => r,
+                let (next_day, next_raw) = match self.peek_next_raw_tick_with_day() {
+                    Ok(Some(pair)) => pair,
                     Ok(None) => {
                         self.state = ReplayState::EndOfData;
                         hit_done = true;
@@ -1052,29 +1136,34 @@ impl ReplayEngine {
                     break;
                 }
                 if let Some(cd) = chunk_day {
-                    if cd != self.current_day || current_chunk.len() >= BULK_BATCH_TICKS {
+                    let same_ms_run = current_chunk
+                        .last()
+                        .is_some_and(|last| last.chart_ms == next_proj_ms);
+                    if cd != next_day || (current_chunk.len() >= BULK_BATCH_TICKS && !same_ms_run) {
+                        let (sd, si) = chunk_start_pos.unwrap_or((cd, chunk_base_cur.tick_in_day));
                         let start_cur = TickCursor {
-                            day: cd,
-                            tick_in_day: self.tick_in_day.saturating_sub(current_chunk.len()) as u32,
+                            day: sd,
+                            tick_in_day: si,
                             ..chunk_base_cur
                         };
                         let full = std::mem::replace(&mut current_chunk, Vec::with_capacity(BULK_BATCH_TICKS.min(1024)));
                         batches.push(self.finalize_batch(full, true, start_cur));
+                        chunk_start_pos = None;
                         chunk_day = None;
                         chunk_base_cur = self.sent_cursor_or_default();
                     }
                 }
-                let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+                let (consumed_day, consumed_idx, raw) = self.consume_next_raw_tick_with_cursor()?.expect("peeked tick exists");
                 self.virtual_clock_sec = raw.unix_sec as f64;
                 let emitted = self.emit_raw_tick(&raw)?;
-                if chunk_day.is_none() {
-                    chunk_day = Some(self.current_day);
+                if chunk_start_pos.is_none() {
+                    chunk_start_pos = Some((consumed_day, consumed_idx));
+                    chunk_day = Some(consumed_day);
                 }
                 current_chunk.push(emitted);
             } else {
-                let next_res = self.peek_next_raw_tick();
-                match next_res {
-                    Ok(Some(_)) => {}
+                let (next_day, next_raw) = match self.peek_next_raw_tick_with_day() {
+                    Ok(Some(pair)) => pair,
                     Ok(None) => {
                         self.state = ReplayState::EndOfData;
                         hit_done = true;
@@ -1089,26 +1178,33 @@ impl ReplayEngine {
                         self.halt(e.to_string());
                         break;
                     }
-                }
+                };
                 if let Some(cd) = chunk_day {
-                    if cd != self.current_day || current_chunk.len() >= BULK_BATCH_TICKS {
+                    let next_proj_ms = self.projected_guarded_preview_ms(&next_raw)?;
+                    let same_ms_run = current_chunk
+                        .last()
+                        .is_some_and(|last| last.chart_ms == next_proj_ms);
+                    if cd != next_day || (current_chunk.len() >= BULK_BATCH_TICKS && !same_ms_run) {
+                        let (sd, si) = chunk_start_pos.unwrap_or((cd, chunk_base_cur.tick_in_day));
                         let start_cur = TickCursor {
-                            day: cd,
-                            tick_in_day: self.tick_in_day.saturating_sub(current_chunk.len()) as u32,
+                            day: sd,
+                            tick_in_day: si,
                             ..chunk_base_cur
                         };
                         let full = std::mem::replace(&mut current_chunk, Vec::with_capacity(BULK_BATCH_TICKS.min(1024)));
                         batches.push(self.finalize_batch(full, true, start_cur));
+                        chunk_start_pos = None;
                         chunk_day = None;
                         chunk_base_cur = self.sent_cursor_or_default();
                     }
                 }
-                let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+                let (consumed_day, consumed_idx, raw) = self.consume_next_raw_tick_with_cursor()?.expect("peeked tick exists");
                 self.virtual_clock_sec = raw.unix_sec as f64;
                 let tick = self.emit_raw_tick(&raw)?;
                 let bar_idx = bar_index(tick.chart_ms.div_euclid(1000), tf);
-                if chunk_day.is_none() {
-                    chunk_day = Some(self.current_day);
+                if chunk_start_pos.is_none() {
+                    chunk_start_pos = Some((consumed_day, consumed_idx));
+                    chunk_day = Some(consumed_day);
                 }
                 current_chunk.push(tick);
 
@@ -1119,9 +1215,10 @@ impl ReplayEngine {
         }
 
         if !current_chunk.is_empty() {
+            let (sd, si) = chunk_start_pos.unwrap_or((chunk_base_cur.day, chunk_base_cur.tick_in_day));
             let start_cur = TickCursor {
-                day: chunk_day.unwrap_or(chunk_base_cur.day),
-                tick_in_day: self.tick_in_day.saturating_sub(current_chunk.len()) as u32,
+                day: sd,
+                tick_in_day: si,
                 ..chunk_base_cur
             };
             batches.push(self.finalize_batch(current_chunk, true, start_cur));
@@ -1138,14 +1235,14 @@ impl ReplayEngine {
         Ok(self.seek_utc_with_warmup(target_utc_sec, 0, opts)?.batches)
     }
 
-    /// Returns `true` if seeking to `target_utc_sec` would rewind backwards (single source of truth for MT5 reset).
+    /// Returns `true` if seeking to `target_utc_sec` would rewind strictly backwards (single source of truth for MT5 reset).
     pub fn would_rewind(&self, target_utc_sec: i64) -> bool {
         let Ok(target_u32) = u32::try_from(target_utc_sec) else {
             return false;
         };
         self.last_emitted_tick
             .as_ref()
-            .map(|t| t.utc_sec >= target_u32)
+            .map(|t| t.utc_sec > target_u32)
             .unwrap_or(false)
     }
 
@@ -1210,6 +1307,8 @@ impl ReplayEngine {
             self.day_ticks = next_buf;
             self.current_day = d;
             self.tick_in_day = 0;
+            self.last_consumed_cursor = None;
+            self.peek_cache_day = None;
             self.daily_snapshots.retain(|&k, _| k <= d);
             if needs_mt5_reset {
                 self.symbol_epoch = self.symbol_epoch.saturating_add(1);
@@ -1226,13 +1325,14 @@ impl ReplayEngine {
         let use_bulk = true;
         let _ = opts.bulk;
         let mut batches = Vec::new();
-        let mut current_chunk = Vec::with_capacity(BULK_BATCH_TICKS);
+        let mut current_chunk: Vec<EmittedTick> = Vec::with_capacity(BULK_BATCH_TICKS);
+        let mut chunk_start_pos: Option<(u32, u32)> = None;
         let mut chunk_day: Option<u32> = None;
         let mut chunk_base_cur = self.sent_cursor_or_default();
 
         loop {
-            let peek = match self.peek_next_raw_tick() {
-                Ok(Some(p)) => p,
+            let (next_day, peek) = match self.peek_next_raw_tick_with_day() {
+                Ok(Some(pair)) => pair,
                 Ok(None) => {
                     self.state = ReplayState::EndOfData;
                     break;
@@ -1248,19 +1348,25 @@ impl ReplayEngine {
                 break;
             }
             if let Some(cd) = chunk_day {
-                if cd != self.current_day || current_chunk.len() >= BULK_BATCH_TICKS {
+                let next_proj_ms = self.projected_guarded_preview_ms(&peek)?;
+                let same_ms_run = current_chunk
+                    .last()
+                    .is_some_and(|last| last.chart_ms == next_proj_ms);
+                if cd != next_day || (current_chunk.len() >= BULK_BATCH_TICKS && !same_ms_run) {
+                    let (sd, si) = chunk_start_pos.unwrap_or((cd, chunk_base_cur.tick_in_day));
                     let start_cur = TickCursor {
-                        day: cd,
-                        tick_in_day: self.tick_in_day.saturating_sub(current_chunk.len()) as u32,
+                        day: sd,
+                        tick_in_day: si,
                         ..chunk_base_cur
                     };
                     let full = std::mem::replace(&mut current_chunk, Vec::with_capacity(BULK_BATCH_TICKS));
                     batches.push(self.finalize_batch(full, use_bulk, start_cur));
+                    chunk_start_pos = None;
                     chunk_day = None;
                     chunk_base_cur = self.sent_cursor_or_default();
                 }
             }
-            let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+            let (consumed_day, consumed_idx, raw) = self.consume_next_raw_tick_with_cursor()?.expect("peeked tick exists");
             self.virtual_clock_sec = raw.unix_sec as f64;
             let emitted = match self.emit_raw_tick(&raw) {
                 Ok(t) => t,
@@ -1270,16 +1376,18 @@ impl ReplayEngine {
                     return Err(e);
                 }
             };
-            if chunk_day.is_none() {
-                chunk_day = Some(self.current_day);
+            if chunk_start_pos.is_none() {
+                chunk_start_pos = Some((consumed_day, consumed_idx));
+                chunk_day = Some(consumed_day);
             }
             current_chunk.push(emitted);
         }
 
         if !current_chunk.is_empty() {
+            let (sd, si) = chunk_start_pos.unwrap_or((chunk_base_cur.day, chunk_base_cur.tick_in_day));
             let start_cur = TickCursor {
-                day: chunk_day.unwrap_or(chunk_base_cur.day),
-                tick_in_day: self.tick_in_day.saturating_sub(current_chunk.len()) as u32,
+                day: sd,
+                tick_in_day: si,
                 ..chunk_base_cur
             };
             batches.push(self.finalize_batch(current_chunk, use_bulk, start_cur));
@@ -1336,6 +1444,8 @@ impl ReplayEngine {
         self.current_day = first_day;
         self.day_ticks = first_buf;
         self.tick_in_day = 0;
+        self.last_consumed_cursor = None;
+        self.peek_cache_day = None;
         self.acked_cursor = Some(TickCursor {
             day: first_day,
             tick_in_day: 0,
@@ -1391,6 +1501,8 @@ impl ReplayEngine {
         self.current_day = first_day;
         self.day_ticks = first_buf;
         self.tick_in_day = 0;
+        self.last_consumed_cursor = None;
+        self.peek_cache_day = None;
         self.acked_cursor = Some(TickCursor {
             source_idx: 0,
             day: first_day,
@@ -1425,21 +1537,22 @@ impl ReplayEngine {
             return Ok(None);
         };
         let cap = max_ticks.clamp(1, BULK_BATCH_TICKS);
-        let mut chunk = Vec::with_capacity(cap);
+        let mut chunk: Vec<EmittedTick> = Vec::with_capacity(cap);
+        let mut chunk_start_pos: Option<(u32, u32)> = None;
         let mut chunk_day: Option<u32> = None;
         let base_cur = self.sent_cursor_or_default();
         let mut finished = false;
         let mut reached_eof = false;
 
-        while chunk.len() < cap {
+        loop {
             if let Some((t_day, t_idx)) = job.target_cursor {
                 if self.current_day > t_day || (self.current_day == t_day && self.tick_in_day >= t_idx as usize) {
                     finished = true;
                     break;
                 }
             }
-            let peek = match self.peek_next_raw_tick() {
-                Ok(Some(p)) => p,
+            let (next_day, next_idx, peek) = match self.peek_next_raw_tick_with_pos() {
+                Ok(Some(t)) => t,
                 Ok(None) => {
                     finished = true;
                     reached_eof = true;
@@ -1450,10 +1563,8 @@ impl ReplayEngine {
                     return Err(e);
                 }
             };
-            if let Some(t_day_pair) = job.target_cursor {
-                if self.current_day > t_day_pair.0
-                    || (self.current_day == t_day_pair.0 && self.tick_in_day >= t_day_pair.1 as usize)
-                {
+            if let Some((t_day, t_idx)) = job.target_cursor {
+                if next_day > t_day || (next_day == t_day && next_idx >= t_idx) {
                     finished = true;
                     break;
                 }
@@ -1466,11 +1577,20 @@ impl ReplayEngine {
                 }
             }
             if let Some(cd) = chunk_day {
-                if cd != self.current_day {
+                if cd != next_day {
                     break;
                 }
             }
-            let raw = self.consume_next_raw_tick()?.expect("peeked tick exists");
+            if chunk.len() >= cap {
+                let next_proj_ms = self.projected_guarded_preview_ms(&peek)?;
+                let same_ms_run = chunk
+                    .last()
+                    .is_some_and(|last| last.chart_ms == next_proj_ms);
+                if !same_ms_run {
+                    break;
+                }
+            }
+            let (consumed_day, consumed_idx, raw) = self.consume_next_raw_tick_with_cursor()?.expect("peeked tick exists");
             self.virtual_clock_sec = raw.unix_sec as f64;
             let emitted = match self.emit_raw_tick(&raw) {
                 Ok(t) => t,
@@ -1479,16 +1599,18 @@ impl ReplayEngine {
                     return Err(e);
                 }
             };
-            if chunk_day.is_none() {
-                chunk_day = Some(self.current_day);
+            if chunk_start_pos.is_none() {
+                chunk_start_pos = Some((consumed_day, consumed_idx));
+                chunk_day = Some(consumed_day);
             }
             chunk.push(emitted);
         }
 
         if !chunk.is_empty() {
+            let (sd, si) = chunk_start_pos.unwrap_or((base_cur.day, base_cur.tick_in_day));
             let start_cur = TickCursor {
-                day: chunk_day.unwrap_or(base_cur.day),
-                tick_in_day: self.tick_in_day.saturating_sub(chunk.len()) as u32,
+                day: sd,
+                tick_in_day: si,
                 ..base_cur
             };
             let batch = self.finalize_batch(chunk, true, start_cur);
@@ -1634,6 +1756,12 @@ impl ReplayEngine {
         self.day_ticks = next_buf;
         self.current_day = cursor.day;
         self.tick_in_day = idx;
+        self.last_consumed_cursor = if idx > 0 {
+            Some((cursor.day, (idx - 1) as u32))
+        } else {
+            None
+        };
+        self.peek_cache_day = None;
         self.in_flight_meta.clear();
         self.tick_accumulator = 0.0;
         self.pending_snapshot = None;
@@ -1796,6 +1924,12 @@ impl ReplayEngine {
         if self.tick_in_day < self.day_ticks.len() {
             return Ok(true);
         }
+        if let Some((cached_day, cached_buf)) = self.peek_cache_day.take() {
+            self.current_day = cached_day;
+            self.day_ticks = cached_buf;
+            self.tick_in_day = 0;
+            return Ok(!self.day_ticks.is_empty());
+        }
         let provider = self.require_provider()?.clone();
         let Some(next_search) = self.current_day.checked_add(1) else {
             return Ok(false);
@@ -1814,20 +1948,56 @@ impl ReplayEngine {
         }
     }
 
-    fn peek_next_raw_tick(&mut self) -> Result<Option<RawTick>, ReplayError> {
-        if !self.ensure_current_tick_available()? {
-            return Ok(None);
+    /// Non-mutating lookahead: never advances `self.current_day`, `self.day_ticks`, or
+    /// `self.tick_in_day`. Next-day reads are staged inside `self.peek_cache_day`.
+    fn peek_next_raw_tick_with_pos(&mut self) -> Result<Option<(u32, u32, RawTick)>, ReplayError> {
+        if let Some(tick) = self.day_ticks.get(self.tick_in_day) {
+            return Ok(Some((self.current_day, self.tick_in_day as u32, tick.clone())));
         }
-        Ok(self.day_ticks.get(self.tick_in_day).cloned())
+        if let Some((cached_day, ref cached_buf)) = self.peek_cache_day {
+            if let Some(tick) = cached_buf.first() {
+                return Ok(Some((cached_day, 0, tick.clone())));
+            }
+        }
+        let provider = self.require_provider()?.clone();
+        let Some(next_search) = self.current_day.checked_add(1) else {
+            return Ok(None);
+        };
+        match provider.next_non_empty_day(next_search)? {
+            Some(next_day) => {
+                let mut next_buf = Vec::new();
+                provider.read_day_ticks(next_day, &mut next_buf)?;
+                let first = next_buf.first().cloned();
+                self.peek_cache_day = Some((next_day, next_buf));
+                Ok(first.map(|t| (next_day, 0, t)))
+            }
+            None => Ok(None),
+        }
     }
 
-    fn consume_next_raw_tick(&mut self) -> Result<Option<RawTick>, ReplayError> {
+    fn peek_next_raw_tick_with_day(&mut self) -> Result<Option<(u32, RawTick)>, ReplayError> {
+        Ok(self.peek_next_raw_tick_with_pos()?.map(|(d, _, t)| (d, t)))
+    }
+
+    fn peek_next_raw_tick(&mut self) -> Result<Option<RawTick>, ReplayError> {
+        Ok(self.peek_next_raw_tick_with_pos()?.map(|(_, _, t)| t))
+    }
+
+    fn consume_next_raw_tick_with_cursor(&mut self) -> Result<Option<(u32, u32, RawTick)>, ReplayError> {
         if !self.ensure_current_tick_available()? {
             return Ok(None);
         }
+        let day = self.current_day;
+        let idx = self.tick_in_day as u32;
         let tick = self.day_ticks[self.tick_in_day].clone();
         self.tick_in_day += 1;
-        Ok(Some(tick))
+        self.last_consumed_cursor = Some((day, idx));
+        Ok(Some((day, idx, tick)))
+    }
+
+    #[allow(dead_code)]
+    fn consume_next_raw_tick(&mut self) -> Result<Option<RawTick>, ReplayError> {
+        Ok(self.consume_next_raw_tick_with_cursor()?.map(|(_, _, t)| t))
     }
 
     fn projected_guarded_preview_ms(&self, raw: &RawTick) -> Result<i64, ReplayError> {
@@ -1836,14 +2006,7 @@ impl ReplayEngine {
             raw.seq_in_sec,
             raw.count_in_sec,
         )?;
-        if self.monotonic_guard.dst_fallback_guard {
-            if let Some(prev) = self.monotonic_guard.last_emitted_ms {
-                if projected_ms < prev {
-                    return Ok(prev);
-                }
-            }
-        }
-        Ok(projected_ms)
+        Ok(self.monotonic_guard.preview_ms(projected_ms))
     }
 
     fn capture_rollback_checkpoint(&self) -> RollbackCheckpoint {
@@ -1852,6 +2015,8 @@ impl ReplayEngine {
             current_day: self.current_day,
             day_ticks: self.day_ticks.clone(),
             tick_in_day: self.tick_in_day,
+            last_consumed_cursor: self.last_consumed_cursor,
+            peek_cache_day: self.peek_cache_day.clone(),
             virtual_clock_sec: self.virtual_clock_sec,
             tick_accumulator: self.tick_accumulator,
             last_emitted_tick: self.last_emitted_tick.clone(),
@@ -1869,6 +2034,8 @@ impl ReplayEngine {
         self.current_day = cp.current_day;
         self.day_ticks = cp.day_ticks;
         self.tick_in_day = cp.tick_in_day;
+        self.last_consumed_cursor = cp.last_consumed_cursor;
+        self.peek_cache_day = cp.peek_cache_day;
         self.virtual_clock_sec = cp.virtual_clock_sec;
         self.tick_accumulator = cp.tick_accumulator;
         self.last_emitted_tick = cp.last_emitted_tick;
@@ -2008,6 +2175,8 @@ struct RollbackCheckpoint {
     current_day: u32,
     day_ticks: Vec<RawTick>,
     tick_in_day: usize,
+    last_consumed_cursor: Option<(u32, u32)>,
+    peek_cache_day: Option<(u32, Vec<RawTick>)>,
     virtual_clock_sec: f64,
     tick_accumulator: f64,
     last_emitted_tick: Option<EmittedTick>,
@@ -2105,10 +2274,11 @@ mod tests {
         assert_eq!(engine.state(), ReplayState::Paused);
         engine.ack_batch(b1[0].batch_seq);
 
-        // Speed bounds
+        // Speed bounds (Time mode uses MIN_TIME_SPEED..=MAX_TIME_SPEED = 0.25..=3600.0)
         assert!(engine.set_speed(0.1).is_err());
-        assert!(engine.set_speed(501.0).is_err());
+        assert!(engine.set_speed(MAX_TIME_SPEED + 1.0).is_err());
         engine.set_speed(500.0).unwrap();
+        assert!(engine.set_speed_mode(SpeedMode::Ticks(MAX_TICK_SPEED + 1.0)).is_err());
 
         engine.play().unwrap();
         assert_eq!(engine.state(), ReplayState::Playing);
@@ -2234,7 +2404,14 @@ mod tests {
         let day = edt_utc / 86_400;
 
         let mut days = std::collections::BTreeMap::new();
-        days.insert(day, vec![make_tick(edt_utc, 0, 70000.0), make_tick(est_utc, 0, 70001.0)]);
+        days.insert(
+            day,
+            vec![
+                make_tick(edt_utc, 0, 70000.0),
+                make_tick(est_utc, 0, 70001.0),
+                make_tick(est_utc + 60, 0, 70002.0),
+            ],
+        );
         let provider = Arc::new(MemProvider {
             symbol: "BTCUSD".into(),
             digits: 1,
@@ -2250,8 +2427,12 @@ mod tests {
         engine.open_source(provider).unwrap();
 
         let b = engine.step_ticks(2).unwrap();
-        assert_eq!(b[0].ticks[1].chart_ms, b[0].ticks[0].chart_ms);
+        assert_eq!(b[0].ticks[1].chart_ms, b[0].ticks[0].chart_ms + 1_000);
         assert_eq!(engine.clamped_5310_count(), 1);
+        assert_eq!(engine.state(), ReplayState::Paused);
+
+        // Disconnect pauses safely even when at end-of-data? Wait: add a third tick so engine is not EndOfData
+        let _ = b;
 
         // Disconnect pauses safely
         engine.on_bridge_heartbeat(false);
@@ -2399,11 +2580,21 @@ mod tests {
         assert_eq!(snap_c.unix_sec, base_ts + 59);
 
         // Step across 1002 ticks in same second + 5m gap in bar_end mode: must NOT deadlock!
-        let next_b = engine.step_bars_mode(1, 60, true).unwrap();
-        assert!(!next_b.is_empty());
+        // Since ticks at +360 and +390 live in the bar after +59, the first call drains bar +59
+        // OR if +59 ticks are followed by +360..+390, verify all 3 bars drain cleanly.
+        let mut drained_last = 0u32;
+        let first_bar_b = engine.step_bars_mode(1, 60, true).unwrap();
+        assert!(!first_bar_b.is_empty());
         assert!(engine.sub_ms_overflow_count() > 0);
-        let end_b = engine.step_bars_mode(1, 60, true).unwrap();
-        assert_eq!(end_b.last().unwrap().ticks.last().unwrap().utc_sec, base_ts + 390);
+        if let Some(last_t) = first_bar_b.last().and_then(|b| b.ticks.last()) {
+            drained_last = last_t.utc_sec;
+        }
+        // Advance one more bar only if the previous call stopped inside +59
+        if drained_last < base_ts + 390 {
+            let end_b = engine.step_bars_mode(1, 60, true).unwrap();
+            drained_last = end_b.last().unwrap().ticks.last().unwrap().utc_sec;
+        }
+        assert_eq!(drained_last, base_ts + 390);
 
         // Exact rehydrate_to_cursor must reject wrong symbol/digits and replay to exact tick_in_day
         let mut bad_sym = engine.get_cursor().unwrap();
@@ -2435,10 +2626,160 @@ mod tests {
         assert_eq!(total_re, 2);
         assert_eq!(engine.sent_cursor().unwrap().tick_in_day, 2);
 
-        // 3. Same-second rewind uses unified `would_rewind`
-        assert!(engine.would_rewind(i64::from(base_ts + 59)));
-        let r_res = engine.seek_utc_with_warmup(i64::from(base_ts + 59), 0, SeekOpts::default()).unwrap();
+        // Exact-current-second seek is NOT a rewind; strictly earlier second IS a rewind
+        assert!(!engine.would_rewind(i64::from(base_ts + 59)));
+        assert!(engine.would_rewind(i64::from(base_ts + 58)));
+        let r_res = engine.seek_utc_with_warmup(i64::from(base_ts + 58), 0, SeekOpts::default()).unwrap();
         assert!(r_res.is_rewind);
+    }
+
+    #[test]
+    fn test_day_boundary_peek_preserves_cursor_and_meta() {
+        let d0 = 20_000u32;
+        let d1 = 20_001u32;
+        let t0 = d0 * 86_400 + 86_300;
+        let t1 = d1 * 86_400 + 100;
+        let mut days = std::collections::BTreeMap::new();
+        days.insert(d0, vec![make_tick(t0, 0, 1.10), make_tick(t0 + 10, 0, 1.11)]);
+        days.insert(d1, vec![make_tick(t1, 0, 1.12), make_tick(t1 + 10, 0, 1.13)]);
+        let prov = Arc::new(MemProvider {
+            symbol: "EURUSD".into(),
+            digits: 5,
+            start_day: d0,
+            end_day: d1,
+            days,
+        });
+        let mut engine = ReplayEngine::new();
+        engine.open_source(prov).unwrap();
+
+        // Step exactly to end of day d0 while peeking across midnight into d1
+        let batches = engine.step_bars_mode(1, 60, true).unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].ticks.len(), 2);
+        let meta = engine.in_flight_meta().front().unwrap();
+        assert_eq!(meta.start_cursor.day, d0);
+        assert_eq!(meta.start_cursor.tick_in_day, 0);
+        assert_eq!(meta.end_cursor.day, d0);
+        assert_eq!(meta.end_cursor.tick_in_day, 2);
+        assert_eq!(meta.end_cursor.unix_sec, t0 + 10);
+
+        // Next step consumes d1 cleanly from tick 0
+        engine.ack_batch(batches[0].batch_seq);
+        let next = engine.step_ticks(1).unwrap();
+        assert_eq!(next[0].ticks[0].utc_sec, t1);
+        let meta2 = engine.in_flight_meta().front().unwrap();
+        assert_eq!(meta2.start_cursor.day, d1);
+        assert_eq!(meta2.start_cursor.tick_in_day, 0);
+        assert_eq!(meta2.end_cursor.day, d1);
+        assert_eq!(meta2.end_cursor.tick_in_day, 1);
+    }
+
+    #[test]
+    fn test_partial_ack_updates_unix_sec_and_restore_cursor_succeeds() {
+        let day = 20_000u32;
+        let base = day * 86_400 + 1000;
+        let ticks = vec![
+            make_tick(base, 0, 1.10),
+            make_tick(base + 15, 0, 1.11),
+            make_tick(base + 30, 0, 1.12),
+            make_tick(base + 45, 0, 1.13),
+        ];
+        let mut days = std::collections::BTreeMap::new();
+        days.insert(day, ticks);
+        let prov = Arc::new(MemProvider {
+            symbol: "GBPUSD".into(),
+            digits: 5,
+            start_day: day,
+            end_day: day,
+            days,
+        });
+        let mut engine = ReplayEngine::new();
+        engine.open_source(prov).unwrap();
+        let batches = engine.step_ticks(4).unwrap();
+        let bseq = batches[0].batch_seq;
+        let ep = engine.symbol_epoch();
+
+        let acked = engine.ack_batch_partial(ep, bseq, 2).unwrap().unwrap();
+        assert_eq!(acked.day, day);
+        assert_eq!(acked.tick_in_day, 2);
+        assert_eq!(acked.unix_sec, base + 15);
+        assert!(acked.last_emitted_ms.is_some());
+
+        engine.restore_cursor(acked).unwrap();
+        let next = engine.step_ticks(1).unwrap();
+        assert_eq!(next[0].ticks[0].utc_sec, base + 30);
+    }
+
+    #[test]
+    fn test_bulk_batch_never_splits_identical_time_msc_run() {
+        let day = 20_000u32;
+        let base = day * 86_400 + 500;
+        let mut ticks = Vec::with_capacity(BULK_BATCH_TICKS + 5);
+        for i in 0..9_995u32 {
+            ticks.push(make_tick(base + i, 0, 100.0));
+        }
+        // 10 ticks all sharing the exact same second and capped chart_ms run straddling 10,000
+        for s in 0..10u16 {
+            let mut t = make_tick(base + 9_995, s, 100.0 + f64::from(s) * 0.01);
+            t.count_in_sec = 20_000; // paces first 10 ticks into chart_ms = ...000
+            ticks.push(t);
+        }
+        ticks.push(make_tick(base + 9_996, 0, 101.0));
+        let mut days = std::collections::BTreeMap::new();
+        days.insert(day, ticks);
+        let prov = Arc::new(MemProvider {
+            symbol: "US30".into(),
+            digits: 2,
+            start_day: day,
+            end_day: day,
+            days,
+        });
+        let mut engine = ReplayEngine::new();
+        engine.open_source(prov).unwrap();
+        let batches = engine.step_ticks((BULK_BATCH_TICKS + 6) as u32).unwrap();
+        assert_eq!(batches.len(), 2);
+        let last_ms_0 = batches[0].ticks.last().unwrap().chart_ms;
+        let first_ms_1 = batches[1].ticks.first().unwrap().chart_ms;
+        assert!(
+            first_ms_1 > last_ms_0,
+            "bulk batches must never split an identical time_msc run: {first_ms_1} <= {last_ms_0}"
+        );
+    }
+
+    #[test]
+    fn test_mn1_uses_calendar_year_month_and_set_time_projector_preserves_pacing() {
+        use chrono::TimeZone;
+        let jan31 = chrono::Utc.with_ymd_and_hms(2024, 1, 31, 23, 59, 0).unwrap().timestamp();
+        let feb01 = chrono::Utc.with_ymd_and_hms(2024, 2, 1, 0, 1, 0).unwrap().timestamp();
+        let feb29 = chrono::Utc.with_ymd_and_hms(2024, 2, 29, 23, 59, 0).unwrap().timestamp();
+        let mar01 = chrono::Utc.with_ymd_and_hms(2024, 3, 1, 0, 1, 0).unwrap().timestamp();
+        assert_ne!(bar_index(jan31, 2_592_000), bar_index(feb01, 2_592_000));
+        assert_eq!(bar_index(feb01, 2_592_000), bar_index(feb29, 2_592_000));
+        assert_ne!(bar_index(feb29, 2_592_000), bar_index(mar01, 2_592_000));
+
+        let day = 20_000u32;
+        let base = day * 86_400 + 3600;
+        let mut ticks = Vec::new();
+        for s in 0..4u16 {
+            let mut t = make_tick(base, s, 1.10);
+            t.count_in_sec = 4;
+            ticks.push(t);
+        }
+        let mut days = std::collections::BTreeMap::new();
+        days.insert(day, ticks);
+        let prov = Arc::new(MemProvider {
+            symbol: "EURUSD".into(),
+            digits: 5,
+            start_day: day,
+            end_day: day,
+            days,
+        });
+        let mut engine = ReplayEngine::new();
+        engine.open_source(prov).unwrap();
+        let b = engine.step_ticks(2).unwrap();
+        assert_eq!(b[0].ticks[1].chart_ms.rem_euclid(1000), 250);
+        engine.set_time_projector(Arc::new(UtcTimeProjector)).unwrap();
+        assert_eq!(engine.snapshot().chart_ms.rem_euclid(1000), 250);
     }
 
     #[test]

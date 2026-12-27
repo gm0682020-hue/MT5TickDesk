@@ -18,9 +18,19 @@ function bytesToBase64(bytes) {
   return out;
 }
 
+function fnv1aHex(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 function base64ToBytes(b64) {
-  const clean = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  const clean = String(b64 || "").replace(/\s+/g, "");
   if (!clean) return new Uint8Array(0);
+  if (clean.length % 4 !== 0) return new Uint8Array(0);
   const len = clean.length;
   const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
   const out = new Uint8Array((len * 3) / 4 - pad);
@@ -30,6 +40,7 @@ function base64ToBytes(b64) {
     const c1 = B64_CHARS.indexOf(clean[i + 1]);
     const c2 = clean[i + 2] === "=" ? 0 : B64_CHARS.indexOf(clean[i + 2]);
     const c3 = clean[i + 3] === "=" ? 0 : B64_CHARS.indexOf(clean[i + 3]);
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return new Uint8Array(0);
     const trip = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
     out[p++] = (trip >> 16) & 255;
     if (clean[i + 2] !== "=") out[p++] = (trip >> 8) & 255;
@@ -46,6 +57,7 @@ export default function apply(ctx) {
   let saveTemplates = ctx.storage.get("saveTemplates") === null ? true : Boolean(ctx.storage.get("saveTemplates"));
   let replaceAll = Boolean(ctx.storage.get("replaceAll"));
   let lastSnapshotInfo = ctx.storage.get("lastSnapshotInfo") || { drawings: 0, templates: 0, breakdown: "" };
+  let drawingsDirty = false;
 
   const chartSecToUtc = (chartSec) => {
     const tz = ctx.inject("time.projector?");
@@ -65,6 +77,29 @@ export default function apply(ctx) {
       return tz.convertUtc(utcSec).chart_sec;
     }
     return ctx.tz.convert(utcSec, "NY_CLOSE_EET").chart_sec;
+  };
+
+  const storeTemplateBlob = (tf, bytes) => {
+    const hash = fnv1aHex(bytes);
+    const key = `tpl_${String(tf).toUpperCase()}_${hash}_${bytes.length}`;
+    if (ctx.storage && typeof ctx.storage.setBytes === "function") {
+      ctx.storage.setBytes(key, bytes);
+      return { storageKey: key, hash, size: bytes.length };
+    }
+    return { b64: bytesToBase64(bytes), hash, size: bytes.length };
+  };
+
+  const loadTemplateBlob = (entry) => {
+    if (!entry) return new Uint8Array(0);
+    if (typeof entry === "string") return base64ToBytes(entry);
+    if (typeof entry === "object" && entry.storageKey && ctx.storage && typeof ctx.storage.getBytes === "function") {
+      const b = ctx.storage.getBytes(entry.storageKey);
+      if (b && b.length > 0) return b;
+    }
+    if (typeof entry === "object" && typeof entry.b64 === "string") {
+      return base64ToBytes(entry.b64);
+    }
+    return new Uint8Array(0);
   };
 
   const snapshotState = () => {
@@ -88,6 +123,16 @@ export default function apply(ctx) {
       .join(", ");
     const drawings = rawDrawings.map((d) => {
       const copy = { ...d };
+      if (Array.isArray(d.anchors)) {
+        copy.anchors = d.anchors.map((a) => {
+          if (!a || typeof a !== "object") return a;
+          const ac = { ...a };
+          if (typeof ac.time_chart_sec === "number" && ac.time_chart_sec > 0) {
+            ac.time_utc_sec = chartSecToUtc(ac.time_chart_sec);
+          }
+          return ac;
+        });
+      }
       if (
         typeof copy.time_chart_sec !== "number" &&
         Array.isArray(d.anchors) &&
@@ -139,7 +184,7 @@ export default function apply(ctx) {
         try {
           const bytes = ctx.chart.saveTemplate(tf);
           if (bytes && bytes.length > 0) {
-            templates[tf] = bytesToBase64(bytes);
+            templates[tf] = storeTemplateBlob(tf, bytes);
           }
         } catch (_e) {
           // Chart timeframe may not be open
@@ -147,6 +192,7 @@ export default function apply(ctx) {
       }
     }
 
+    drawingsDirty = false;
     lastSnapshotInfo = {
       drawings: drawings.length,
       templates: Object.keys(templates).length,
@@ -159,8 +205,8 @@ export default function apply(ctx) {
   const restoreState = (saved) => {
     if (!saved || typeof saved !== "object") return;
     if (saved.templates && typeof saved.templates === "object") {
-      for (const [tf, b64] of Object.entries(saved.templates)) {
-        const bytes = base64ToBytes(b64);
+      for (const [tf, entry] of Object.entries(saved.templates)) {
+        const bytes = loadTemplateBlob(entry);
         if (bytes.length > 0) {
           try {
             ctx.chart.applyTemplate(tf, bytes);
@@ -183,6 +229,19 @@ export default function apply(ctx) {
           }
           if (typeof d.time3_utc_sec === "number" && d.time3_utc_sec > 0) {
             copy.time3_chart_sec = utcToChartSec(d.time3_utc_sec);
+          }
+          if (Array.isArray(d.anchors)) {
+            copy.anchors = d.anchors.map((a) => {
+              if (!a || typeof a !== "object") return a;
+              const ac = { ...a };
+              if (typeof ac.time_utc_sec === "number" && ac.time_utc_sec > 0) {
+                ac.time_chart_sec = utcToChartSec(ac.time_utc_sec);
+              } else if (typeof ac.time_chart_sec === "number" && ac.time_chart_sec > 0 && d.time_utc_sec && d.time_chart_sec) {
+                const shift = copy.time_chart_sec - d.time_chart_sec;
+                ac.time_chart_sec = ac.time_chart_sec + shift;
+              }
+              return ac;
+            });
           }
           return copy;
         });
@@ -249,7 +308,7 @@ export default function apply(ctx) {
     });
   };
 
-  ctx.ui.onMessage("drawings-settings", (msg) => {
+  const onSettingsMsg = (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.action === "set-tfs") {
       trackedTfs = String(msg.value || "M5,H1")
@@ -290,37 +349,54 @@ export default function apply(ctx) {
       render();
       ctx.notice("Cleared stored drawings/template backup");
     }
-  });
+  };
 
-  // Avoid blocking 2000ms MT5 polls during silent autosave; refresh live on explicit saves or when no backup exists yet.
-  ctx.filter("session.collect", (snap) => {
-    if (!snap || typeof snap !== "object") return snap;
-    snap.plugins = snap.plugins || {};
-    const cached = ctx.storage.get("manualBackup");
-    const wantLive = snap.explicit === true || !cached || typeof cached !== "object";
-    if (wantLive) {
+  ctx.effect(() => {
+    const disposers = [];
+    const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    track(ctx.ui.onMessage("drawings-settings", onSettingsMsg));
+    track(ctx.on("chart.objectDragged", () => { drawingsDirty = true; }));
+    track(ctx.on("chart.objectDeleted", () => { drawingsDirty = true; }));
+    track(ctx.on("onBeforeClose", () => {
       try {
         const live = snapshotState();
         ctx.storage.set("manualBackup", live);
-        snap.plugins[ctx.pluginId] = live;
-        return snap;
       } catch (_e) {
-        // Fall through to cached backup when MT5 is disconnected
+        // MT5 may be disconnected on shutdown; keep existing backup intact
       }
-    }
-    snap.plugins[ctx.pluginId] = cached && typeof cached === "object"
-      ? cached
-      : { drawings: [], templates: {}, replaceAll };
-    return snap;
+    }));
+    track(ctx.filter("session.collect", (snap) => {
+      if (!snap || typeof snap !== "object") return snap;
+      snap.plugins = snap.plugins || {};
+      const cached = ctx.storage.get("manualBackup");
+      const wantLive = snap.explicit === true || drawingsDirty || !cached || typeof cached !== "object";
+      if (wantLive) {
+        try {
+          const live = snapshotState();
+          ctx.storage.set("manualBackup", live);
+          snap.plugins[ctx.pluginId] = live;
+          return snap;
+        } catch (_e) {
+          // Fall through to cached backup when MT5 is disconnected
+        }
+      }
+      snap.plugins[ctx.pluginId] = cached && typeof cached === "object"
+        ? cached
+        : { drawings: [], templates: {}, replaceAll };
+      return snap;
+    }));
+    track(ctx.on("session.restore", (plugins) => {
+      const saved = plugins && plugins[ctx.pluginId];
+      if (saved) {
+        restoreState(saved);
+        render();
+      }
+    }));
+    render();
+    return () => {
+      for (const d of disposers) {
+        try { d(); } catch (_e) { /* ignore */ }
+      }
+    };
   });
-
-  ctx.on("session.restore", (plugins) => {
-    const saved = plugins && plugins[ctx.pluginId];
-    if (saved) {
-      restoreState(saved);
-      render();
-    }
-  });
-
-  render();
 }

@@ -1,20 +1,20 @@
 # Phase 4 Sub-Architecture — Packaging, Installers & Distribution
 
 > **Goal:** 1-click install on **Windows 10/11** (`NSIS .exe`) and **Linux** (`.AppImage` / `.deb` + `install-mt5.sh` for Wine/Bottles), with automatic MT5 bridge installation, clean uninstall, zero telemetry, and verified SHA-256 release manifests.  
-> **Status:** Architecture Specification Only (no code started).
+> **Status:** Implemented (`MT5TickDesk v3.0.0`).
 
 ---
 
 ## 1. Distribution Matrix (`Core` + Selectable `official-plugins/` Pack)
 
-> **Microkernel Packaging:** Core installs barebones replay (`Crisp Light`, MT5 bridge, Plugin Kernel, Item 16 `Win32 Anchor/Focus`). Alongside it, the installer/release ships the **13 Official Standalone Plugins** inside `official-plugins/` so users pick exactly which plugins to install/enable (0-plugin minimalists or full-suite backtesters!).
+> **Microkernel Packaging:** Core installs barebones replay (`Crisp Light`, MT5 bridge, Plugin Kernel, Item 16 `Win32 Anchor/Focus`). Alongside it, the installer/release ships the **15 Official Standalone Plugins** inside `official-plugins/` so users pick exactly which plugins to install/enable (0-plugin minimalists or full-suite backtesters!).
 
 | Target OS | Artifact | Embedded Runtime | MT5 Bridge Setup | Notes |
 |---|---|---|---|---|
-| **Windows 10/11 (`x86_64`)** | `CleanReplay_<ver>_x64-setup.exe` (NSIS) | WebView2 (`downloadBootstrapper` / `embedBootstrapper` fallback for older Win 10) | Automatic via `src-tauri/windows/hooks.nsh` (scans `%APPDATA%\MetaQuotes\Terminal\*`) | Optional Start Menu & Desktop shortcuts; NO Windows 7/8 support needed |
-| **Linux (`x86_64`)** | `CleanReplay_<ver>_amd64.AppImage` | System `WebKitGTK 4.1` (bundled launcher wrapper for NVIDIA/Wayland) | `install-mt5.sh` (detects Wine / Bottles / CrossOver MT5 folders) | Portable; runs anywhere on Ubuntu 22.04+, Arch, Fedora |
-| **Linux Debian/Ubuntu** | `CleanReplay_<ver>_amd64.deb` | Declares `libwebkit2gtk-4.1-0` dependency | Same `install-mt5.sh` helper included in `/usr/share/cleanreplay/` | Clean `apt` install/remove |
-| **Release Integrity** | `SHA256SUMS.txt` | — | SHA-256 for `.exe`, `.AppImage`, `.deb`, `CleanReplayBridge.ex5`, `CleanReplayHelper.ex5` | Published alongside GitHub Release |
+| **Windows 10/11 (`x86_64`)** | `MT5TickDesk_<ver>_x64-setup.exe` (NSIS) | WebView2 (`downloadBootstrapper` / `embedBootstrapper` fallback for older Win 10) | Automatic via `src-tauri/windows/hooks.nsh` (scans `%APPDATA%\MetaQuotes\Terminal\*`) | Optional Start Menu & Desktop shortcuts; NO Windows 7/8 support needed |
+| **Linux (`x86_64`)** | `MT5TickDesk_<ver>_amd64.AppImage` | System `WebKitGTK 4.1` (bundled launcher wrapper for NVIDIA/Wayland) | `install-mt5.sh` (detects Wine / Bottles / CrossOver MT5 folders) | Portable; runs anywhere on Ubuntu 22.04+, Arch, Fedora |
+| **Linux Debian/Ubuntu** | `MT5TickDesk_<ver>_amd64.deb` | Declares `libwebkit2gtk-4.1-0` dependency | Same `install-mt5.sh` helper included in `/usr/share/cleanreplay/` | Clean `apt` install/remove |
+| **Release Integrity** | `SHA256SUMS.txt` | — | SHA-256 for `.exe`, `.AppImage`, `.deb`, `MT5TickDesk.ex5`, `CleanReplayHelper.ex5`, `.mtdplug`, `latest.json`, `registry.json` | Published alongside GitHub Release |
 
 ---
 

@@ -37,7 +37,8 @@ jobs:
         run: |
           sh -n packaging/linux/install-mt5.sh
           sh -n packaging/linux/cleanreplay-wrapper.sh
-          bash packaging/linux/install-mt5.sh --dry-run || true
+          bash packaging/linux/install-mt5.sh --dry-run
+          node scripts/release-artifacts.mjs self-test
           node scripts/release-artifacts.mjs pack-plugins /tmp/cr-plugins-test
 
   build-and-test:

@@ -109,12 +109,9 @@ function collectPluginFiles(rootDir, baseDir = rootDir, acc = []) {
 
 function extractChangelogNotes(version) {
   const txt = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
-  const escaped = version.replace(/\./g, '\\.');
-  const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|\\Z)`, 'm');
-  const m = txt.match(re);
-  if (m && m[1].trim()) return m[1].trim();
   const lines = txt.split(/\r?\n/);
-  const start = lines.findIndex((l) => l.startsWith(`## [${version}]`));
+  const prefix = `## [${version}]`;
+  const start = lines.findIndex((l) => l === prefix || l.startsWith(`${prefix} `));
   if (start >= 0) {
     let end = lines.length;
     for (let i = start + 1; i < lines.length; i++) {
@@ -124,6 +121,40 @@ function extractChangelogNotes(version) {
     if (body) return body;
   }
   return `MT5TickDesk v${version}`;
+}
+
+function buildReleaseNotesMarkdown(tag, stagingFiles, changelogNotes) {
+  const repo = process.env.GITHUB_REPOSITORY || 'gm0682020-hue/MT5TickDesk';
+  const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
+  const find = (pred) => stagingFiles.find(pred);
+  const winExe = find((f) => f.endsWith('.exe'));
+  const appImage = find((f) => f.endsWith('.AppImage'));
+  const deb = find((f) => f.endsWith('.deb'));
+  const pluginsZip = find((f) => f === 'MT5TickDesk-Plugins-Pack.zip');
+  const eaEx5 = find((f) => f === 'MT5TickDesk.ex5');
+  const helperEx5 = find((f) => f === 'CleanReplayHelper.ex5');
+  const linkCell = (file) => (file ? `[${file}](${baseUrl}/${file})` : '—');
+  const bridgeCell = [eaEx5, helperEx5].filter(Boolean).map((f) => `[${f}](${baseUrl}/${f})`).join(' · ') || '—';
+
+  return [
+    `## Quick Download / دانلود سریع (${tag})`,
+    '',
+    '| Platform / بخش | File / فایل | Description / توضیحات |',
+    '|---|---|---|',
+    `| Windows 10/11 (x64) | ${linkCell(winExe)} | Windows installer (NSIS) / نصاب ویندوز |`,
+    `| Linux AppImage (x64) | ${linkCell(appImage)} | Portable Linux binary / نسخه قابل‌حمل لینوکس |`,
+    `| Linux Debian / Ubuntu | ${linkCell(deb)} | \`.deb\` package / بسته دبیان و اوبونتو |`,
+    `| Official Plugins Pack (15) | ${linkCell(pluginsZip)} | Offline bundle of all 15 MIT plugins / بسته آفلاین ۱۵ پلاگین رسمی |`,
+    `| MT5 Bridge (\`.ex5\`) | ${bridgeCell} | Manual MT5 bridge files (\`OrderSend = 0\`) / فایل‌های دستی بریج متاتریدر |`,
+    `| Update Metadata & Checksums | [latest.json](${baseUrl}/latest.json) · [registry.json](${baseUrl}/registry.json) · [SHA256SUMS.txt](${baseUrl}/SHA256SUMS.txt) | Signed update manifests & SHA-256 verification / متادیتای آپدیت و چکسام |`,
+    '',
+    '> **Note / توجه:** Individual `*.mtdplug` and `*.sig` files attached below are Ed25519-signed bundles consumed automatically by the in-app updater — manual download is only needed for offline installation.',
+    '> فایل‌های تکی `*.mtdplug` و `*.sig` در لیست پایین، بسته‌های امضاشده با Ed25519 برای آپدیتر داخلی برنامه هستند و نیازی به دانلود دستی ندارند.',
+    '',
+    '---',
+    '',
+    changelogNotes,
+  ].join('\n');
 }
 
 function tauriBin() {
@@ -236,7 +267,10 @@ if (cmd === 'pack-plugins') {
 
   // 3. Build latest.json from exact staged filenames & CHANGELOG notes
   const notes = extractChangelogNotes(ver);
-  fs.writeFileSync(path.resolve(notesOut), notes + '\n', 'utf8');
+  const finalFilesForNotes = fs.readdirSync(staging)
+    .filter((f) => fs.statSync(path.join(staging, f)).isFile());
+  const releaseNotesMd = buildReleaseNotesMarkdown(tag, finalFilesForNotes, notes);
+  fs.writeFileSync(path.resolve(notesOut), releaseNotesMd + '\n', 'utf8');
   const latest = {
     version: ver,
     notes,
@@ -261,7 +295,26 @@ if (cmd === 'pack-plugins') {
   const sumLines = finalFiles.map((f) => `${sha256(fs.readFileSync(path.join(staging, f)))}  ${f}`);
   fs.writeFileSync(path.join(staging, 'SHA256SUMS.txt'), sumLines.join('\n') + '\n', 'utf8');
   console.log(`Signed & manifested ${finalFiles.length} assets for ${tag}.`);
+} else if (cmd === 'self-test') {
+  const sample = extractChangelogNotes('3.0.0');
+  const required = ['Rebuilt Zero-Race', 'Hardened Signed App', 'Fixed Static'];
+  const missing = required.filter((s) => !sample.includes(s));
+  if (missing.length > 0) {
+    throw new Error(`extractChangelogNotes('3.0.0') truncated; missing: ${missing.join(', ')}\nGot:\n${sample}`);
+  }
+  const md = buildReleaseNotesMarkdown('v3.0.0', [
+    'MT5TickDesk_3.0.0_x64-setup.exe',
+    'MT5TickDesk_3.0.0_amd64.AppImage',
+    'MT5TickDesk_3.0.0_amd64.deb',
+    'MT5TickDesk-Plugins-Pack.zip',
+    'MT5TickDesk.ex5',
+    'CleanReplayHelper.ex5',
+  ], sample);
+  if (!md.includes('Quick Download / دانلود سریع') || !md.includes('*.mtdplug') || !md.includes('Rebuilt Zero-Race')) {
+    throw new Error('buildReleaseNotesMarkdown self-test failed');
+  }
+  console.log('release-artifacts.mjs self-test passed (full v3.0.0 changelog & bilingual download table verified).');
 } else {
-  console.error('Usage: node scripts/release-artifacts.mjs <pack-plugins|sign-and-manifest> ...');
+  console.error('Usage: node scripts/release-artifacts.mjs <pack-plugins|sign-and-manifest|self-test> ...');
   process.exit(1);
 }

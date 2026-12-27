@@ -239,6 +239,7 @@ fn test_host_api_stitch_plan_5310_guard_and_60b_mailbox_batch() {
 
     // Register StitchPlan using composite dirToken::relPath
     let dtok = state.shared.fs_tokens.register_dir(&data_dir);
+    state.shared.bind_fs_token_owner(&dtok, "multi-file-catalog");
     let prov_handle = host
         .kernel_register_data_provider(
             "multi-file-catalog",
@@ -603,7 +604,10 @@ fn test_chart_screenshot_base64_and_disconnected_error() {
     // Connect mailbox and simulate MT5 writing a valid PNG to screenshots/shot_<seq>.png
     state.shared.set_common_path(&common_files).unwrap();
     let mb_root = common_files.join("CleanReplay");
-    let png_bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    let png_bytes: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4,
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
     let png_clone = png_bytes.clone();
     let mb_root_clone = mb_root.clone();
 
@@ -640,8 +644,8 @@ fn test_chart_screenshot_base64_and_disconnected_error() {
         .expect("screenshot data URI");
     responder.join().unwrap();
 
-    // Base64 of [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04]
-    assert_eq!(data_uri, "data:image/png;base64,iVBORw0KGgoBAgME");
+    // Exact base64 of valid PNG header + IEND trailer
+    assert_eq!(data_uri, format!("data:image/png;base64,{}", crate::host_api::encode_base64(&png_bytes)));
 }
 
 #[test]
@@ -692,9 +696,10 @@ fn test_fs_stat_and_fs_grants_survival_across_restart() {
                 is_dir: true,
             }
         );
+        // Owner session-persistence can stat its own dir::relPath; multi-file-catalog MUST be denied!
         assert_eq!(
             host1
-                .fs_stat("multi-file-catalog", &format!("{d}::sub/item.txt"))
+                .fs_stat("session-persistence", &format!("{d}::sub/item.txt"))
                 .unwrap(),
             FsStat {
                 name: "item.txt".into(),
@@ -702,6 +707,10 @@ fn test_fs_stat_and_fs_grants_survival_across_restart() {
                 is_dir: false,
             }
         );
+        assert!(matches!(
+            host1.fs_stat("multi-file-catalog", &format!("{d}::sub/item.txt")),
+            Err(PluginError::PermissionDenied { .. })
+        ));
         assert!(app_data.join("fs-grants.json").is_file());
         (o, s, d)
     };
@@ -723,15 +732,72 @@ fn test_fs_stat_and_fs_grants_survival_across_restart() {
         b"CTF_DATA_123"
     );
     assert_eq!(
-        host2
-            .fs_read_in_dir("session-persistence", &dir_tok, "sub/item.txt")
-            .unwrap(),
+        host2.fs_read_in_dir("session-persistence", &dir_tok, "sub/item.txt").unwrap(),
         b"hello"
     );
     host2
         .fs_write_atomic("export-center", &save_tok, br#"{"ok":true}"#)
         .unwrap();
     assert_eq!(fs::read(&save_file).unwrap(), br#"{"ok":true}"#);
+}
+
+#[test]
+fn test_fs_ask_token_cross_plugin_isolation() {
+    let tmp = TempDir::new("fs_token_isolation");
+    let app_data = tmp.path.join("appdata");
+    let plugins_dir = tmp.path.join("plugins");
+    let work_dir = tmp.path.join("work_dir");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::create_dir_all(&work_dir).unwrap();
+    let secret_file = work_dir.join("secret.txt");
+    let out_file = work_dir.join("out.txt");
+    fs::write(&secret_file, b"TOP_SECRET").unwrap();
+    fs::write(&out_file, b"").unwrap();
+
+    let state = AppState::new(plugins_dir, app_data);
+    state.shared.set_dialog_provider(Arc::new(MockDialogProvider {
+        open_path: Some(secret_file.clone()),
+        save_path: Some(out_file.clone()),
+        folder_path: Some(work_dir.clone()),
+    }));
+    let host = AppHostApi::new(state.shared.clone());
+
+    let r_tok = host.fs_pick_open("plugin-a", json!([])).unwrap().unwrap();
+    let w_tok = host.fs_pick_save("plugin-a", "out.txt", json!([])).unwrap().unwrap();
+    let d_tok = host.fs_pick_folder("plugin-a").unwrap().unwrap();
+
+    // Owner plugin-a can use its own tokens
+    assert_eq!(host.fs_read_picked("plugin-a", &r_tok).unwrap(), b"TOP_SECRET");
+    assert_eq!(host.fs_stat("plugin-a", &d_tok).unwrap().is_dir, true);
+
+    // Foreign plugin-b MUST be rejected with PermissionDenied on all fs_* methods
+    assert!(matches!(host.fs_list_dir("plugin-b", &d_tok, json!({})), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_read_picked("plugin-b", &r_tok), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_read_picked("plugin-b", &format!("{d_tok}::secret.txt")), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_read_slice("plugin-b", &r_tok, 0, 4), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_write_atomic("plugin-b", &w_tok, b"PWN"), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_write_atomic_in_dir("plugin-b", &d_tok, "evil.txt", b"PWN"), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_read_in_dir("plugin-b", &d_tok, "secret.txt"), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_copy_in_dir("plugin-b", &d_tok, "secret.txt", "copy.txt"), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_remove_in_dir("plugin-b", &d_tok, "secret.txt"), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_stat("plugin-b", &r_tok), Err(PluginError::PermissionDenied { .. })));
+    assert!(matches!(host.fs_stat("plugin-b", &format!("{d_tok}::secret.txt")), Err(PluginError::PermissionDenied { .. })));
+    assert_eq!(fs::read(&secret_file).unwrap(), b"TOP_SECRET");
+    assert_eq!(fs::read(&out_file).unwrap(), b"");
+}
+
+#[test]
+fn test_auto_pause_range_crossing_and_utf8_hotkey_norm() {
+    use crate::state::{compute_batch_bid_bounds, price_crossed_range};
+    // Intra-batch wick touches target 1.1050 then closes back at 1.1010
+    assert!(price_crossed_range(1.1000, 1.0990, 1.1055, 1.1050));
+    // Downward wick touches 1.0950 then closes back at 1.0995
+    assert!(price_crossed_range(1.1000, 1.0945, 1.1010, 1.0950));
+    // No crossing
+    assert!(!price_crossed_range(1.1000, 1.0990, 1.1040, 1.1050));
+    let (lo, hi) = compute_batch_bid_bounds(&[], 1.2345);
+    assert_eq!((lo, hi), (1.2345, 1.2345));
 }
 
 #[test]
@@ -1059,12 +1125,21 @@ fn test_workspace_10_checkpoints_and_corrupt_primary_guard() {
     let backups = ws.list_backups(None).unwrap();
     assert_eq!(backups.len(), 10, "must retain exactly 10 previous checkpoints");
 
-    // Corrupt primary session.json -> checkpoint MUST refuse to overwrite healthy backups!
+    // Corrupt primary session.json -> HOST-15 auto-recovers from latest valid backup,
+    // quarantining the corrupt file under corrupt_* instead of permanently locking out auto-save.
     let save_dir = ws.active_save_dir().unwrap();
     fs::write(save_dir.join("session.json"), b"{corrupt!").unwrap();
-    assert!(ws.create_checkpoint(true).is_err());
+    ws.create_checkpoint(true).unwrap();
+    let recovered = fs::read(save_dir.join("session.json")).unwrap();
+    assert_ne!(recovered, b"{corrupt!", "corrupt primary must be replaced by valid backup");
+    assert!(ws.verify_checksums(&save_dir));
+    let has_quarantine = fs::read_dir(&save_dir)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("corrupt_"));
+    assert!(has_quarantine, "corrupt file should be quarantined under corrupt_*");
 
-    // Restore latest valid backup -> checksum OK again!
+    // Manual restore of latest backup still succeeds and keeps checksums OK!
     ws.restore_backup(&backups[0].id).unwrap();
     assert!(ws.verify_checksums(&save_dir));
 

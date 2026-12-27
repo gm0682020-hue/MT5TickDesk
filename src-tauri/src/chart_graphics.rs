@@ -169,18 +169,46 @@ pub fn mask_png_top_left_header(
     mask_h: u32,
     fill_rgb: [u8; 3],
 ) -> Result<Vec<u8>, String> {
+    mask_png_blind_regions(png_bytes, mask_w, mask_h, 0, 0, fill_rgb)
+}
+
+/// Masks MT5's Blind Mode spoiler regions: top-left symbol/date header, bottom time axis,
+/// and right price axis (pass `0` for any region disabled by options).
+pub fn mask_png_blind_regions(
+    png_bytes: &[u8],
+    top_left_w: u32,
+    top_left_h: u32,
+    bottom_axis_h: u32,
+    right_axis_w: u32,
+    fill_rgb: [u8; 3],
+) -> Result<Vec<u8>, String> {
     let (w, h, mut rgba) = decode_png_rgba(png_bytes)?;
-    let mw = mask_w.min(w);
-    let mh = mask_h.min(h);
-    for y in 0..mh {
-        let row = (y as usize) * (w as usize) * 4;
-        for x in 0..mw {
-            let idx = row + (x as usize) * 4;
-            rgba[idx] = fill_rgb[0];
-            rgba[idx + 1] = fill_rgb[1];
-            rgba[idx + 2] = fill_rgb[2];
-            rgba[idx + 3] = 0xFF;
+    let fill_rect = |rgba: &mut [u8], x0: u32, y0: u32, x1: u32, y1: u32| {
+        let sx = x0.min(w);
+        let sy = y0.min(h);
+        let ex = x1.min(w);
+        let ey = y1.min(h);
+        for y in sy..ey {
+            let row = (y as usize) * (w as usize) * 4;
+            for x in sx..ex {
+                let idx = row + (x as usize) * 4;
+                rgba[idx] = fill_rgb[0];
+                rgba[idx + 1] = fill_rgb[1];
+                rgba[idx + 2] = fill_rgb[2];
+                rgba[idx + 3] = 0xFF;
+            }
         }
+    };
+    if top_left_w > 0 && top_left_h > 0 {
+        fill_rect(&mut rgba, 0, 0, top_left_w, top_left_h);
+    }
+    if bottom_axis_h > 0 {
+        let bh = bottom_axis_h.min(h);
+        fill_rect(&mut rgba, 0, h.saturating_sub(bh), w, h);
+    }
+    if right_axis_w > 0 {
+        let rw = right_axis_w.min(w);
+        fill_rect(&mut rgba, w.saturating_sub(rw), 0, w, h);
     }
     encode_png_rgba(w, h, &rgba)
 }
@@ -265,6 +293,21 @@ mod tests {
         let (mw, mh, mrgba) = decode_png_rgba(&masked).unwrap();
         assert_eq!((mw, mh), (40, 30));
         assert_eq!(&mrgba[0..3], &[0x11, 0x18, 0x27]);
+
+        let masked_all = mask_png_blind_regions(&png_a, 16, 8, 6, 10, [0x11, 0x18, 0x27]).unwrap();
+        let (bw, bh, brgba) = decode_png_rgba(&masked_all).unwrap();
+        assert_eq!((bw, bh), (40, 30));
+        // Top-left header masked
+        assert_eq!(&brgba[0..3], &[0x11, 0x18, 0x27]);
+        // Bottom time axis masked
+        let bottom_idx = (29 * 40 + 20) * 4;
+        assert_eq!(&brgba[bottom_idx..bottom_idx + 3], &[0x11, 0x18, 0x27]);
+        // Right price axis masked
+        let right_idx = (15 * 40 + 39) * 4;
+        assert_eq!(&brgba[right_idx..right_idx + 3], &[0x11, 0x18, 0x27]);
+        // Center untouched
+        let center_idx = (15 * 40 + 15) * 4;
+        assert_eq!(&brgba[center_idx..center_idx + 3], &[0xEE, 0xEE, 0xEE]);
 
         let matrix = compile_matrix_png(&[png_a, masked], 2, 4, [0x09, 0x09, 0x0B]).unwrap();
         let (cw, ch, _) = decode_png_rgba(&matrix).unwrap();

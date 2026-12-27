@@ -66,6 +66,8 @@ pub struct MonotonicGuard {
     pub dst_fallback_guard: bool,
     pub last_emitted_ms: Option<i64>,
     pub clamped_count: u64,
+    #[serde(default)]
+    pub overlap_offset_ms: i64,
 }
 
 impl Default for MonotonicGuard {
@@ -80,17 +82,51 @@ impl MonotonicGuard {
             dst_fallback_guard,
             last_emitted_ms: None,
             clamped_count: 0,
+            overlap_offset_ms: 0,
         }
     }
 
-    pub fn clamp_ms(&mut self, projected_ms: i64) -> i64 {
-        let emitted_ms = match (self.dst_fallback_guard, self.last_emitted_ms) {
-            (true, Some(prev)) if projected_ms < prev => {
-                self.clamped_count += 1;
-                prev
+    fn compute_step(&self, projected_ms: i64) -> (i64, i64, bool) {
+        if !self.dst_fallback_guard {
+            return (projected_ms, self.overlap_offset_ms, false);
+        }
+        let mut offset = self.overlap_offset_ms;
+        // Once raw projected time naturally advances past the previous emitted timestamp
+        // (e.g., across a rollover/weekend gap wider than the DST overlap), drop the offset.
+        if offset > 0 && self.last_emitted_ms.is_some_and(|prev| projected_ms > prev) {
+            offset = 0;
+        }
+        let effective = projected_ms.saturating_add(offset);
+        match self.last_emitted_ms {
+            Some(prev) if effective < prev => {
+                let back_gap = prev.saturating_sub(effective);
+                if back_gap >= 60_000 {
+                let dst_step = if projected_ms.rem_euclid(60_000) == 0 && prev.rem_euclid(60_000) == 0 {
+                    (prev.div_euclid(60_000) + 1).saturating_mul(60_000)
+                } else {
+                    (prev.div_euclid(1000) + 1).saturating_mul(1000)
+                };
+                let target = dst_step.saturating_add(projected_ms.rem_euclid(1000));
+                    let new_offset = target.saturating_sub(projected_ms);
+                    (target, new_offset, true)
+                } else {
+                    (prev, offset, true)
+                }
             }
-            _ => projected_ms,
-        };
+            _ => (effective, offset, false),
+        }
+    }
+
+    pub fn preview_ms(&self, projected_ms: i64) -> i64 {
+        self.compute_step(projected_ms).0
+    }
+
+    pub fn clamp_ms(&mut self, projected_ms: i64) -> i64 {
+        let (emitted_ms, new_offset, clamped) = self.compute_step(projected_ms);
+        self.overlap_offset_ms = new_offset;
+        if clamped {
+            self.clamped_count += 1;
+        }
         self.last_emitted_ms = Some(emitted_ms);
         emitted_ms
     }
@@ -98,10 +134,12 @@ impl MonotonicGuard {
     pub fn reset(&mut self) {
         self.last_emitted_ms = None;
         self.clamped_count = 0;
+        self.overlap_offset_ms = 0;
     }
 
     pub fn restore(&mut self, last_emitted_ms: Option<i64>) {
         self.last_emitted_ms = last_emitted_ms;
+        self.overlap_offset_ms = 0;
     }
 }
 
@@ -374,15 +412,77 @@ mod tests {
         let out1 = guard.clamp_ms(ms1);
         let out2 = guard.clamp_ms(ms2);
         assert_eq!(out1, ms1);
-        assert_eq!(out2, ms1, "error 5310 guard must clamp backward tick to previous emitted_ms");
+        assert_eq!(out2, ms1 + 1_000, "DST fall-back must advance monotonically to next whole second without collapsing into 1 ms");
+        assert_eq!(guard.overlap_offset_ms, 3_600_000);
         assert_eq!(guard.clamped_count, 1);
 
-        // Next tick 1 hour + 1 sec later resumes natural monotonic progression
+        // Next tick 1 hour later preserves the exact 1-hour duration without snapping backward
         let est_later_utc = est_first_utc + 3600;
         let ms3 = utc_to_chart_ms(est_later_utc, 0, TzMode::NyCloseEet).unwrap();
         let out3 = guard.clamp_ms(ms3);
-        assert!(out3 > out2);
+        assert_eq!(out3 - out2, 3_600_000);
         assert_eq!(guard.clamped_count, 1);
+
+        // Natural gap wider than the overlap clears overlap_offset_ms back to 0
+        let post_gap_utc = est_later_utc + 3 * 3600;
+        let ms4 = utc_to_chart_ms(post_gap_utc, 0, TzMode::NyCloseEet).unwrap();
+        let out4 = guard.clamp_ms(ms4);
+        assert_eq!(out4, ms4);
+        assert_eq!(guard.overlap_offset_ms, 0);
+        assert_eq!(guard.clamped_count, 1);
+
+        // Tiny (< 60s) backward jitter clamps cleanly without installing a permanent offset
+        let jitter = guard.clamp_ms(out4 - 500);
+        assert_eq!(jitter, out4);
+        assert_eq!(guard.overlap_offset_ms, 0);
+        assert_eq!(guard.clamped_count, 2);
+
+        // reset() and restore() clear overlap_offset_ms consistently
+        let _ = guard.clamp_ms(out4 - 120_000);
+        assert!(guard.overlap_offset_ms > 0);
+        guard.restore(Some(out4));
+        assert_eq!(guard.overlap_offset_ms, 0);
+        guard.reset();
+        assert_eq!(guard.overlap_offset_ms, 0);
+        assert_eq!(guard.last_emitted_ms, None);
+        assert_eq!(guard.clamped_count, 0);
+    }
+
+    #[test]
+    fn test_dst_fallback_2024_11_03_0430_to_0730_no_collapsed_hour() {
+        let start_utc = NaiveDate::from_ymd_opt(2024, 11, 3)
+            .unwrap()
+            .and_hms_opt(4, 30, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        let end_utc = NaiveDate::from_ymd_opt(2024, 11, 3)
+            .unwrap()
+            .and_hms_opt(7, 30, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+
+        for mode in [TzMode::NyCloseEet, TzMode::AmericaNewYork] {
+            let mut guard = MonotonicGuard::new(true);
+            let mut emitted_ms = Vec::new();
+            let mut m1_bars = std::collections::BTreeSet::new();
+            let mut ts = start_utc;
+            while ts <= end_utc {
+                let raw_ms = utc_to_chart_ms(ts, 0, mode).unwrap();
+                let out_ms = guard.clamp_ms(raw_ms);
+                if let Some(&prev) = emitted_ms.last() {
+                    assert!(out_ms > prev, "mode {:?}: non-monotonic ms at {ts}: {out_ms} <= {prev}", mode);
+                    assert_eq!(out_ms - prev, 60_000, "mode {:?}: collapsed or stretched minute at {ts}", mode);
+                }
+                m1_bars.insert(out_ms.div_euclid(60_000));
+                emitted_ms.push(out_ms);
+                ts += 60;
+            }
+            assert_eq!(emitted_ms.len(), 181);
+            assert_eq!(m1_bars.len(), 181, "mode {:?}: all 181 M1 bars across 04:30Z..07:30Z must be distinct", mode);
+            assert_eq!(guard.clamped_count, 1, "mode {:?}: expected exactly one fall-back transition", mode);
+        }
     }
 
     #[test]

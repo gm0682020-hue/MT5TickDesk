@@ -45,6 +45,10 @@
     <button class="btn btn-primary" id="btnAdd" type="button">Add .ctf File</button>
     <button class="btn" id="btnScan" type="button">Scan Folder</button>
     <button class="btn" id="btnClear" type="button">Clear</button>
+    <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;cursor:pointer;">
+      <input type="checkbox" id="chkBlind" />
+      <span>Blind Mode (mask end dates)</span>
+    </label>
   </div>
   <div id="errBox" class="err" hidden></div>
   <div class="card">
@@ -68,6 +72,10 @@
         errBox.hidden = true;
       }
 
+      const isBlind = Boolean(state.blindMode);
+      const blindChk = document.getElementById("chkBlind");
+      if (blindChk) blindChk.checked = isBlind;
+
       const catEl = document.getElementById("catalogList");
       const catalog = Array.isArray(state.catalog) ? state.catalog : [];
       if (catalog.length === 0) {
@@ -75,11 +83,12 @@
       } else {
         catEl.innerHTML = catalog.map((e) => {
           const isAct = e.symbol === state.activeSymbol;
-          const gapsHtml = (e.gaps || []).map((g) => `<span class="gap">Gap ${esc(g.gapDays)}d (${esc(g.fromIso)}..${esc(g.toIso)})</span>`).join(" ");
+          const endLabel = isBlind ? "MASKED" : esc(e.lastIso);
+          const gapsHtml = (e.gaps || []).map((g) => isBlind ? `<span class="gap">Gap ${esc(g.gapDays)}d (masked)</span>` : `<span class="gap">Gap ${esc(g.gapDays)}d (${esc(g.fromIso)}..${esc(g.toIso)})</span>`).join(" ");
           return `<div class="row">
             <div>
               <strong>${esc(e.symbol)}</strong>
-              <span class="mono muted" style="margin-left:8px;">${esc(e.firstIso)} .. ${esc(e.lastIso)}</span>
+              <span class="mono muted" style="margin-left:8px;">${esc(e.firstIso)} .. ${endLabel}</span>
               <span class="muted" style="margin-left:8px;">${esc(e.segments.length)} segment(s), ${esc(e.digits)} digits</span>
               ${gapsHtml}
             </div>
@@ -99,7 +108,9 @@
         foldEl.innerHTML = '<span class="muted">No folder scanned yet.</span>';
       } else {
         foldEl.innerHTML = entries.map((f) => {
-          const span = f.startIso && f.endIso ? `${esc(f.startIso)} .. ${esc(f.endIso)}` : `${Math.round((f.size || 0) / 1048576)} MB`;
+          const span = f.startIso && f.endIso
+            ? `${esc(f.startIso)} .. ${isBlind ? "MASKED" : esc(f.endIso)}`
+            : `${Math.round((f.size || 0) / 1048576)} MB`;
           return `<div class="row"><span>${esc(f.name)} <span class="muted">(${esc(f.symbol)})</span></span><span class="mono muted">${span}</span></div>`;
         }).join("");
       }
@@ -144,6 +155,7 @@
     document.getElementById("btnAdd").addEventListener("click", () => post({ type: "addFile" }));
     document.getElementById("btnScan").addEventListener("click", () => post({ type: "scanFolder" }));
     document.getElementById("btnClear").addEventListener("click", () => post({ type: "clearCatalog" }));
+    document.getElementById("chkBlind").addEventListener("change", (ev) => post({ type: "setBlindMode", blindMode: ev.target.checked }));
     post({ type: "ready" });
   </script>
 </body>

@@ -445,6 +445,8 @@ impl PluginManifest {
     }
 
     pub fn validate(&self) -> Result<(), PluginError> {
+        // Accepted manifest schema versions (Kernel v4 runtime supports "2.0" and "2.1";
+        // keep mt5tickdesk-sdk.d.ts and docs/SOCKETS.md aligned with this exact check).
         if self.api_version != "2.0" && self.api_version != "2.1" {
             return Err(PluginError::ManifestInvalid(format!(
                 "unsupported apiVersion '{}': expected '2.0' or '2.1'",

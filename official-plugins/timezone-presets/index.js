@@ -8,7 +8,13 @@ const PRESETS = [
 ];
 
 function findPreset(mode) {
-  return PRESETS.find((p) => p.value === mode) || PRESETS[0];
+  const raw = String(mode || "").trim();
+  const up = raw.toUpperCase();
+  const byValue = PRESETS.find((p) => p.value.toUpperCase() === up);
+  if (byValue) return byValue;
+  const byIana = PRESETS.find((p) => p.extra === 0 && p.iana.toUpperCase() === up);
+  if (byIana) return byIana;
+  return PRESETS[0];
 }
 
 function clampCustomOffset(min) {
@@ -43,22 +49,44 @@ export default function apply(ctx) {
     return ctx.tz.convert(Math.trunc(Number(utcSec) || 0), zone, mode === "CUSTOM_OFFSET" ? extra : 0);
   };
 
-  const chartSecToUtc = (chartSec) => {
+  const resolveChartSecMatches = (chartSec) => {
     const cSec = Math.trunc(Number(chartSec) || 0);
     const p1 = convertUtc(cSec);
-    let utc = cSec - p1.offset_minutes * 60;
-    const p2 = convertUtc(utc);
-    if (p2.chart_sec !== cSec) {
-      utc = cSec - p2.offset_minutes * 60;
+    const baseUtc = cSec - p1.offset_minutes * 60;
+    const offsets = new Set([p1.offset_minutes]);
+    for (const delta of [-7200, -5400, -3600, -1800, 0, 1800, 3600, 5400, 7200]) {
+      const probe = convertUtc(baseUtc + delta);
+      if (probe && Number.isFinite(probe.offset_minutes)) {
+        offsets.add(probe.offset_minutes);
+      }
     }
-    return utc;
+    const matches = [];
+    for (const off of offsets) {
+      const cand = cSec - off * 60;
+      const check = convertUtc(cand);
+      if (check && check.chart_sec === cSec && !matches.includes(cand)) {
+        matches.push(cand);
+      }
+    }
+    matches.sort((a, b) => a - b);
+    if (matches.length > 0) return matches;
+    const p2 = convertUtc(baseUtc);
+    const fallback = p2 && p2.chart_sec !== cSec ? cSec - p2.offset_minutes * 60 : baseUtc;
+    return [fallback];
+  };
+
+  const chartSecToUtc = (chartSec) => {
+    return resolveChartSecMatches(chartSec)[0];
   };
 
   const chartTodToUtcRange = (dateIso, hms) => {
     const chartSec = parseDateHmsToEpoch(dateIso, hms);
     if (chartSec === null) return null;
-    const utc = chartSecToUtc(chartSec);
-    return { earliest_utc: utc, latest_utc: utc };
+    const matches = resolveChartSecMatches(chartSec);
+    return {
+      earliest_utc: matches[0],
+      latest_utc: matches[matches.length - 1]
+    };
   };
 
   const installProjector = () => {
@@ -128,14 +156,6 @@ export default function apply(ctx) {
     formatChartHms: (utcSec) => convertUtc(utcSec).time_hms
   });
 
-  ctx.ui.onMessage("tz-pill", (msg) => {
-    if (msg && msg.action === "cycle") {
-      const idx = PRESETS.findIndex((p) => p.value === mode);
-      const next = PRESETS[(idx + 1) % (PRESETS.length - 1)]; // cycle standard presets cleanly
-      setMode(next.value);
-    }
-  });
-
   ctx.ui.onMessage("tz-settings", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.action === "set-mode" && msg.value) {
@@ -146,6 +166,8 @@ export default function apply(ctx) {
   });
 
   ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
     snap.plugins[ctx.pluginId] = { mode, customOffsetMinutes };
     return snap;
   });

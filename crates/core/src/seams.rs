@@ -93,6 +93,9 @@ pub trait DataProvider: Send + Sync {
     fn gaps(&self) -> &[CatalogGap] {
         &[]
     }
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Pure dumb time-projection seam. Core runs `MonotonicGuard` AFTER `project_ms`.
@@ -369,7 +372,9 @@ pub struct StitchedDataProvider {
     first_day: u32,
     last_day: u32,
     segments: Vec<OpenedSegment>,
+    has_overlaps: bool,
     gaps: Vec<CatalogGap>,
+    spread_collapse_warnings: AtomicU64,
 }
 
 impl StitchedDataProvider {
@@ -390,7 +395,8 @@ impl StitchedDataProvider {
 
         let mut opened = Vec::with_capacity(sorted.len());
         let mut gaps = Vec::new();
-        let mut prev_end: Option<u32> = None;
+        let mut max_end: Option<u32> = None;
+        let mut has_overlaps = false;
 
         for seg in sorted {
             if seg.from_day > seg.to_day {
@@ -406,7 +412,7 @@ impl StitchedDataProvider {
             let mut eff_to = seg.to_day.min(hdr.end_day);
 
             // Narrow to actual active tick range inside this segment so empty trailing days
-            // in an earlier segment do not trim real ticks from a later overlapping segment!
+            // do not create false overlaps or gaps.
             if eff_from <= eff_to {
                 if let Some(first_active) = reader.next_non_empty_day(eff_from)? {
                     if first_active > eff_to {
@@ -426,20 +432,17 @@ impl StitchedDataProvider {
                 }
             }
 
-            if let Some(pe) = prev_end {
-                if eff_from <= pe {
-                    // Trim overlap cleanly: previous segment owns through pe
-                    eff_from = pe + 1;
-                }
-            }
-
             if eff_from > eff_to {
                 continue;
             }
 
-            if let Some(pe) = prev_end {
-                if eff_from > pe + 1 {
-                    let gap_from = pe + 1;
+            if let Some(me) = max_end {
+                if eff_from <= me {
+                    // Retain overlapping boundary day(s) so read_day_ticks merges/deduplicates
+                    // by (unix_sec, seq_in_sec) instead of discarding segment 2's partial day.
+                    has_overlaps = true;
+                } else if eff_from > me + 1 {
+                    let gap_from = me + 1;
                     let gap_to = eff_from - 1;
                     gaps.push(CatalogGap {
                         from_day: gap_from,
@@ -449,7 +452,7 @@ impl StitchedDataProvider {
                 }
             }
 
-            prev_end = Some(eff_to);
+            max_end = Some(max_end.map_or(eff_to, |me| me.max(eff_to)));
             opened.push(OpenedSegment {
                 from_day: eff_from,
                 to_day: eff_to,
@@ -464,9 +467,33 @@ impl StitchedDataProvider {
             ));
         }
 
-        let first_day = opened[0].from_day;
-        let last_day = opened[opened.len() - 1].to_day;
-        let final_gaps = if plan.gaps.is_empty() { gaps } else { plan.gaps };
+        let first_day = opened.iter().map(|s| s.from_day).min().unwrap_or(0);
+        let last_day = opened.iter().map(|s| s.to_day).max().unwrap_or(0);
+        let final_gaps = if plan.gaps.is_empty() {
+            gaps
+        } else {
+            for g in &plan.gaps {
+                if g.from_day > g.to_day {
+                    return Err(SeamError::InvalidPlan(format!(
+                        "gap from_day {} > to_day {}",
+                        g.from_day, g.to_day
+                    )));
+                }
+                if g.from_day < first_day || g.to_day > last_day {
+                    return Err(SeamError::InvalidPlan(format!(
+                        "gap [{}..={}] outside stitched segment bounds [{}..={}]",
+                        g.from_day, g.to_day, first_day, last_day
+                    )));
+                }
+                if g.gap_days != g.to_day - g.from_day + 1 {
+                    return Err(SeamError::InvalidPlan(format!(
+                        "gap_days {} does not match range [{}..={}]",
+                        g.gap_days, g.from_day, g.to_day
+                    )));
+                }
+            }
+            plan.gaps
+        };
 
         Ok(Self {
             symbol: plan.symbol,
@@ -474,8 +501,14 @@ impl StitchedDataProvider {
             first_day,
             last_day,
             segments: opened,
+            has_overlaps,
             gaps: final_gaps,
+            spread_collapse_warnings: AtomicU64::new(0),
         })
+    }
+
+    pub fn spread_collapse_warnings(&self) -> u64 {
+        self.spread_collapse_warnings.load(Ordering::Relaxed)
     }
 
     pub fn from_descriptor(
@@ -501,8 +534,7 @@ impl StitchedDataProvider {
     }
 
     fn find_segment_index(&self, day: u32) -> Option<usize> {
-        let idx = self
-            .segments
+        self.segments
             .binary_search_by(|seg| {
                 if day < seg.from_day {
                     std::cmp::Ordering::Greater
@@ -512,8 +544,25 @@ impl StitchedDataProvider {
                     std::cmp::Ordering::Equal
                 }
             })
-            .ok()?;
-        Some(idx)
+            .ok()
+    }
+
+    fn round_ticks_in_place(&self, ticks: &mut [RawTick]) {
+        let scale = 10f64.powi(self.digits as i32);
+        let min_tick = 1.0 / scale;
+        let mut collapsed = 0u64;
+        for t in ticks.iter_mut() {
+            let had_positive_spread = t.ask > t.bid;
+            t.bid = ((t.bid * scale).round() / scale).max(min_tick);
+            t.ask = ((t.ask * scale).round() / scale).max(t.bid);
+            if had_positive_spread && t.ask <= t.bid {
+                collapsed += 1;
+            }
+        }
+        if collapsed > 0 {
+            self.spread_collapse_warnings
+                .fetch_add(collapsed, Ordering::Relaxed);
+        }
     }
 }
 
@@ -534,51 +583,123 @@ impl DataProvider for StitchedDataProvider {
         &self.gaps
     }
 
+    fn warnings(&self) -> Vec<String> {
+        let collapsed = self.spread_collapse_warnings.load(Ordering::Relaxed);
+        if collapsed > 0 {
+            vec![format!(
+                "digit rounding to {} digits collapsed {collapsed} positive-spread tick(s) to zero spread",
+                self.digits
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn read_day_ticks(&self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, SeamError> {
         out.clear();
-        let Some(seg_idx) = self.find_segment_index(day) else {
-            // Day lies outside or inside a gap between segments
+        if !self.has_overlaps {
+            let Some(seg_idx) = self.find_segment_index(day) else {
+                return Ok(0);
+            };
+            let seg = &self.segments[seg_idx];
+            let count = {
+                let mut guard = seg
+                    .reader
+                    .lock()
+                    .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
+                guard.read_day_ticks(day, out)?
+            };
+            if seg.digits != self.digits {
+                self.round_ticks_in_place(out);
+            }
+            return Ok(count);
+        }
+
+        let matching: Vec<&OpenedSegment> = self
+            .segments
+            .iter()
+            .filter(|seg| seg.from_day <= day && day <= seg.to_day)
+            .collect();
+        if matching.is_empty() {
             return Ok(0);
-        };
-        let seg = &self.segments[seg_idx];
-        let count = {
-            let mut guard = seg
-                .reader
-                .lock()
-                .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
-            guard.read_day_ticks(day, out)?
-        };
-        if seg.digits != self.digits {
-            let scale = 10f64.powi(self.digits as i32);
-            let min_tick = 1.0 / scale;
-            for t in out.iter_mut() {
-                t.bid = ((t.bid * scale).round() / scale).max(min_tick);
-                t.ask = ((t.ask * scale).round() / scale).max(t.bid);
+        }
+        if matching.len() == 1 {
+            let seg = matching[0];
+            let count = {
+                let mut guard = seg
+                    .reader
+                    .lock()
+                    .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
+                guard.read_day_ticks(day, out)?
+            };
+            if seg.digits != self.digits {
+                self.round_ticks_in_place(out);
+            }
+            return Ok(count);
+        }
+
+        let mut seen = std::collections::HashSet::<(u32, u16)>::new();
+        let mut tmp = Vec::new();
+        for seg in matching {
+            {
+                let mut guard = seg
+                    .reader
+                    .lock()
+                    .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
+                guard.read_day_ticks(day, &mut tmp)?;
+            }
+            if seg.digits != self.digits {
+                self.round_ticks_in_place(&mut tmp);
+            }
+            for t in tmp.drain(..) {
+                if seen.insert((t.unix_sec, t.seq_in_sec)) {
+                    out.push(t);
+                }
             }
         }
-        Ok(count)
+        out.sort_by_key(|t| (t.unix_sec, t.seq_in_sec));
+
+        // Recompute count_in_sec after merging overlapping boundary segments
+        let mut run_start = 0usize;
+        while run_start < out.len() {
+            let sec = out[run_start].unix_sec;
+            let mut run_end = run_start + 1;
+            while run_end < out.len() && out[run_end].unix_sec == sec {
+                run_end += 1;
+            }
+            let cnt = (run_end - run_start) as u32;
+            for item in &mut out[run_start..run_end] {
+                item.count_in_sec = cnt;
+            }
+            run_start = run_end;
+        }
+        Ok(out.len())
     }
 
     fn next_non_empty_day(&self, from_day: u32) -> Result<Option<u32>, SeamError> {
         if from_day > self.last_day {
             return Ok(None);
         }
+        let mut best: Option<u32> = None;
         for seg in &self.segments {
             if seg.to_day < from_day {
                 continue;
             }
             let search_start = from_day.max(seg.from_day);
+            if best.is_some_and(|b| search_start >= b) {
+                continue;
+            }
             let guard = seg
                 .reader
                 .lock()
                 .map_err(|_| SeamError::BridgeError("segment reader mutex poisoned".into()))?;
             if let Some(day) = guard.next_non_empty_day(search_start)? {
                 if day <= seg.to_day {
-                    return Ok(Some(day));
+                    best = Some(best.map_or(day, |b| b.min(day)));
                 }
             }
         }
-        Ok(None)
+        Ok(best)
     }
 }
 
@@ -1301,6 +1422,101 @@ mod tests {
         assert_eq!(provider.next_non_empty_day(101).unwrap(), Some(103));
         assert_eq!(provider.read_day_ticks(103, &mut ticks).unwrap(), 1);
         assert!((ticks[0].bid - 102.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_stitched_provider_merges_overlapping_day_validates_gaps_and_warns_spread_collapse() {
+        let td = TempDir::new("stitch_overlap");
+        let f1 = td.path.join("seg1.ctf");
+        let f2 = td.path.join("seg2.ctf");
+
+        let make_multi_tick_day_ctf = |path: &Path, day: u32, digits: u32, rows: &[(u32, u32, u32)]| {
+            let mut buf = vec![0u8; CTF_DATA_START as usize];
+            buf[0..4].copy_from_slice(&day.to_le_bytes());
+            buf[4..8].copy_from_slice(&day.to_le_bytes());
+            buf[8..12].copy_from_slice(&digits.to_le_bytes());
+            let off = buf.len() as u64;
+            let off_pos = CTF_HEADER_SIZE + (day as usize) * 8;
+            buf[off_pos..off_pos + 8].copy_from_slice(&off.to_le_bytes());
+            for &(ts, bid, ask) in rows {
+                let fl: u8 = (3 << 6) | (7 << 3) | 7;
+                buf.push(fl);
+                buf.extend_from_slice(&ts.to_le_bytes());
+                buf.extend_from_slice(&bid.to_le_bytes());
+                buf.extend_from_slice(&ask.to_le_bytes());
+            }
+            fs::write(path, &buf).unwrap();
+        };
+
+        // Day 100 overlaps: seg1 has 00:00 and 12:00; seg2 has duplicate 12:00 and new 18:00.
+        // Rounding from 5 digits to 2 digits also collapses 1.10001/1.10002 -> 1.10/1.10.
+        make_multi_tick_day_ctf(
+            &f1,
+            100,
+            5,
+            &[
+                (100 * 86_400 + 100, 110_001, 110_002),
+                (100 * 86_400 + 43_200, 110_100, 110_120),
+            ],
+        );
+        make_multi_tick_day_ctf(
+            &f2,
+            100,
+            5,
+            &[
+                (100 * 86_400 + 43_200, 110_100, 110_120),
+                (100 * 86_400 + 64_800, 110_200, 110_220),
+            ],
+        );
+
+        let provider = StitchedDataProvider::from_plan(StitchPlan {
+            symbol: "EURUSD".into(),
+            digits: 2,
+            segments: vec![
+                StitchSegment {
+                    file_path: f1.clone(),
+                    from_day: 100,
+                    to_day: 100,
+                    digits: 5,
+                },
+                StitchSegment {
+                    file_path: f2.clone(),
+                    from_day: 100,
+                    to_day: 100,
+                    digits: 5,
+                },
+            ],
+            gaps: Vec::new(),
+        })
+        .unwrap();
+
+        let mut ticks = Vec::new();
+        assert_eq!(provider.read_day_ticks(100, &mut ticks).unwrap(), 3);
+        let ts_list: Vec<u32> = ticks.iter().map(|t| t.unix_sec).collect();
+        assert_eq!(
+            ts_list,
+            vec![100 * 86_400 + 100, 100 * 86_400 + 43_200, 100 * 86_400 + 64_800]
+        );
+        assert!(provider.spread_collapse_warnings() >= 1);
+        assert!(!provider.warnings().is_empty());
+
+        // Caller-provided invalid gap outside bounds must be rejected
+        assert!(StitchedDataProvider::from_plan(StitchPlan {
+            symbol: "EURUSD".into(),
+            digits: 5,
+            segments: vec![StitchSegment {
+                file_path: f1,
+                from_day: 100,
+                to_day: 100,
+                digits: 5,
+            }],
+            gaps: vec![CatalogGap {
+                from_day: 90,
+                to_day: 95,
+                gap_days: 6,
+            }],
+        })
+        .is_err());
     }
 
     #[test]

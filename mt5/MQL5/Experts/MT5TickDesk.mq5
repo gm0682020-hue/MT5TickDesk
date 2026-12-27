@@ -111,6 +111,12 @@ void CrPushM1HistoryBar(const MqlRates &bar)
          g_m1_history[i - drop] = g_m1_history[i];
       n -= drop;
       ArrayResize(g_m1_history, n);
+      static int s_evict_warn_count = 0;
+      s_evict_warn_count++;
+      string evMsg = StringFormat("CrSyncM1RatesFromTicks evicted %d oldest M1 bars (cap=100000, retained=%d, sym=%s)", drop, n, g_cur_bar_symbol);
+      CrLogBridge("WARN", evMsg);
+      if(s_evict_warn_count == 1 || (s_evict_warn_count % 10) == 0)
+         CrEmitError(-1, "rates_sync_evict", 0, evMsg);
    }
    ArrayResize(g_m1_history, n + 1, 256);
    g_m1_history[n] = bar;
@@ -565,7 +571,7 @@ void CrSetTimerCadence(const int ms)
    }
 }
 
-void CrEmitError(const long cmdSeq, const string action, const int errCode, const string msg, const long batchSeq = -1, const ulong epoch = 0)
+void CrEmitError(const long cmdSeq, const string action, const int errCode, const string msg, const long batchSeq = -1, const ulong epoch = 0, const int addedCount = -1)
 {
    string payload = "{";
    payload += StringFormat("\"action\":\"%s\",", CrJsonEscape(action));
@@ -575,6 +581,8 @@ void CrEmitError(const long cmdSeq, const string action, const int errCode, cons
       payload += StringFormat(",\"batch_seq\":%I64d", batchSeq);
    if(epoch > 0)
       payload += StringFormat(",\"epoch\":%I64u", epoch);
+   if(addedCount >= 0)
+      payload += StringFormat(",\"added_count\":%d", addedCount);
    payload += "}";
    CrEmitEvt(cmdSeq, "error", payload);
 }
@@ -1034,11 +1042,16 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          }
          if(!bulk && g_last_time_msc > 0 && ticks[0].time_msc < g_last_time_msc)
          {
-            CrLogBridge("WARN", StringFormat("out_of_order_batch sym=%s epoch=%I64u seq=%I64d first_ms=%I64d prev_last_ms=%I64d count=%u",
-                                             sym, g_current_epoch, batchSeq, ticks[0].time_msc, g_last_time_msc, count));
+            string oooMsg = StringFormat("out_of_order sym=%s epoch=%I64u seq=%I64d first_ms=%I64d prev_last_ms=%I64d count=%u",
+                                         sym, g_current_epoch, batchSeq, ticks[0].time_msc, g_last_time_msc, count);
+            CrLogBridge("ERROR", oooMsg);
+            FileDelete(relBatch, FILE_COMMON);
+            CrEmitError(cmdSeq, action, 5310, oooMsg, batchSeq, g_current_epoch, 0);
+            return;
          }
          ResetLastError();
-         if(bulk)
+         bool useReplace = bulk && (g_last_time_msc <= 0 || ticks[0].time_msc <= g_last_time_msc);
+         if(useReplace)
             added = CustomTicksReplace(sym, ticks[0].time_msc, ticks[(int)count - 1].time_msc, ticks);
          else
             added = CustomTicksAdd(sym, ticks);
@@ -1046,22 +1059,22 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          {
             int mt5Err = GetLastError();
             CrLogBridge("ERROR", StringFormat("%s failed sym=%s epoch=%I64u seq=%I64d err=%d count=%u first_ms=%I64d",
-                                              bulk ? "CustomTicksReplace" : "CustomTicksAdd",
+                                              useReplace ? "CustomTicksReplace" : "CustomTicksAdd",
                                               sym, g_current_epoch, batchSeq, mt5Err, count, ticks[0].time_msc));
             FileDelete(relBatch, FILE_COMMON);
-            CrEmitError(cmdSeq, action, mt5Err, StringFormat("%s failed err=%d", bulk ? "CustomTicksReplace" : "CustomTicksAdd", mt5Err), batchSeq, g_current_epoch);
+            CrEmitError(cmdSeq, action, mt5Err, StringFormat("%s failed err=%d", useReplace ? "CustomTicksReplace" : "CustomTicksAdd", mt5Err), batchSeq, g_current_epoch, 0);
             return;
          }
          if(added == 0 || added < (int)count)
          {
             int mt5Err = GetLastError();
             CrLogBridge("ERROR", StringFormat("%s partial/zero sym=%s epoch=%I64u seq=%I64d added=%d/%u err=%d first_ms=%I64d last_ms=%I64d prev_ms=%I64d",
-                                              bulk ? "CustomTicksReplace" : "CustomTicksAdd",
+                                              useReplace ? "CustomTicksReplace" : "CustomTicksAdd",
                                               sym, g_current_epoch, batchSeq, added, count, mt5Err, ticks[0].time_msc, ticks[(int)count - 1].time_msc, g_last_time_msc));
             FileDelete(relBatch, FILE_COMMON);
             CrEmitError(cmdSeq, action, mt5Err,
-                        StringFormat("%s partial/zero added=%d/%u err=%d", bulk ? "CustomTicksReplace" : "CustomTicksAdd", added, count, mt5Err),
-                        batchSeq, g_current_epoch);
+                        StringFormat("%s partial/zero added=%d/%u err=%d", useReplace ? "CustomTicksReplace" : "CustomTicksAdd", added, count, mt5Err),
+                        batchSeq, g_current_epoch, added);
             return;
          }
          if(ticks[(int)count - 1].time_msc > g_last_time_msc)
@@ -1673,11 +1686,57 @@ string CrDefaultPerUserDesktopExe()
 {
    string common = TerminalInfoString(TERMINAL_COMMONDATA_PATH);
    StringReplace(common, "/", "\\");
+   string candidates[];
+   int n = 0;
+
+   // 1. Standard per-user AppData\Roaming\MetaQuotes\Terminal\Common -> AppData\Local\MT5TickDesk\cleanreplay.exe
    string suffix = "\\Roaming\\MetaQuotes\\Terminal\\Common";
    int pos = StringFind(common, suffix);
    if(pos > 0 && pos == StringLen(common) - StringLen(suffix))
-      return StringSubstr(common, 0, pos) + "\\Local\\MT5TickDesk\\cleanreplay.exe";
-   return "";
+   {
+      ArrayResize(candidates, n + 1);
+      candidates[n++] = StringSubstr(common, 0, pos) + "\\Local\\MT5TickDesk\\cleanreplay.exe";
+   }
+
+   // 2. Portable / custom terminal data path: derive C:\Users\<user>\AppData\Local\MT5TickDesk\cleanreplay.exe
+   string dataPath = TerminalInfoString(TERMINAL_DATA_PATH);
+   StringReplace(dataPath, "/", "\\");
+   string usersMarker = "\\Users\\";
+   int uPos = StringFind(common, usersMarker);
+   if(uPos < 0)
+      uPos = StringFind(dataPath, usersMarker);
+   string refPath = (StringFind(common, usersMarker) >= 0) ? common : dataPath;
+   if(uPos > 0)
+   {
+      int nameStart = uPos + StringLen(usersMarker);
+      int nameEnd = StringFind(refPath, "\\", nameStart);
+      if(nameEnd > nameStart)
+      {
+         string userRoot = StringSubstr(refPath, 0, nameEnd);
+         ArrayResize(candidates, n + 1);
+         candidates[n++] = userRoot + "\\AppData\\Local\\MT5TickDesk\\cleanreplay.exe";
+      }
+   }
+
+   // 3. System-wide Program Files locations on the same drive
+   string drivePrefix = (StringLen(common) >= 2 && StringGetCharacter(common, 1) == ':')
+                        ? StringSubstr(common, 0, 2)
+                        : "C:";
+   ArrayResize(candidates, n + 2);
+   candidates[n++] = drivePrefix + "\\Program Files\\MT5TickDesk\\cleanreplay.exe";
+   candidates[n++] = drivePrefix + "\\Program Files (x86)\\MT5TickDesk\\cleanreplay.exe";
+
+   for(int i = 0; i < n; i++)
+   {
+      if(CrIsSafeLocalDesktopExe(candidates[i]))
+      {
+         // Return the first matching candidate when the path actually exists or is the primary AppData path
+         string parent = CrParentDir(candidates[i]);
+         if(FileIsExist(candidates[i]) || (StringLen(parent) > 0 && i == 0))
+            return candidates[i];
+      }
+   }
+   return (n > 0) ? candidates[0] : "";
 }
 
 void CrMaybeAutoLaunchDesktop()
@@ -2345,11 +2404,13 @@ void OnTimer()
       }
       g_unreadable_seq = -1;
       g_unreadable_first_ms = 0;
-      FileDelete(cmdPath, FILE_COMMON);
-      g_last_cmd_seq = cmdSeq;
 
       if(!readOk || !CrJsonValidate(cmdJson))
+      {
+         FileDelete(cmdPath, FILE_COMMON);
+         g_last_cmd_seq = cmdSeq;
          CrEmitError(cmdSeq, "parse", -1, "invalid or unreadable command JSON");
+      }
       else
       {
          string pObj = "{}";
@@ -2359,6 +2420,8 @@ void OnTimer()
          if(isBulk)
             bulkProcessed++;
          CrDispatchCommand(cmdJson, cmdSeq);
+         FileDelete(cmdPath, FILE_COMMON);
+         g_last_cmd_seq = cmdSeq;
       }
 
       processed++;
@@ -2397,11 +2460,21 @@ void OnChartEvent(const int id,
       string keyName = CrVkToKeyName(vk);
       long srcChartId = (long)dparam;
       string cmdId = sparam;
-      int pipePos = StringFind(sparam, "|");
-      if(pipePos > 0)
+      if(StringFind(sparam, "H|") == 0)
       {
-         srcChartId = StringToInteger(StringSubstr(sparam, 0, pipePos));
-         cmdId = StringSubstr(sparam, pipePos + 1);
+         string hParts[];
+         if(StringSplit(sparam, '|', hParts) >= 3)
+            srcChartId = (long)StringToInteger(hParts[1]);
+         cmdId = "";
+      }
+      else
+      {
+         int pipePos = StringFind(sparam, "|");
+         if(pipePos > 0)
+         {
+            srcChartId = StringToInteger(StringSubstr(sparam, 0, pipePos));
+            cmdId = StringSubstr(sparam, pipePos + 1);
+         }
       }
       if(bindIdx >= 0 && bindIdx < ArraySize(g_hotkeys) && StringLen(g_hotkeys[bindIdx].commandId) > 0)
          cmdId = g_hotkeys[bindIdx].commandId;

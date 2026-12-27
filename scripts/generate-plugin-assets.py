@@ -1,5 +1,5 @@
 """Generate crisp Swiss-monochrome SVG + PNG icons and 640x320 preview cards
-for all 13 official MT5TickDesk plugins and template-plugin.
+for all 15 official MT5TickDesk plugins and template-plugin.
 """
 
 from pathlib import Path
@@ -7,7 +7,7 @@ import json
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_VERSION = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")).get("version", "2.1.1")
+APP_VERSION = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")).get("version", "3.0.0")
 INK = (23, 23, 23, 255)
 INK_SOFT = (75, 85, 99, 255)
 MUTED = (107, 114, 128, 255)
@@ -30,6 +30,8 @@ PLUGINS = [
     ("target-markers", "Target Markers", "CHART", "#D97706", "Auto-hiding vertical cue lines", "marker"),
     ("theme-calm-dark", "Calm Dark Theme", "THEME", "#111827", "CSS-only low-glare dark mode", "theme"),
     ("timezone-presets", "Timezone Presets", "TIME", "#475569", "NY Close, UTC, London & custom", "tz"),
+    ("paper-trader", "Paper Trader", "TRADING", "#0F766E", "Demo-only simulated trading (OrderSend=0)", "journal"),
+    ("journal-addon-trader", "Journal Trader Bridge", "ADDON", "#2563EB", "3-way Manual / Trade / Master export", "export"),
     ("template-plugin", "Starter Template", "SDK", "#6B7280", "MIT boilerplate for developers", "sdk"),
 ]
 

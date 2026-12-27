@@ -1,6 +1,6 @@
 <div dir="rtl">
 
-# راهنمای فنی توسعه پلاگین — MT5TickDesk Plugin Kernel v3 (`MIT`)
+# راهنمای فنی توسعه پلاگین — MT5TickDesk Plugin Kernel v4 (`MIT`)
 
 [English](./PLUGINS_TECHNICAL_GUIDE.md) · **فارسی**
 
@@ -19,7 +19,9 @@
   - `ctx.db` (`db:own`) — جدول ایندکس‌شده مستقل هر پلاگین
   - `ctx.trace.span(event, payload)` — ثبت رویداد همبسته در سیستم Event Trace
   - `ctx.net.fetch(...)` (`net:fetch`) — پیش‌فرض کاملاً خاموش و نیازمند allowlist دامنه‌ها
-  - `ctx.workers.runChunked(items, size, fn)` — پردازش تکه‌تکه بدون بلاک کردن پخش تیک
+  - `ctx.fs.listDir(...)` (`fs:ask`) — فهرست کردن فایل‌های یک پوشه تأییدشده توسط کاربر (توکن مبهم، بدون دسترسی مستقیم به دیسک)
+  - `ctx.tz.convert(...)` (`time:read`) — تبدیل زمان UTC به منطقه زمانی IANA یا `NY_CLOSE_EET`
+  - `ctx.workers.runChunked(items, size, fn)` — برش‌دهی همکارانه **همگام (synchronous)** روی همان رشته QuickJS (ترد پس‌زمینه جداگانه نیست؛ کار هر دسته را کوچک نگه دارید تا در محدوده `maxExecMs` بماند)
   - `ctx.migrations.onUpgrade(targetVer, fn)` — مهاجرت امن داده‌های ذخیره‌شده
 
 ## فهرست راهنمای ریزمهندسی ۱۵ پلاگین رسمی

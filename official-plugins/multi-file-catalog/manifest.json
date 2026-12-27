@@ -14,7 +14,6 @@
   ],
   "activation": [
     "onStartup",
-    "onSlot:bar.left",
     "onSlot:settings.tabs",
     "onCommand:catalog.add-files"
   ],
@@ -38,12 +37,6 @@
       }
     ],
     "ui": [
-      {
-        "id": "catalog-pill",
-        "slot": "bar.left",
-        "mode": "declarative",
-        "title": "Catalog"
-      },
       {
         "id": "catalog-settings",
         "slot": "settings.tabs",

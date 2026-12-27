@@ -21,6 +21,13 @@ use serde_json::{json, Value};
 use crate::state::{now_utc_ms, AppShared, FileFilterSpec};
 
 const PNG_MAGIC: &[u8; 4] = b"\x89PNG";
+const PNG_IEND_TRAILER: &[u8; 12] = &[
+    0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn is_complete_png(bytes: &[u8]) -> bool {
+    bytes.len() >= 24 && bytes.starts_with(PNG_MAGIC) && bytes.ends_with(PNG_IEND_TRAILER)
+}
 
 fn true_if_seek_bulk(requested: bool) -> bool {
     // Multi-batch seeks must stay bulk so live playback backpressure queue (cap=4) never deadlocks
@@ -28,7 +35,7 @@ fn true_if_seek_bulk(requested: bool) -> bool {
     true
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     if bytes.is_empty() {
@@ -298,13 +305,18 @@ impl AppHostApi {
         self.shared.next_handle.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn resolve_read_token(&self, file_token: &str) -> Result<String, PluginError> {
+    fn resolve_read_token(&self, plugin_id: &str, file_token: &str) -> Result<String, PluginError> {
         if let Some((dir_tok, rel_path)) = file_token.split_once("::") {
-            self.shared
+            self.shared.verify_fs_token_owner(plugin_id, dir_tok)?;
+            let tok = self
+                .shared
                 .fs_tokens
                 .open_read_token_in_dir(dir_tok, rel_path)
-                .map_err(|e| PluginError::HostError(e.to_string()))
+                .map_err(|e| PluginError::HostError(e.to_string()))?;
+            self.shared.bind_fs_token_owner(&tok, plugin_id);
+            Ok(tok)
         } else {
+            self.shared.verify_fs_token_owner(plugin_id, file_token)?;
             Ok(file_token.to_string())
         }
     }
@@ -837,55 +849,72 @@ impl HostApi for AppHostApi {
             )
             .map_err(PluginError::HostError)?;
 
-        let deadline = Instant::now() + Duration::from_millis(2000);
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        let mut last_size = 0u64;
         loop {
             if out_path.is_file() {
-                if let Ok(bytes) = std::fs::read(&out_path) {
-                    if bytes.starts_with(PNG_MAGIC) {
-                        let _ = std::fs::remove_file(&out_path);
-                        let final_bytes = if blind_mask {
-                            let dpi = self
-                                .shared
-                                .last_viewport
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .and_then(|v| v.get("dpi_scale"))
-                                .and_then(|x| x.as_f64())
-                                .filter(|d| d.is_finite() && *d >= 1.0 && *d <= 4.0)
-                                .unwrap_or(1.0);
-                            let mw = (360.0 * dpi).round() as u32;
-                            let mh = (36.0 * dpi).round() as u32;
-                            crate::chart_graphics::mask_png_top_left_header(
-                                &bytes,
-                                mw,
-                                mh,
-                                [0x11, 0x18, 0x27],
-                            )
-                            .unwrap_or(bytes)
-                        } else {
-                            bytes
-                        };
-                        let b64 = encode_base64(&final_bytes);
-                        return Ok(format!("data:image/png;base64,{b64}"));
+                let meta_len = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                // Only read once the file is non-empty and has stopped growing (or reached PNG IEND)
+                if meta_len >= 24 && (meta_len == last_size || meta_len >= 64) {
+                    if let Ok(bytes) = std::fs::read(&out_path) {
+                        if is_complete_png(&bytes) {
+                            let _ = std::fs::remove_file(&out_path);
+                            let final_bytes = if blind_mask {
+                                let dpi = self
+                                    .shared
+                                    .last_viewport
+                                    .lock()
+                                    .unwrap()
+                                    .as_ref()
+                                    .and_then(|v| v.get("dpi_scale"))
+                                    .and_then(|x| x.as_f64())
+                                    .filter(|d| d.is_finite() && *d >= 1.0 && *d <= 4.0)
+                                    .unwrap_or(1.0);
+                                let mask_axes = opts
+                                    .get("mask_axes")
+                                    .or_else(|| opts.get("maskAxes"))
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true);
+                                let mw = (360.0 * dpi).round() as u32;
+                                let mh = (36.0 * dpi).round() as u32;
+                                let bh = if mask_axes { (28.0 * dpi).round() as u32 } else { 0 };
+                                let rw = if mask_axes { (72.0 * dpi).round() as u32 } else { 0 };
+                                crate::chart_graphics::mask_png_blind_regions(
+                                    &bytes,
+                                    mw,
+                                    mh,
+                                    bh,
+                                    rw,
+                                    [0x11, 0x18, 0x27],
+                                )
+                                .unwrap_or(bytes)
+                            } else {
+                                bytes
+                            };
+                            let b64 = encode_base64(&final_bytes);
+                            return Ok(format!("data:image/png;base64,{b64}"));
+                        }
                     }
                 }
+                last_size = meta_len;
             }
             if Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(25));
         }
 
+        // Remove stale incomplete temp file only after timeout
+        let _ = std::fs::remove_file(&out_path);
         Err(PluginError::HostError(format!(
-            "timed out waiting for PNG screenshot at {}",
+            "timed out waiting for complete PNG screenshot at {}",
             out_path.display()
         )))
     }
 
     fn kernel_register_data_provider(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         plan: Value,
     ) -> Result<u64, PluginError> {
         let raw_desc: StitchPlanDescriptor = serde_json::from_value(plan)
@@ -893,7 +922,7 @@ impl HostApi for AppHostApi {
 
         let mut resolved_segments = Vec::with_capacity(raw_desc.segments.len());
         for seg in raw_desc.segments {
-            let resolved_tok = self.resolve_read_token(&seg.file_token)?;
+            let resolved_tok = self.resolve_read_token(plugin_id, &seg.file_token)?;
             resolved_segments.push(StitchSegmentDescriptor {
                 file_token: resolved_tok,
                 from_day: seg.from_day,
@@ -1217,20 +1246,21 @@ impl HostApi for AppHostApi {
         atomic_write_path(&path, bytes).map_err(|e| PluginError::Io(e.to_string()))
     }
 
-    fn fs_pick_open(&self, _plugin_id: &str, filters: Value) -> Result<Option<String>, PluginError> {
+    fn fs_pick_open(&self, plugin_id: &str, filters: Value) -> Result<Option<String>, PluginError> {
         let parsed: Vec<FileFilterSpec> = serde_json::from_value(filters).unwrap_or_default();
         let dialog = self.shared.dialog.lock().unwrap().clone();
         let Some(path) = dialog.pick_open(None, &parsed) else {
             return Ok(None);
         };
         let token = self.shared.fs_tokens.register_read_file(path);
+        self.shared.bind_fs_token_owner(&token, plugin_id);
         self.shared.save_fs_grants();
         Ok(Some(token))
     }
 
     fn fs_pick_save(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         default_name: &str,
         filters: Value,
     ) -> Result<Option<String>, PluginError> {
@@ -1245,26 +1275,29 @@ impl HostApi for AppHostApi {
             return Ok(None);
         };
         let token = self.shared.fs_tokens.register_write_file(path);
+        self.shared.bind_fs_token_owner(&token, plugin_id);
         self.shared.save_fs_grants();
         Ok(Some(token))
     }
 
-    fn fs_pick_folder(&self, _plugin_id: &str) -> Result<Option<String>, PluginError> {
+    fn fs_pick_folder(&self, plugin_id: &str) -> Result<Option<String>, PluginError> {
         let dialog = self.shared.dialog.lock().unwrap().clone();
         let Some(path) = dialog.pick_folder(None) else {
             return Ok(None);
         };
         let token = self.shared.fs_tokens.register_dir(path);
+        self.shared.bind_fs_token_owner(&token, plugin_id);
         self.shared.save_fs_grants();
         Ok(Some(token))
     }
 
     fn fs_list_dir(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         dir_token: &str,
         opts: Value,
     ) -> Result<Vec<DirEntryInfo>, PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, dir_token)?;
         let recursive = opts
             .get("recursive")
             .and_then(|v| v.as_bool())
@@ -1285,8 +1318,8 @@ impl HostApi for AppHostApi {
             .collect())
     }
 
-    fn fs_read_picked(&self, _plugin_id: &str, file_token: &str) -> Result<Vec<u8>, PluginError> {
-        let tok = self.resolve_read_token(file_token)?;
+    fn fs_read_picked(&self, plugin_id: &str, file_token: &str) -> Result<Vec<u8>, PluginError> {
+        let tok = self.resolve_read_token(plugin_id, file_token)?;
         self.shared
             .fs_tokens
             .read_picked(&tok)
@@ -1295,12 +1328,12 @@ impl HostApi for AppHostApi {
 
     fn fs_read_slice(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         file_token: &str,
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, PluginError> {
-        let tok = self.resolve_read_token(file_token)?;
+        let tok = self.resolve_read_token(plugin_id, file_token)?;
         self.shared
             .fs_tokens
             .read_slice(&tok, offset, len)
@@ -1313,6 +1346,7 @@ impl HostApi for AppHostApi {
         file_token: &str,
         bytes: &[u8],
     ) -> Result<(), PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, file_token)?;
         self.shared
             .fs_tokens
             .write_atomic(file_token, bytes)
@@ -1336,6 +1370,7 @@ impl HostApi for AppHostApi {
         rel_path: &str,
         bytes: &[u8],
     ) -> Result<(), PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, dir_token)?;
         self.shared
             .fs_tokens
             .write_atomic_in_dir(dir_token, rel_path, bytes)
@@ -1354,10 +1389,11 @@ impl HostApi for AppHostApi {
 
     fn fs_read_in_dir(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         dir_token: &str,
         rel_path: &str,
     ) -> Result<Vec<u8>, PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, dir_token)?;
         self.shared
             .fs_tokens
             .read_in_dir(dir_token, rel_path)
@@ -1366,11 +1402,12 @@ impl HostApi for AppHostApi {
 
     fn fs_copy_in_dir(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         dir_token: &str,
         src_rel: &str,
         dst_rel: &str,
     ) -> Result<(), PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, dir_token)?;
         self.shared
             .fs_tokens
             .copy_in_dir(dir_token, src_rel, dst_rel)
@@ -1379,17 +1416,19 @@ impl HostApi for AppHostApi {
 
     fn fs_remove_in_dir(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         dir_token: &str,
         rel_path: &str,
     ) -> Result<(), PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, dir_token)?;
         self.shared
             .fs_tokens
             .remove_in_dir(dir_token, rel_path)
             .map_err(|e| PluginError::HostError(e.to_string()))
     }
 
-    fn fs_stat(&self, _plugin_id: &str, token: &str) -> Result<FsStat, PluginError> {
+    fn fs_stat(&self, plugin_id: &str, token: &str) -> Result<FsStat, PluginError> {
+        self.shared.verify_fs_token_owner(plugin_id, token)?;
         let st = self
             .shared
             .fs_tokens
@@ -1633,6 +1672,31 @@ impl HostApi for AppHostApi {
         );
     }
 
+    // Kernel v3: Controlled network fetch (`net:fetch` — default OFF unless manifest allows domain).
+    // Note: `reqwest` in Cargo.lock does not have the `blocking` feature enabled in src-tauri/Cargo.toml,
+    // so we validate permission, HTTPS-only, exact `manifest.allowDomains` host, SSRF private/loopback IP
+    // rejection, and method allowlist here, and fail closed with an explicit message instead of adding uncached deps.
+    fn net_fetch(&self, plugin_id: &str, url: &str, opts: Value) -> Result<Value, PluginError> {
+        let allow_domains: Vec<String> = self
+            .shared
+            .manifests
+            .lock()
+            .unwrap()
+            .get(plugin_id)
+            .map(|m| m.allow_domains.clone())
+            .unwrap_or_default();
+        let method = opts
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        validate_net_fetch_request(plugin_id, url, &method, &allow_domains)?;
+        Err(PluginError::HostError(
+            "net:fetch runtime transport unavailable: reqwest blocking client feature is not enabled in this offline build (all security guards passed)"
+                .into(),
+        ))
+    }
+
     // Kernel v4: Bidirectional Scene, Telemetry & ReplayMoment Sidecar Sockets
     fn chart_set_scene(&self, namespace: &str, scene: Value) -> Result<(), PluginError> {
         let gen = self.shared.next_scene_generation.fetch_add(1, Ordering::Relaxed);
@@ -1756,9 +1820,119 @@ impl HostApi for AppHostApi {
     }
 }
 
+fn is_blocked_ssrf_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_broadcast()
+                    || v4.is_unspecified()
+                    || v4.is_documentation()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || ((v6.segments()[0] & 0xFE00) == 0xFC00)
+                    || ((v6.segments()[0] & 0xFFC0) == 0xFE80)
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| is_blocked_ssrf_host(&v4.to_string()))
+            }
+        };
+    }
+    false
+}
+
+pub(crate) fn validate_net_fetch_request(
+    plugin_id: &str,
+    raw_url: &str,
+    method: &str,
+    allow_domains: &[String],
+) -> Result<url::Url, PluginError> {
+    if !matches!(method, "GET" | "HEAD" | "POST") {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("net:fetch disallowed method '{method}'"),
+        });
+    }
+    if allow_domains.is_empty() {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: "net:fetch requires non-empty manifest allowDomains".into(),
+        });
+    }
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|e| {
+        PluginError::HostError(format!("net:fetch invalid URL: {e}"))
+    })?;
+    if parsed.scheme() != "https" {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: "net:fetch enforces HTTPS-only URLs".into(),
+        });
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: "net:fetch rejects URLs with embedded credentials".into(),
+        });
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if is_blocked_ssrf_host(&host) {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("net:fetch blocked private/loopback host '{host}'"),
+        });
+    }
+    let allowed = allow_domains
+        .iter()
+        .any(|d| d.trim().to_ascii_lowercase() == host);
+    if !allowed {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("net:fetch host '{host}' is not in manifest allowDomains"),
+        });
+    }
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tpl_tests {
-    use super::sanitize_mt5_template;
+    use super::{is_complete_png, sanitize_mt5_template, validate_net_fetch_request};
+
+    #[test]
+    fn complete_png_requires_iend_trailer() {
+        let mut valid = Vec::from(&b"\x89PNG\r\n\x1a\n0123456789"[..]);
+        valid.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        assert!(is_complete_png(&valid));
+        let truncated = &valid[..valid.len() - 4];
+        assert!(!is_complete_png(truncated));
+        assert!(!is_complete_png(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn net_fetch_validator_enforces_https_allowlist_method_and_ssrf() {
+        let allow = vec!["api.example.com".to_string(), "127.0.0.1".to_string()];
+        assert!(validate_net_fetch_request("p1", "https://api.example.com/v1", "GET", &allow).is_ok());
+        assert!(validate_net_fetch_request("p1", "http://api.example.com/v1", "GET", &allow).is_err());
+        assert!(validate_net_fetch_request("p1", "https://api.example.com/v1", "DELETE", &allow).is_err());
+        assert!(validate_net_fetch_request("p1", "https://evil.example.com/v1", "GET", &allow).is_err());
+        assert!(validate_net_fetch_request("p1", "https://sub.api.example.com/v1", "GET", &allow).is_err());
+        assert!(validate_net_fetch_request("p1", "https://127.0.0.1/admin", "GET", &allow).is_err());
+        assert!(validate_net_fetch_request("p1", "https://localhost/admin", "GET", &["localhost".into()]).is_err());
+        assert!(validate_net_fetch_request("p1", "https://169.254.169.254/latest", "GET", &["169.254.169.254".into()]).is_err());
+        assert!(validate_net_fetch_request("p1", "https://api.example.com/v1", "GET", &[]).is_err());
+    }
 
     #[test]
     fn sanitize_mt5_template_strips_expert_and_custom_indicators_utf8_and_utf16() {

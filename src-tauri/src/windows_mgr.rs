@@ -9,6 +9,7 @@
 //! - Synchronously tracks main dock drag/resize/collapse/expand/DPI changes with zero drift.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -45,12 +46,14 @@ pub struct ManagedWindowRecord {
 
 pub struct SiblingWindowManager {
     records: Arc<Mutex<HashMap<String, ManagedWindowRecord>>>,
+    toast_seq: Arc<AtomicU64>,
 }
 
 impl Default for SiblingWindowManager {
     fn default() -> Self {
         Self {
             records: Arc::new(Mutex::new(HashMap::new())),
+            toast_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -281,19 +284,25 @@ impl SiblingWindowManager {
         if let Some(main_win) = app.get_webview_window("main") {
             position_toast_beneath_main(&main_win, &toast_win);
         }
+        let toast_seq = self.toast_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let _ = toast_win.show();
         let _ = app.emit_to(DOCK_TOAST_LABEL, "dock:toast_show", payload.clone());
         let _ = app.emit("dock:toast_fallback", payload.clone());
-        // Re-emit shortly after mount in case the webview just initialized (prevents dropping 1st toast)
+        // Re-emit shortly after mount in case the webview just initialized, guarded by
+        // monotonic sequence ID so a stale toast never overwrites a newer one or a hide.
         let app_re = app.clone();
+        let seq_ref = self.toast_seq.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(280));
-            let _ = app_re.emit_to(DOCK_TOAST_LABEL, "dock:toast_show", payload);
+            if seq_ref.load(Ordering::Acquire) == toast_seq {
+                let _ = app_re.emit_to(DOCK_TOAST_LABEL, "dock:toast_show", payload);
+            }
         });
         Ok(())
     }
 
     pub fn hide_dock_toast(&self, app: &AppHandle) {
+        self.toast_seq.fetch_add(1, Ordering::AcqRel);
         if let Some(w) = app.get_webview_window(DOCK_TOAST_LABEL) {
             let _ = w.hide();
         }

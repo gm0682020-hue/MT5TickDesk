@@ -712,6 +712,8 @@ pub struct ErrorEventPayload {
     pub batch_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_count: Option<usize>,
 }
 
 /// Heartbeat snapshot written periodically by `CleanReplayBridge.mq5` to `state.json`.
@@ -756,7 +758,7 @@ fn validate_rel_mailbox_path(field: &str, value: &str, required_subdir: &str) ->
         )));
     }
     let prefix = format!("{required_subdir}/");
-    if norm.contains('/') && !norm.starts_with(&prefix) {
+    if !norm.starts_with(&prefix) {
         return Err(BridgeError::InvalidPayload(format!(
             "{field} must live under {prefix}: {value}"
         )));

@@ -498,6 +498,19 @@ pub fn fetch_descriptor(
     Err(last_err)
 }
 
+fn read_package_bytes_capped(zip_path: &Path) -> Result<Vec<u8>, String> {
+    let mut raw_bytes = Vec::new();
+    File::open(zip_path)
+        .map_err(|e| format!("open .mtdplug failed: {e}"))?
+        .take(MAX_PACKAGE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| e.to_string())?;
+    if raw_bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err("package exceeds 20 MiB limit".to_string());
+    }
+    Ok(raw_bytes)
+}
+
 /// Inspects a downloaded `.mtdplug` archive's real `manifest.json` after verifying SHA-256
 /// without modifying `plugins/`.
 pub fn inspect_mtdplug_manifest(
@@ -512,14 +525,7 @@ pub fn inspect_mtdplug_manifest(
             return Err(format!("invalid plugin id '{exp_id}'"));
         }
     }
-    let mut raw_bytes = Vec::new();
-    File::open(zip_path)
-        .map_err(|e| format!("open .mtdplug failed: {e}"))?
-        .read_to_end(&mut raw_bytes)
-        .map_err(|e| e.to_string())?;
-    if raw_bytes.len() as u64 > MAX_PACKAGE_BYTES {
-        return Err("package exceeds 20 MiB limit".to_string());
-    }
+    let raw_bytes = read_package_bytes_capped(zip_path)?;
     let exp_opt = expected_sha256.filter(|s| !s.trim().is_empty());
     if require_sha256 && exp_opt.is_none() {
         return Err("remote plugin install requires a 64-hex SHA-256 digest".to_string());
@@ -575,14 +581,7 @@ pub fn stage_and_swap_mtdplug_ex(
             return Err(format!("invalid plugin id '{exp_id}'"));
         }
     }
-    let mut raw_bytes = Vec::new();
-    File::open(zip_path)
-        .map_err(|e| format!("open .mtdplug failed: {e}"))?
-        .read_to_end(&mut raw_bytes)
-        .map_err(|e| e.to_string())?;
-    if raw_bytes.len() as u64 > MAX_PACKAGE_BYTES {
-        return Err("package exceeds 20 MiB limit".to_string());
-    }
+    let raw_bytes = read_package_bytes_capped(zip_path)?;
 
     let exp_opt = expected_sha256.filter(|s| !s.trim().is_empty());
     if require_sha256 && exp_opt.is_none() {
@@ -736,7 +735,9 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
     notes
 }
 
-fn detect_valid_image_ext(bytes: &[u8]) -> Option<&'static str> {
+/// Detects safe raster image formats (`png`, `jpg`, `webp`) for remote icons.
+/// Remote SVG icons are intentionally rejected to avoid active-content / script / foreignObject payloads.
+fn detect_valid_remote_image_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("png");
     }
@@ -745,10 +746,6 @@ fn detect_valid_image_ext(bytes: &[u8]) -> Option<&'static str> {
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("webp");
-    }
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)]).ok()?.trim_start();
-    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
-        return Some("svg");
     }
     None
 }
@@ -774,7 +771,7 @@ pub fn cache_plugin_icon(
     let sidecar = icon_cache_dir.join(format!("{plugin_id}.url"));
     let cached_url = fs::read_to_string(&sidecar).ok();
     if cached_url.as_deref() == Some(parsed.as_str()) {
-        for ext in ["svg", "png", "jpg", "webp"] {
+        for ext in ["png", "jpg", "webp"] {
             let dst = icon_cache_dir.join(format!("{plugin_id}.{ext}"));
             if dst.is_file() {
                 return Some(dst);
@@ -783,7 +780,9 @@ pub fn cache_plugin_icon(
     }
     let part = icon_cache_dir.join(format!("{plugin_id}.icon.part"));
     if download_https_to_file(parsed.as_str(), &part, MAX_ICON_BYTES, None).is_ok() {
-        let valid_ext = fs::read(&part).ok().and_then(|b| detect_valid_image_ext(&b));
+        let valid_ext = fs::read(&part)
+            .ok()
+            .and_then(|b| detect_valid_remote_image_ext(&b));
         let Some(ext) = valid_ext else {
             let _ = fs::remove_file(&part);
             return None;
@@ -873,6 +872,30 @@ mod tests {
         fs::write(&zip_path, buf.into_inner()).unwrap();
         assert!(extract_mtdplug_zip(&zip_path, &dest).is_err());
         assert!(!dest.exists(), "staging dest must be removed on extraction error");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_remote_icon_rejects_svg_and_allows_raster() {
+        assert_eq!(detect_valid_remote_image_ext(b"<svg onload=alert(1)></svg>"), None);
+        assert_eq!(
+            detect_valid_remote_image_ext(b"<?xml version=\"1.0\"?><svg><script/></svg>"),
+            None
+        );
+        assert_eq!(detect_valid_remote_image_ext(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(detect_valid_remote_image_ext(b"\xFF\xD8\xFFrest"), Some("jpg"));
+        assert_eq!(detect_valid_remote_image_ext(b"RIFF\x00\x00\x00\x00WEBP"), Some("webp"));
+    }
+
+    #[test]
+    fn test_read_package_bytes_capped_rejects_oversized_file() {
+        let tmp = std::env::temp_dir().join(format!("cr_pkg_cap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let big = tmp.join("big.mtdplug");
+        let f = File::create(&big).unwrap();
+        f.set_len(MAX_PACKAGE_BYTES + 64).unwrap();
+        assert!(read_package_bytes_capped(&big).is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -10,7 +10,8 @@
     "replay:control",
     "fs:ask",
     "storage:own",
-    "ui:slots"
+    "ui:slots",
+    "service:provide"
   ],
   "activation": [
     "onStartup",

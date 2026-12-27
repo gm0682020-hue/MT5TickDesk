@@ -13,9 +13,12 @@ function normalizeSymbol(name) {
     .replace(/\.ctf$/i, "")
     .replace(/^sim_ticks_/i, "")
     .replace(/^ticks_/i, "");
-  // Strip trailing part/date/numeric suffixes (e.g. _20200101_20241231, _2020-2024, _part1, _2)
+  // Strip only trailing year/quarter/date/part suffixes (keep index numbers like SPX_500, US_30, NAS_100)
   for (let i = 0; i < 3; i++) {
-    const next = stripped.replace(/_(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{4}|\d+|part\d*)$/i, "");
+    const next = stripped.replace(
+      /_(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{4}|(?:19|20)\d{2}(?:\d{2})?(?:\d{2})?|Q[1-4]|part\d*|[1-9])$/i,
+      ""
+    );
     if (next === stripped || !next) break;
     stripped = next;
   }
@@ -39,7 +42,7 @@ function parseCtfHeaderSlice(bytes, fileNameHint, totalSizeHint) {
   if (endDay < startDay || endDay >= CTF_OFFSET_ENTRIES) {
     throw new Error(`Invalid day bounds: ${startDay}..${endDay}`);
   }
-  if (digits > 6) {
+  if (digits > 10) {
     throw new Error(`Invalid digits: ${digits}`);
   }
 
@@ -149,6 +152,7 @@ export default function apply(ctx) {
     ? ctx.storage.get("folderEntries")
     : [];
   let activeSymbol = ctx.storage.get("activeSymbol") || null;
+  let blindMode = Boolean(ctx.storage.get("blindMode"));
   let activeDisposer = null;
   let lastError = null;
 
@@ -169,18 +173,16 @@ export default function apply(ctx) {
     );
     ctx.storage.set("folderEntries", folderEntries);
     ctx.storage.set("activeSymbol", activeSymbol);
+    ctx.storage.set("blindMode", blindMode);
   };
 
   const getCatalog = () => buildStitchEntries(files);
-
-  const renderBar = () => {
-    // Catalog lives in Settings -> Catalog to keep the Focus Bar ultra-clean during backtesting.
-  };
 
   const pushWidgetState = () => {
     ctx.ui.post("catalog-settings", {
       type: "state",
       activeSymbol,
+      blindMode,
       catalog: getCatalog(),
       folderEntries,
       lastError
@@ -225,7 +227,6 @@ export default function apply(ctx) {
     activeSymbol = entry.symbol;
     lastError = null;
     persistMeta();
-    renderBar();
     pushWidgetState();
     const gapMsg =
       entry.gaps.length > 0
@@ -271,7 +272,6 @@ export default function apply(ctx) {
       });
       lastError = null;
       persistMeta();
-      renderBar();
       pushWidgetState();
     } catch (err) {
       lastError = String(err && err.message ? err.message : err);
@@ -331,7 +331,6 @@ export default function apply(ctx) {
       folderEntries = discovered;
       lastError = null;
       persistMeta();
-      renderBar();
       pushWidgetState();
       ctx.notice(`Scanned ${discovered.length} .ctf archive(s)`);
     } catch (err) {
@@ -352,12 +351,6 @@ export default function apply(ctx) {
   ctx.command("catalog.add-files", addPickedCtfFile);
   ctx.command("catalog.scan-folder", scanFolder);
 
-  ctx.ui.onMessage("catalog-pill", (msg) => {
-    if (msg && msg.action === "add-file") {
-      addPickedCtfFile();
-    }
-  });
-
   ctx.ui.onMessage("catalog-settings", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "ready" || msg.type === "refresh") {
@@ -368,6 +361,10 @@ export default function apply(ctx) {
       scanFolder();
     } else if (msg.type === "activate" && msg.symbol) {
       activateSymbol(String(msg.symbol));
+    } else if (msg.type === "setBlindMode") {
+      blindMode = Boolean(msg.blindMode);
+      persistMeta();
+      pushWidgetState();
     } else if (msg.type === "clearCatalog") {
       if (activeDisposer) {
         activeDisposer();
@@ -378,21 +375,41 @@ export default function apply(ctx) {
       activeSymbol = null;
       lastError = null;
       persistMeta();
-      renderBar();
       pushWidgetState();
     }
   });
 
   ctx.filter("session.collect", (snap) => {
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
     snap.plugins[ctx.pluginId] = {
       activeSymbol,
+      blindMode,
+      files: files.map((f) => ({
+        name: f.name,
+        fileToken: f.fileToken || null,
+        symbol: f.symbol,
+        startDay: f.startDay,
+        endDay: f.endDay,
+        digits: f.digits,
+        nonEmptyDays: f.nonEmptyDays,
+        size: f.size || 0
+      })),
       catalog: getCatalog().map((e) => ({
         symbol: e.symbol,
         digits: e.digits,
         firstDay: e.firstDay,
         lastDay: e.lastDay,
         gaps: e.gaps,
-        segmentCount: e.segments.length
+        segmentCount: e.segments.length,
+        segments: e.segments.map((s) => ({
+          name: s.name,
+          fileToken: s.fileToken || null,
+          fromDay: s.fromDay,
+          toDay: s.toDay,
+          digits: s.digits,
+          nonEmptyDays: s.nonEmptyDays
+        }))
       }))
     };
     return snap;
@@ -400,15 +417,66 @@ export default function apply(ctx) {
 
   ctx.on("session.restore", (plugins) => {
     const saved = plugins && plugins[ctx.pluginId];
-    if (saved && saved.activeSymbol) {
-      activeSymbol = saved.activeSymbol;
+    if (!saved) return;
+    if (typeof saved.blindMode === "boolean") blindMode = saved.blindMode;
+    if (Array.isArray(saved.files) && saved.files.length > 0) {
+      const localByName = new Map(files.map((f) => [f.name, f]));
+      files = saved.files.map((sf) => {
+        const local = localByName.get(sf.name);
+        return {
+          ...sf,
+          fileToken: sf.fileToken || (local && local.fileToken) || null
+        };
+      });
+    } else if (Array.isArray(saved.catalog) && saved.catalog.length > 0 && files.length === 0) {
+      const rebuilt = [];
+      for (const entry of saved.catalog) {
+        if (!Array.isArray(entry.segments)) continue;
+        for (const seg of entry.segments) {
+          rebuilt.push({
+            fileToken: seg.fileToken || null,
+            name: seg.name || `${entry.symbol}.ctf`,
+            symbol: entry.symbol,
+            startDay: seg.fromDay,
+            endDay: seg.toDay,
+            digits: seg.digits ?? entry.digits,
+            nonEmptyDays: seg.nonEmptyDays || 0,
+            size: 0
+          });
+        }
+      }
+      if (rebuilt.length > 0) files = rebuilt;
+    }
+    if (saved.activeSymbol) {
+      activeSymbol = String(saved.activeSymbol);
       persistMeta();
-      renderBar();
+      activateSymbol(activeSymbol);
+    } else {
+      persistMeta();
       pushWidgetState();
     }
   });
 
   ctx.effect(() => {
+    if (activeSymbol && files.length > 0) {
+      const curEntry = getCatalog().find((e) => e.symbol === activeSymbol);
+      if (curEntry && curEntry.readyToActivate && !activeDisposer) {
+        try {
+          activeDisposer = ctx.kernel.registerDataProvider({
+            symbol: curEntry.symbol,
+            digits: curEntry.digits,
+            segments: curEntry.segments.map((s) => ({
+              fileToken: s.fileToken,
+              fromDay: s.fromDay,
+              toDay: s.toDay,
+              digits: s.digits
+            }))
+          });
+        } catch (_e) {
+          // Leave unloaded gracefully if persisted token is stale
+        }
+      }
+    }
     return () => {
       if (activeDisposer) {
         activeDisposer();
@@ -416,6 +484,4 @@ export default function apply(ctx) {
       }
     };
   });
-
-  renderBar();
 }

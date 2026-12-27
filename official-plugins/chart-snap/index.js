@@ -1,10 +1,37 @@
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+const MAX_SNAP_INDEX = 500;
+const MAX_EMBED_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB guard per embedded dataUri
+
+function bytesToBase64(bytes) {
+  if (!bytes || bytes.length === 0) return "";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const trip = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_CHARS[(trip >> 18) & 63];
+    out += B64_CHARS[(trip >> 12) & 63];
+    out += has1 ? B64_CHARS[(trip >> 6) & 63] : "=";
+    out += has2 ? B64_CHARS[trip & 63] : "=";
+  }
+  return out;
+}
+
 function base64ToBytes(b64) {
-  const clean = String(b64 || "").replace(/^data:image\/[^;]+;base64,/, "").replace(/[^A-Za-z0-9+/=]/g, "");
+  const clean = String(b64 || "").replace(/^data:image\/[^;]+;base64,/, "").replace(/\s+/g, "");
   if (!clean) return new Uint8Array(0);
+  if (clean.length % 4 !== 0) {
+    throw new Error("Invalid base64 length");
+  }
   const len = clean.length;
   const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  if (clean.indexOf("=") !== -1 && clean.indexOf("=") < len - pad) {
+    throw new Error("Invalid base64 padding");
+  }
   const out = new Uint8Array((len * 3) / 4 - pad);
   let p = 0;
   for (let i = 0; i < len; i += 4) {
@@ -12,6 +39,9 @@ function base64ToBytes(b64) {
     const c1 = B64_CHARS.indexOf(clean[i + 1]);
     const c2 = clean[i + 2] === "=" ? 0 : B64_CHARS.indexOf(clean[i + 2]);
     const c3 = clean[i + 3] === "=" ? 0 : B64_CHARS.indexOf(clean[i + 3]);
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+      throw new Error("Invalid base64 character");
+    }
     const trip = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
     out[p++] = (trip >> 16) & 255;
     if (clean[i + 2] !== "=") out[p++] = (trip >> 8) & 255;
@@ -53,6 +83,9 @@ export default function apply(ctx) {
   const contributors = new Map();
 
   const persist = () => {
+    if (snapIndex.length > MAX_SNAP_INDEX) {
+      snapIndex = snapIndex.slice(-MAX_SNAP_INDEX);
+    }
     ctx.storage.set("snapIndex", snapIndex);
     ctx.storage.set("chartTf", chartTf);
     ctx.storage.set("autoSnapBeforeJump", autoSnapBeforeJump);
@@ -115,7 +148,17 @@ export default function apply(ctx) {
       ctx.notice("Chart screenshot unavailable (connect MT5 chart first)");
       return null;
     }
-    const pngBytes = base64ToBytes(trimmed);
+    let pngBytes;
+    try {
+      pngBytes = base64ToBytes(trimmed);
+    } catch (e) {
+      ctx.notice(`Invalid chart screenshot payload: ${e && e.message ? e.message : e}`);
+      return null;
+    }
+    if (pngBytes.length === 0) {
+      ctx.notice("Chart screenshot payload was empty");
+      return null;
+    }
     const fname = `${safeFileSegment(sym)}_${safeFileSegment(reason || "snap")}_${makeStamp()}`;
     let savedPath = "";
     try {
@@ -176,9 +219,13 @@ export default function apply(ctx) {
       tsUtc: sidecar.tsUtc,
       simUtc,
       reason: sidecar.reason,
-      hasCalibration: Boolean(viewport)
+      hasCalibration: Boolean(viewport),
+      blind_ctx: sidecar.blind_ctx
     };
     snapIndex.push(entry);
+    if (snapIndex.length > MAX_SNAP_INDEX) {
+      snapIndex = snapIndex.slice(-MAX_SNAP_INDEX);
+    }
     persist();
     renderUi();
     ctx.notice(`Saved PNG snapshot: ${fname}.png`);
@@ -330,87 +377,113 @@ export default function apply(ctx) {
     }
   });
 
-  ctx.on("workspace.saveChanged", () => {
+  const readSnapDataUri = (id) => {
     try {
-      const files = ctx.workspace.listSnapshots ? ctx.workspace.listSnapshots() : [];
-      if (Array.isArray(files)) {
-        const known = new Set(files.map((f) => String(f).replace(/\.png$/i, "")));
-        snapIndex = snapIndex.filter((e) => known.has(e.id));
-        persist();
-        renderUi();
-      }
-    } catch (_) {}
-  });
-
-  ctx.filter("export.collect", (payload) => {
-    if (!payload || !Array.isArray(payload.sections) || snapIndex.length === 0) return payload;
-    payload.sections.push({
-      pluginId: ctx.pluginId,
-      title: "Chart Snapshots",
-      kind: "cards",
-      data: snapIndex.map((e) => ({
-        id: e.id,
-        label: e.id,
-        symbol: e.symbol,
-        tf: e.tf,
-        replay_date: e.simUtc > 0 ? new Date(e.simUtc * 1000).toISOString().slice(0, 10) : "",
-        path: e.path
-      }))
-    });
-    return payload;
-  });
-
-  ctx.command("chart-snap.capture", () => captureSnap("manual"));
-  ctx.on("before.jump", () => {
-    if (autoSnapBeforeJump) captureSnap("before_jump");
-  });
-
-  ctx.ui.onMessage("snap-btn", (msg) => {
-    if (msg && msg.action === "capture") captureSnap("manual");
-  });
-
-  ctx.ui.onMessage("snap-settings", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.action === "toggle-before-jump") autoSnapBeforeJump = Boolean(msg.checked);
-    else if (msg.action === "toggle-blind") blindMode = Boolean(msg.checked);
-    else if (msg.action === "toggle-hide-hud") hideHudOnSnap = Boolean(msg.checked);
-    else if (msg.action === "set-tf") chartTf = String(msg.value || "ACTIVE").trim().toUpperCase() || "ACTIVE";
-    else if (msg.action === "set-hotkey") {
-      hotkey = String(msg.value || "").trim();
-      registerHk();
-    } else if (msg.action === "capture") {
-      captureSnap("manual");
-      return;
+      if (!ctx.workspace || typeof ctx.workspace.readSaveFile !== "function") return null;
+      const bytes = ctx.workspace.readSaveFile(`snapshots/${id}.png`);
+      if (!bytes || !bytes.length || bytes.length > MAX_EMBED_IMAGE_BYTES) return null;
+      return `data:image/png;base64,${bytesToBase64(bytes)}`;
+    } catch (_) {
+      return null;
     }
-    persist();
-    renderUi();
-  });
-
-  ctx.filter("session.collect", (snap) => {
-    if (!snap || typeof snap !== "object") return snap;
-    snap.plugins = snap.plugins || {};
-    snap.plugins[ctx.pluginId] = { snapIndex, chartTf, autoSnapBeforeJump, hotkey, blindMode, hideHudOnSnap, symbolAliases };
-    return snap;
-  });
-
-  ctx.on("session.restore", (plugins) => {
-    const saved = plugins && plugins[ctx.pluginId];
-    if (saved) {
-      if (Array.isArray(saved.snapIndex)) snapIndex = saved.snapIndex;
-      if (saved.chartTf) chartTf = saved.chartTf;
-      if (typeof saved.autoSnapBeforeJump === "boolean") autoSnapBeforeJump = saved.autoSnapBeforeJump;
-      if (typeof saved.hotkey === "string") hotkey = saved.hotkey;
-      if (typeof saved.blindMode === "boolean") blindMode = saved.blindMode;
-      if (typeof saved.hideHudOnSnap === "boolean") hideHudOnSnap = saved.hideHudOnSnap;
-      if (saved.symbolAliases && typeof saved.symbolAliases === "object") symbolAliases = saved.symbolAliases;
-      persist();
-      registerHk();
-      renderUi();
-    }
-  });
+  };
 
   ctx.effect(() => {
+    const disposers = [];
+    const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    track(ctx.on("workspace.saveChanged", () => {
+      try {
+        const files = ctx.workspace.listSnapshots ? ctx.workspace.listSnapshots() : [];
+        if (Array.isArray(files)) {
+          const known = new Set(files.map((f) => String(f).replace(/\.png$/i, "")));
+          snapIndex = snapIndex.filter((e) => known.has(e.id));
+          persist();
+          renderUi();
+        }
+      } catch (_) {}
+    }));
+    track(ctx.filter("export.collect", (payload) => {
+      if (!payload || !Array.isArray(payload.sections) || snapIndex.length === 0) return payload;
+      payload.sections.push({
+        pluginId: ctx.pluginId,
+        title: "Chart Snapshots",
+        kind: "cards",
+        data: snapIndex.map((e) => {
+          const rawMeta = {
+            schemaVersion: 2,
+            snapId: e.id,
+            symbol: e.symbol,
+            tf: e.tf,
+            simUtc: e.simUtc,
+            reason: e.reason,
+            blind_ctx: e.blind_ctx || { aliasSymbol: getAlias(e.symbol), aliasTime: "T+?" }
+          };
+          const gated = blindMode ? gateBlind(rawMeta, true) : rawMeta;
+          const dataUri = readSnapDataUri(e.id);
+          return {
+            id: gated.snapId,
+            label: gated.snapId,
+            symbol: gated.symbol,
+            tf: gated.tf,
+            replay_date: !blindMode && e.simUtc > 0 ? new Date(e.simUtc * 1000).toISOString().slice(0, 10) : (blindMode ? "MASKED" : ""),
+            path: blindMode ? "" : e.path,
+            blindMasked: Boolean(blindMode),
+            ...(dataUri ? { dataUri } : {})
+          };
+        })
+      });
+      return payload;
+    }));
+    track(ctx.command("chart-snap.capture", () => captureSnap("manual")));
+    track(ctx.on("before.jump", () => {
+      if (autoSnapBeforeJump) captureSnap("before_jump");
+    }));
+    track(ctx.ui.onMessage("snap-btn", (msg) => {
+      if (msg && msg.action === "capture") captureSnap("manual");
+    }));
+    track(ctx.ui.onMessage("snap-settings", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.action === "toggle-before-jump") autoSnapBeforeJump = Boolean(msg.checked);
+      else if (msg.action === "toggle-blind") blindMode = Boolean(msg.checked);
+      else if (msg.action === "toggle-hide-hud") hideHudOnSnap = Boolean(msg.checked);
+      else if (msg.action === "set-tf") chartTf = String(msg.value || "ACTIVE").trim().toUpperCase() || "ACTIVE";
+      else if (msg.action === "set-hotkey") {
+        hotkey = String(msg.value || "").trim();
+        registerHk();
+      } else if (msg.action === "capture") {
+        captureSnap("manual");
+        return;
+      }
+      persist();
+      renderUi();
+    }));
+    track(ctx.filter("session.collect", (snap) => {
+      if (!snap || typeof snap !== "object") return snap;
+      snap.plugins = snap.plugins || {};
+      snap.plugins[ctx.pluginId] = { snapIndex, chartTf, autoSnapBeforeJump, hotkey, blindMode, hideHudOnSnap, symbolAliases };
+      return snap;
+    }));
+    track(ctx.on("session.restore", (plugins) => {
+      const saved = plugins && plugins[ctx.pluginId];
+      if (saved) {
+        if (Array.isArray(saved.snapIndex)) snapIndex = saved.snapIndex.slice(-MAX_SNAP_INDEX);
+        if (saved.chartTf) chartTf = saved.chartTf;
+        if (typeof saved.autoSnapBeforeJump === "boolean") autoSnapBeforeJump = saved.autoSnapBeforeJump;
+        if (typeof saved.hotkey === "string") hotkey = saved.hotkey;
+        if (typeof saved.blindMode === "boolean") blindMode = saved.blindMode;
+        if (typeof saved.hideHudOnSnap === "boolean") hideHudOnSnap = saved.hideHudOnSnap;
+        if (saved.symbolAliases && typeof saved.symbolAliases === "object") symbolAliases = saved.symbolAliases;
+        persist();
+        registerHk();
+        renderUi();
+      }
+    }));
     registerHk();
     renderUi();
+    return () => {
+      for (const d of disposers) {
+        try { d(); } catch (_) {}
+      }
+    };
   });
 }

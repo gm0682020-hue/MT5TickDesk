@@ -11,7 +11,7 @@ import type {
   StudioTabId,
 } from '../types';
 import { formatIsoDateTime, TZ_PRESETS } from '../utils/time';
-import { getAvailableLanguages, t, trPluginMeta, trWidgetTitle, type AppLang } from '../i18n';
+import { getAvailableLanguages, resolveLocaleDir, t, trPluginMeta, trWidgetTitle, type AppLang } from '../i18n';
 import { InfoTip } from './InfoTip';
 import { LogsPanel } from './LogsPanel';
 import { PluginManager } from './PluginManager';
@@ -30,6 +30,7 @@ interface StudioModalProps {
   onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
   themeVersion: number;
   lang?: string;
+  dir?: 'ltr' | 'rtl';
   anchored: boolean;
   topmost: boolean;
   drawerLayout: DrawerLayout;
@@ -61,6 +62,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   onTimezoneChange,
   themeVersion,
   lang: langProp,
+  dir: dirProp,
   anchored,
   topmost,
   drawerLayout,
@@ -101,6 +103,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   });
 
   const uiLang: AppLang = langProp || appSettings.language || 'en';
+  const uiDir: 'ltr' | 'rtl' = dirProp ?? resolveLocaleDir(uiLang, plugins);
   const availableLangs = getAvailableLanguages(plugins);
   const pluginSettingsTabs: TabDef[] = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
@@ -185,12 +188,12 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             onClick={onOpenHome}
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer shrink-0 transition-colors"
           >
-            <ArrowLeft size={14} />
-            <span>Home</span>
+            <ArrowLeft size={14} className={uiDir === 'rtl' ? 'rotate-180' : ''} />
+            <span>{t(uiLang, 'home')}</span>
           </button>
           <div className="h-4 w-px bg-[var(--cr-border)] shrink-0" aria-hidden="true" />
           <span className="text-[15px] font-bold tracking-tight text-[var(--cr-ink)] whitespace-nowrap">
-            MT5TickDesk
+            {t(uiLang, 'appName')}
           </span>
           <span className="text-xs text-[var(--cr-muted)] truncate">/ {currentTab.label}</span>
         </div>
@@ -206,7 +209,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 }}
                 className="h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] cursor-pointer transition-colors"
               >
-                {darkPlugin.enabled ? 'Light' : 'Dark'}
+                {darkPlugin.enabled ? t(uiLang, 'studioLight') : t(uiLang, 'studioDark')}
               </button>
             );
           })()}
@@ -218,7 +221,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer shrink-0 transition-colors"
             >
               <PanelTop size={14} />
-              <span>Focus Bar</span>
+              <span>{t(uiLang, 'focusBarBtn')}</span>
             </button>
           )}
         </div>
@@ -234,7 +237,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         >
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
-              Workspace
+              {t(uiLang, 'studioWorkspace')}
             </div>
             {coreTabs.map((tab, idx) => {
               const selected = currentTab.id === tab.id;
@@ -262,11 +265,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
-              Plugin Settings
+              {t(uiLang, 'studioPluginSettings')}
             </div>
             {pluginSettingsTabs.length === 0 ? (
               <div className="px-2.5 py-1 text-[11px] text-[var(--cr-muted)]">
-                No plugin settings active.
+                {t(uiLang, 'studioNoPluginSettings')}
               </div>
             ) : (
               pluginSettingsTabs.map((tab, offset) => {
@@ -308,7 +311,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5">
               <div className="flex items-center justify-between mb-4">
                 <h1 className="text-sm font-semibold text-[var(--cr-ink)]">
-                  Core Replay Engine
+                  {t(uiLang, 'studioCoreEngine')}
                 </h1>
                 <button
                   type="button"
@@ -316,31 +319,31 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer transition-colors"
                 >
                   <FolderOpen size={14} />
-                  <span>Open .ctf File</span>
+                  <span>{t(uiLang, 'studioOpenCtf')}</span>
                 </button>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                  <div className="text-[11px] text-[var(--cr-muted)]">Symbol</div>
+                  <div className="text-[11px] text-[var(--cr-muted)]">{t(uiLang, 'studioSymbol')}</div>
                   <div className="font-mono font-semibold text-[var(--cr-ink)] mt-0.5" dir="ltr">
-                    {snapshot.symbol ?? 'None'}
+                    {snapshot.symbol ?? t(uiLang, 'studioNone')}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                  <div className="text-[11px] text-[var(--cr-muted)]">Chart Clock</div>
+                  <div className="text-[11px] text-[var(--cr-muted)]">{t(uiLang, 'studioChartClock')}</div>
                   <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                  <div className="text-[11px] text-[var(--cr-muted)]">Ticks Emitted</div>
+                  <div className="text-[11px] text-[var(--cr-muted)]">{t(uiLang, 'studioTicksEmitted')}</div>
                   <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {snapshot.total_ticks_emitted.toLocaleString()}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                  <div className="text-[11px] text-[var(--cr-muted)]">5310 Clamps</div>
+                  <div className="text-[11px] text-[var(--cr-muted)]">{t(uiLang, 'studioClamps5310')}</div>
                   <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
                     {snapshot.clamped_5310_count}
                   </div>
@@ -349,7 +352,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
               {snapshot.symbol && (
                 <div className="mt-4 pt-3 border-t border-[var(--cr-border-soft)] flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[var(--cr-muted)]">Open additional chart in MT5:</span>
+                  <span className="text-[var(--cr-muted)]">{t(uiLang, 'studioOpenChartMt5')}</span>
                   <div className="flex items-center gap-1">
                     {['M1', 'M5', 'M15', 'H1', 'H4', 'D1'].map((tf) => (
                       <button
@@ -370,7 +373,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                  MT5 Common/Files Mailbox
+                  {t(uiLang, 'studioBridgeMailbox')}
                 </h2>
                 <span
                   className={`text-xs font-medium ${
@@ -401,14 +404,14 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   onClick={() => void handleBrowseBridgeFolder()}
                   className="h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
                 >
-                  Browse
+                  {t(uiLang, 'browse')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingBridge}
                   className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
-                  Apply
+                  {t(uiLang, 'apply')}
                 </button>
               </form>
               <p className="text-[11px] text-[var(--cr-muted)] mt-2.5">
@@ -420,7 +423,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                  Timezone &amp; Chart Clock
+                  {t(uiLang, 'studioTzTitle')}
                 </h2>
                 <p className="text-xs text-[var(--cr-muted)] mt-0.5">
                   Projects raw UTC tick timestamps onto MT5 candles and Focus Bar clock (protected by Core 5310 monotonic guard).
@@ -429,7 +432,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               <div className="flex flex-wrap items-end gap-3">
                 <div className="flex-1 min-w-[220px] space-y-1">
                   <label htmlFor="studio-tz-select" className="block text-xs font-medium text-[var(--cr-ink)]">
-                    Chart Timezone Preset
+                    {t(uiLang, 'studioTzPreset')}
                   </label>
                   <select
                     id="studio-tz-select"
@@ -448,7 +451,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 {appSettings.tzMode === 'CUSTOM_OFFSET' && (
                   <div className="w-36 space-y-1">
                     <label htmlFor="studio-tz-offset" className="block text-xs font-medium text-[var(--cr-ink)]">
-                      Offset (minutes)
+                      {t(uiLang, 'studioOffsetMin')}
                     </label>
                     <input
                       id="studio-tz-offset"
@@ -469,7 +472,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             </section>
 
             {/* Workspace, Saves & Auto-Save Checkpoints */}
-            <WorkspaceSavesPanel />
+            <WorkspaceSavesPanel lang={uiLang} dir={uiDir} />
 
             {/* Dual-License Notice */}
             {/* Language & Optional Dock Controls */}
@@ -562,46 +565,46 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             {/* Window & Item 16 Anchor */}
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3">
               <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                Focus Bar & Window Behavior
+                {t(uiLang, 'studioWindowBehavior')}
               </h2>
 
               <div className="flex items-center justify-between text-xs py-1">
                 <div>
                   <div className="font-medium text-[var(--cr-ink)]">
-                    Anchor Focus Bar to MT5 Window (Win32 Item 16)
+                    {t(uiLang, 'studioAnchorTitle')}
                   </div>
                   <div className="text-[var(--cr-muted)]">
-                    Keeps the Focus Bar attached over MetaTrader 5 without covering unrelated apps.
+                    {t(uiLang, 'studioAnchorDesc')}
                   </div>
                 </div>
                 <input
                   type="checkbox"
                   checked={anchored}
                   onChange={onToggleAnchor}
-                  aria-label="Anchor Focus Bar to MT5 Window"
+                  aria-label={t(uiLang, 'studioAnchorTitle')}
                   className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
                 />
               </div>
 
               <div className="flex items-center justify-between text-xs py-1 border-t border-[var(--cr-border-soft)] pt-3">
                 <div>
-                  <div className="font-medium text-[var(--cr-ink)]">Always on Top</div>
+                  <div className="font-medium text-[var(--cr-ink)]">{t(uiLang, 'studioAlwaysOnTop')}</div>
                   <div className="text-[var(--cr-muted)]">
-                    Pin Focus Bar above all windows when Win32 owner anchoring is off.
+                    {t(uiLang, 'studioAlwaysOnTopDesc')}
                   </div>
                 </div>
                 <input
                   type="checkbox"
                   checked={topmost}
                   onChange={onToggleTopmost}
-                  aria-label="Always on Top"
+                  aria-label={t(uiLang, 'studioAlwaysOnTop')}
                   className="h-4 w-4 accent-[var(--cr-primary)] cursor-pointer"
                 />
               </div>
 
               <div className="flex items-center justify-between text-xs py-1 border-t border-[var(--cr-border-soft)] pt-3">
                 <div>
-                  <div className="font-medium text-[var(--cr-ink)]">Drawer Dock Layout</div>
+                  <div className="font-medium text-[var(--cr-ink)]">{t(uiLang, 'studioDrawerLayout')}</div>
                   <div className="text-[var(--cr-muted)]">
                     Choose stacked panel (560x400 / 560x438 with action row) or compact side dock (256x420).
                   </div>
@@ -616,7 +619,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         : 'text-[var(--cr-muted)]'
                     }`}
                   >
-                    Stacked
+                    {t(uiLang, 'studioDrawerStacked')}
                   </button>
                   <button
                     type="button"
@@ -627,7 +630,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         : 'text-[var(--cr-muted)]'
                     }`}
                   >
-                    Dock (256x420)
+                    {t(uiLang, 'studioDrawerDock')}
                   </button>
                 </div>
               </div>
@@ -637,7 +640,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
-                  License &amp; Official Source
+                  {t(uiLang, 'studioLicenseTitle')}
                 </h2>
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-surface-subtle)] text-[var(--cr-ink-secondary)]">
                   Core: PolyForm NC 1.0.0 + Addendum · Plugins: MIT
@@ -666,6 +669,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <PluginManager
               plugins={plugins}
               lang={uiLang}
+              dir={uiDir}
               onRefreshPlugins={onRefreshAll}
               onOpenPluginSettings={(pluginId, widgetId) => {
                 if (exportSettingsTabs.some((t) => t.pluginId === pluginId && t.widgetId === widgetId)) {
@@ -680,7 +684,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
         {currentTab.id === 'logs' && (
           <div role="tabpanel" aria-labelledby="studio-tab-logs" className="h-full min-h-0">
-            <LogsPanel />
+            <LogsPanel lang={uiLang} dir={uiDir} />
           </div>
         )}
 
@@ -723,7 +727,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             {!hasExportPanel && !hasExportSections && (
               <div className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-8 text-center">
                 <p className="text-sm font-medium text-[var(--cr-ink)] mb-1">
-                  No export plugins enabled
+                  {t(uiLang, 'studioNoExportPlugins')}
                 </p>
                 <p className="text-xs text-[var(--cr-muted)] mb-4">
                   Enable the Export Center plugin in Plugins to generate TradeMetrix-style HTML,
@@ -734,7 +738,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   onClick={() => onSelectTab('plugins')}
                   className="h-8 px-3 rounded-lg bg-[var(--cr-primary)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer"
                 >
-                  Open Plugins
+                  {t(uiLang, 'studioOpenPlugins')}
                 </button>
               </div>
             )}
@@ -787,7 +791,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                       onClick={() => onSelectTab('plugins')}
                       className="text-xs text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer"
                     >
-                      Manage Plugin
+                      {t(uiLang, 'managePlugin')}
                     </button>
                   </div>
                 </div>

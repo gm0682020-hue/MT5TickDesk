@@ -24,7 +24,7 @@ Every CleanReplay plugin is just a folder (`<AppData>/CleanReplay/plugins/<id>/`
 
 ---
 
-## 2. Dependency & Collaboration Graph Across All 13 Plugins
+## 2. Dependency & Collaboration Graph Across All 15 Plugins
 
 ```mermaid
 flowchart TB
@@ -51,11 +51,17 @@ flowchart TB
   MC -.->|"session.collect / restore"| SM
   TP -.->|"session.collect / restore"| SM
   CD["theme-calm-dark\n(Pure --cr-* CSS, 0 JS)"]
+  PT["paper-trader\nprovides: trader@1"]
+  JAT["journal-addon-trader\nextends: quick-journal"]
+  PT --> TP
+  JAT --> QJ
+  JAT -.->|"trader@1?"| PT
+  JAT -.->|"export.collect"| EC
 ```
 
 ---
 
-## 3. Deep Technical Breakdown of All 13 Official Plugins
+## 3. Deep Technical Breakdown of All 15 Official Plugins
 
 ### 3.1 `multi-file-catalog` (`data.provider@1` · 426 lines JS + `widget.html`)
 - **Role:** Replaces the single-file `.ctf` loader with a multi-folder `.ctf` scanner and seamless **non-overlapping `StitchPlan`** across split archives (e.g., `DJI30.ctf` + `DJI30_2.ctf`), transparently surfacing data gaps (`JP225`, `NQ100`, `WTI`).
@@ -63,8 +69,8 @@ flowchart TB
 - **Hooks & Services:** Provides `data.provider@1` · commands `catalog.add-files`, `catalog.scan-folder` · `ctx.filter("session.collect")` / `ctx.on("session.restore")`.
 - **Storage Keys:** `activeSymbol`, `files`, `folderEntries`.
 - **How It Works & Key Edge Cases:**
-  1. Uses `ctx.fs.pickOpen` / `ctx.fs.scanFolder` + `ctx.fs.stat` (never raw paths) so `> 4 MB` `.ctf` files aren't read into JS heap!
-  2. Strips suffix patterns (`_2`, `_partN`) from the real filename returned by `stat`/`scanFolder` (avoiding `"archive"` collisions).
+  1. Uses `ctx.fs.pickOpen` / `ctx.fs.listDir` + `ctx.fs.stat` (never raw paths) so `> 4 MB` `.ctf` files aren't read into JS heap!
+  2. Strips suffix patterns (`_2`, `_partN`) from the real filename returned by `stat`/`listDir` (avoiding `"archive"` collisions).
   3. Calls `ctx.kernel.registerDataProvider(...)` so Core streams each day chunk straight from disk via Rust `ctf.rs` (`< 8 MB` RAM).
   4. Handles overlap boundaries (`prev.end_day` owned by primary, continuation starts `prev.end_day + 1`) and records `CatalogGap` ranges honestly.
 - **Build From Scratch:**
@@ -82,7 +88,7 @@ flowchart TB
 - **Storage Keys:** `mode`, `customOffsetMinutes`.
 - **Build From Scratch:**
   1. Declare `provides: ["time.projector@1"]` and `kernel:time-projector`.
-  2. Wrap Core's built-in IANA primitive (`ctx.time.convertUtc(...)`) inside a projector object registered via `ctx.kernel.registerTimeProjector(...)` (remember: Core ALWAYS enforces the mandatory `error 5310` monotonic clamp underneath!).
+  2. Wrap Core's built-in IANA primitive (`ctx.tz.convert(...)`) inside a projector object registered via `ctx.kernel.registerTimeProjector(...)` (remember: Core ALWAYS enforces the mandatory `error 5310` monotonic clamp underneath!).
   3. Persist `mode` in `ctx.storage` and render a declarative `bar.right` pill + `settings.tabs` selector.
 
 ---
@@ -159,7 +165,7 @@ flowchart TB
 ---
 
 ### 3.8 `session-persistence` (`session.manager@1` · 359 lines JS)
-- **Role:** **100% plugin-powered atomic Save / Load / Auto-Save** (`default 60s`, on trade change, on dirty flag, on `onBeforeClose`), rotating `.bak` snapshots (`keepBackups=5`), and SHA-256 checksum verification/recovery!
+- **Role:** **100% plugin-powered atomic Save / Load / Auto-Save** (`default 60s`, on trade change, on dirty flag, on `onBeforeClose`), rotating `.bak` snapshots (`keepBackups = 10`, range `1..50`), and SHA-256 checksum verification/recovery!
 - **Permissions:** `data:read`, `replay:control`, `fs:ask`, `storage:own`, `ui:slots`.
 - **Provides:** `session.manager@1` (zero hardcoded knowledge of other plugins!).
 - **Hooks & Storage:** `journal.changed`, `session.dirty`, `onBeforeClose`, `replay.state`, `tick.batch` · storage `dirToken`, `intervalSec`, `keepBackups`, `lastSavedIso`.
@@ -212,6 +218,16 @@ flowchart TB
 - **Permissions:** `theme:override` only.
 - **Files:** `manifest.json` + `style.css`.
 - **Build From Scratch:** Set `"permissions": ["theme:override"]`, omit `"main"`, add a `style.css` overriding only `:root { --cr-bg: ...; --cr-surface: ...; --cr-ink: ...; }` (Core's CSS sanitizer strips `@import`, external `url()`, and non-`--cr-*` rules automatically!).
+
+### 3.14 `paper-trader` (`trader@1` · Demo-Only Simulated Execution)
+- **Role:** Simulated order & position engine (`OrderSend = 0` — strictly inside QuickJS/Core) providing `trader@1`, optional MT5 Canvas HUD via `setScene`, Bid/Ask or fixed spread override, round-turn commission, risk% sizing, and SL/TP rewind reconciliation.
+- **Guide:** See [paper-trader.md](./plugins/paper-trader.md) and [SOCKETS.md](./SOCKETS.md).
+
+### 3.15 `journal-addon-trader` (`extends: ["quick-journal"]`)
+- **Role:** Extends `quick-journal` without modifying parent code, adding `origin` tagging (`manual`/`simulated`/`hybrid`), chart setup tagging toggle, and 3-way `Manual` / `Trade` / `Master` export buckets via `export.collect`.
+- **Guide:** See [journal-addon-trader.md](./plugins/journal-addon-trader.md).
+
+> **Note on `ctx.workers.runChunked`:** Currently implemented in `crates/plugins/src/sandbox.rs` as **synchronous cooperative slicing** on the QuickJS thread (not a background worker thread pool). Keep chunk work small so execution stays well within `maxExecMs`.
 
 ---
 

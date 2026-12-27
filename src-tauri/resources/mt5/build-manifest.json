@@ -1,7 +1,7 @@
 {
   "eaVersion": "3.0.0",
-  "mq5Sha256": "cc0d78982ac8f44905b35d7131e5062adeb2a1902ba404c685d1eec06e19dc8c",
-  "ex5Sha256": "7b91681246f0b048fe8f874a611e20e8a102ed8d1fd9ae252a40d3730b32e5b0",
-  "helperMq5Sha256": "cfa3ffffdd9bacc3c52447e488404af87f066a768e1b8345b5c078ba803bb861",
-  "helperEx5Sha256": "1acdd75a7ffbfd95b62f3fe14cfe18d8f93cebeb7ec011bd20e33fb7de3e1e57"
+  "mq5Sha256": "4bca848dd6ddd2ea12d6f6e3d6afa4f276dbb6349e8b89f2757fcaed7b8071db",
+  "ex5Sha256": "aa18efdbe197267b3fb1f90424d1d244a7b6a10843ee333da803549f1a4b8045",
+  "helperMq5Sha256": "fee035bbbf90ca64bedec21f18fcd27aadff835b5ed81864f753dcefcd074dac",
+  "helperEx5Sha256": "8c7194fae3633bf00a859f51c60e8694235e2cb36bc575da5bc55a5b22f1a789"
 }

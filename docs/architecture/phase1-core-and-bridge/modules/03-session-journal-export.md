@@ -14,7 +14,7 @@
 ├── drawings.json         # Portable MT5 chart objects across all open replay TFs (exported by Helper)
 ├── templates/            # Optional MT5 .tpl snapshots (e.g., M5.tpl, H1.tpl)
 ├── checksums.sha256      # SHA-256 of session.json, journal.json, drawings.json, templates/*
-└── backups/              # Rotating valid snapshots (keepBackups = 5 by default)
+└── backups/              # Rotating valid snapshots (keepBackups = 10 by default, range 1..50)
     ├── snap_20261225_120102/
     └── ...
 ```

@@ -6,18 +6,16 @@
 
 A `.mtdplug` file is a standard ZIP archive containing:
 - `manifest.json` (`apiVersion: "2.1"`, `license: "MIT"`, optional `repository`, `icon`, `summary`, `usageGuide`, `variants`, `limits.maxMemoryMb`)
-- `index.js` (or `theme.css` for CSS-only theme plugins)
+- `index.js` (or `style.css` only for CSS-only theme plugins)
 - `README.md`, `README.fa.md`, `LICENSE`
 - `assets/icon.svg` (or `.png`)
 - Optional `widget.html`, `style.css`, `mt5tickdesk-plugin.json`
 
-Build all 13 official packages:
-```powershell
-.\scripts\pack-plugins.ps1
-```
+Build all 15 official packages:
 ```bash
-./scripts/pack-plugins.sh
+node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug
 ```
+*(Legacy PowerShell helper `.\scripts\pack-plugins.ps1` is also available; `scripts/pack-plugins.sh` has been replaced by `scripts/release-artifacts.mjs`.)*
 
 ## `mt5tickdesk-plugin.json` Descriptor Schema
 

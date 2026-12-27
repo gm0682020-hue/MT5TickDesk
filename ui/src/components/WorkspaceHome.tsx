@@ -14,7 +14,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { ipc, isTauriRuntime } from '../ipc';
-import { getAvailableLanguages, t, type AppLang } from '../i18n';
+import { getAvailableLanguages, resolveLocaleDir, t, type AppLang } from '../i18n';
 import type {
   AppSettings,
   BridgeStatusDto,
@@ -37,6 +37,8 @@ interface WorkspaceHomeProps {
   bridgeStatus: BridgeStatusDto;
   plugins: PluginSummaryDto[];
   appSettings: AppSettings;
+  lang?: string;
+  dir?: 'ltr' | 'rtl';
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onTimezoneChange: (mode: string, customOffsetMinutes: number) => Promise<void>;
   onStartSimulation: (opts: {
@@ -59,6 +61,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   bridgeStatus,
   plugins,
   appSettings,
+  lang: langProp,
+  dir: dirProp,
   onUpdateSettings,
   onTimezoneChange: _onTimezoneChange,
   onStartSimulation,
@@ -66,7 +70,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onEnterFocusBar,
   onOpenStudio,
 }) => {
-  const lang: AppLang = appSettings.language || 'en';
+  const lang: AppLang = langProp || appSettings.language || 'en';
+  const dir: 'ltr' | 'rtl' = dirProp ?? resolveLocaleDir(lang, plugins);
   const availableLangs = getAvailableLanguages(plugins);
   const [view, setView] = useState<HomeView>('home');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
@@ -307,7 +312,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               }}
               className="h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:bg-[var(--cr-surface-subtle)] text-xs inline-flex items-center gap-1 cursor-pointer"
             >
-              <ArrowLeft size={13} className={lang === 'fa' ? 'rotate-180' : ''} />
+              <ArrowLeft size={13} className={dir === 'rtl' ? 'rotate-180' : ''} />
               <span>{t(lang, 'back')}</span>
             </button>
           )}
@@ -391,7 +396,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   </div>
                 </div>
               </div>
-              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${lang === 'fa' ? 'rotate-180' : ''}`} />
+              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${dir === 'rtl' ? 'rotate-180' : ''}`} />
             </button>
 
             <button
@@ -412,7 +417,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   </div>
                 </div>
               </div>
-              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${lang === 'fa' ? 'rotate-180' : ''}`} />
+              <ArrowRight size={18} className={`text-[var(--cr-muted)] shrink-0 ${dir === 'rtl' ? 'rotate-180' : ''}`} />
             </button>
 
             <button
@@ -554,7 +559,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 {(profiling || profile) && (
                   <div className="p-4 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] space-y-2 text-xs">
                     {profiling ? (
-                      <div className="text-[var(--cr-muted)]">Checking file clock & range...</div>
+                      <div className="text-[var(--cr-muted)]">{t(lang, 'checkingFile')}</div>
                     ) : profile && (
                       <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -598,7 +603,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     <TriangleAlert size={14} className="mt-0.5 shrink-0" />
                     <div className="min-w-0 break-words">
                       <div className="font-semibold">
-                        {lang === 'fa' ? 'فایل .ctf معتبر نیست یا خوانده نشد' : 'Invalid or unreadable .ctf file'}
+                        {t(lang, 'invalidCtfFile')}
                       </div>
                       <div className="font-mono text-[11px] opacity-90 mt-0.5" dir="ltr">
                         {inspectError}
@@ -729,7 +734,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               <div className="space-y-4 text-xs">
                 <label className="block space-y-1.5">
                   <span className="font-medium text-[var(--cr-ink)]">
-                    {lang === 'fa' ? 'نام پوشه سشن جدید (اختیاری)' : 'New Session Folder Name (optional)'}
+                    {t(lang, 'newSessionFolderName')}
                   </span>
                   <input
                     type="text"
@@ -740,9 +745,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     className="w-full h-9 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] font-mono"
                   />
                   <span className="block text-[11px] text-[var(--cr-muted)]">
-                    {lang === 'fa'
-                      ? 'با شروع سشن، همین لحظه یک پوشه مستقل ساخته می‌شود و تمام عکس‌ها و ژورنال داخل آن ذخیره می‌شوند.'
-                      : 'A dedicated session folder is created immediately on start so screenshots and journals stay isolated.'}
+                    {t(lang, 'newSessionFolderHint')}
                   </span>
                 </label>
 
@@ -815,14 +818,10 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             {pendingDelete && (
               <div className="p-4 rounded-xl border border-[var(--cr-sl)] bg-[var(--cr-sl-bg)] space-y-3 text-xs">
                 <div className="font-semibold text-[var(--cr-sl)]">
-                  {lang === 'fa'
-                    ? `حذف سشن «${pendingDelete.name}» (${pendingDelete.snapshotCount} عکس)`
-                    : `Delete session '${pendingDelete.name}' (${pendingDelete.snapshotCount} screenshots)`}
+                  {t(lang, 'deleteSessionTitle', { name: pendingDelete.name, count: pendingDelete.snapshotCount })}
                 </div>
                 <p className="text-[11px] text-[var(--cr-ink)]">
-                  {lang === 'fa'
-                    ? 'آیا عکس‌های اسنپ‌شات داخل این سشن هم پاک شوند یا در پوشه archived_snapshots نگهداری شوند؟'
-                    : 'Should screenshots in this session also be deleted, or moved safely to archived_snapshots?'}
+                  {t(lang, 'deleteSessionBody')}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -833,7 +832,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       void ipc
                         .workspaceDeleteSave(target.name, true)
                         .then(() => {
-                          setDeleteMsg(lang === 'fa' ? `سشن و عکس‌های ${target.name} حذف شدند.` : `Deleted '${target.name}' and its screenshots.`);
+                          setDeleteMsg(t(lang, 'deletedSessionAndSnaps', { name: target.name }));
                           return loadSaves();
                         })
                         .catch((err) => {
@@ -842,7 +841,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     }}
                     className="h-8 px-3 rounded-lg bg-[var(--cr-sl)] text-white font-medium cursor-pointer"
                   >
-                    {lang === 'fa' ? 'حذف سشن + عکس‌ها' : 'Delete Session & Screenshots'}
+                    {t(lang, 'deleteSessionAndSnaps')}
                   </button>
                   <button
                     type="button"
@@ -854,8 +853,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                         .then((archived) => {
                           setDeleteMsg(
                             archived
-                              ? (lang === 'fa' ? `سشن حذف شد؛ عکس‌ها نگهداری شدند: ${archived}` : `Session deleted; screenshots kept at: ${archived}`)
-                              : (lang === 'fa' ? `سشن ${target.name} حذف شد.` : `Session '${target.name}' deleted.`)
+                              ? t(lang, 'deletedSessionKeptSnaps', { path: archived })
+                              : t(lang, 'deletedSessionOnly', { name: target.name })
                           );
                           return loadSaves();
                         })
@@ -865,14 +864,14 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     }}
                     className="h-8 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] font-medium cursor-pointer"
                   >
-                    {lang === 'fa' ? 'حذف سشن، نگهداری عکس‌ها' : 'Delete Session, Keep Screenshots'}
+                    {t(lang, 'deleteSessionKeepSnaps')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setPendingDelete(null)}
                     className="h-8 px-3 rounded-lg border border-[var(--cr-border)] text-[var(--cr-muted)] font-medium cursor-pointer"
                   >
-                    {lang === 'fa' ? 'انصراف' : 'Cancel'}
+                    {t(lang, 'cancel')}
                   </button>
                 </div>
               </div>
@@ -901,7 +900,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       </button>
                       <button
                         type="button"
-                        title={lang === 'fa' ? 'حذف سشن' : 'Delete session'}
+                        title={t(lang, 'deleteSessionBtn')}
                         onClick={() => setPendingDelete(sv)}
                         className="h-8 w-8 rounded-lg border border-[var(--cr-border)] text-[var(--cr-sl)] inline-flex items-center justify-center cursor-pointer hover:bg-[var(--cr-sl-bg)]"
                       >

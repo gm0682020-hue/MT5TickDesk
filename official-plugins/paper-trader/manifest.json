@@ -21,7 +21,6 @@
     "account:read",
     "storage:own",
     "ui:slots",
-    "hotkey:register",
     "service:provide"
   ],
   "activation": [

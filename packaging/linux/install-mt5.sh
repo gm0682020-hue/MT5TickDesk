@@ -200,7 +200,11 @@ else
 fi
 
 if [ -z "$FOUND_LIST" ]; then
-  printf '%s\n' "No MetaTrader 5 terminal directories detected."
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '%s\n' "info: dry-run — no Wine/MT5 terminal directories detected; skipping install actions."
+  else
+    printf '%s\n' "No MetaTrader 5 terminal directories detected."
+  fi
   printf '%s\n' "Tip: pass --terminal-dir <path-to-MetaQuotes/Terminal/<32-hex-id>>"
   exit 0
 fi
