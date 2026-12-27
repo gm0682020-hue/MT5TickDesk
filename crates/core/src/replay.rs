@@ -302,6 +302,12 @@ impl ReplayEngine {
         self.symbol_epoch
     }
 
+    pub fn seed_symbol_epoch_floor(&mut self, min_epoch: u64) {
+        if self.symbol_epoch < min_epoch {
+            self.symbol_epoch = min_epoch;
+        }
+    }
+
     pub fn seed_batch_seq_floor(&mut self, min_seq: u64) {
         if self.next_batch_seq < min_seq {
             self.next_batch_seq = min_seq;

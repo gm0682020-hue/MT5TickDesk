@@ -76,6 +76,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 }) => {
   const [commonPathDraft, setCommonPathDraft] = useState(bridgeStatus.commonPath ?? '');
   const [savingBridge, setSavingBridge] = useState(false);
+  const [confirmLeaveSession, setConfirmLeaveSession] = useState(false);
 
   useEffect(() => {
     setCommonPathDraft(bridgeStatus.commonPath ?? '');
@@ -185,11 +186,20 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={onOpenHome}
+            onClick={hasSession ? onReturnToFocusBar : onOpenHome}
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer shrink-0 transition-colors"
           >
-            <ArrowLeft size={14} className={uiDir === 'rtl' ? 'rotate-180' : ''} />
-            <span>{t(uiLang, 'home')}</span>
+            {hasSession ? (
+              <>
+                <PanelTop size={14} />
+                <span>{t(uiLang, 'backToBacktest')}</span>
+              </>
+            ) : (
+              <>
+                <ArrowLeft size={14} className={uiDir === 'rtl' ? 'rotate-180' : ''} />
+                <span>{t(uiLang, 'home')}</span>
+              </>
+            )}
           </button>
           <div className="h-4 w-px bg-[var(--cr-border)] shrink-0" aria-hidden="true" />
           <span className="text-[15px] font-bold tracking-tight text-[var(--cr-ink)] whitespace-nowrap">
@@ -213,17 +223,6 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               </button>
             );
           })()}
-
-          {hasSession && (
-            <button
-              type="button"
-              onClick={onReturnToFocusBar}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer shrink-0 transition-colors"
-            >
-              <PanelTop size={14} />
-              <span>{t(uiLang, 'focusBarBtn')}</span>
-            </button>
-          )}
         </div>
       </header>
 
@@ -233,7 +232,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           role="tablist"
           aria-orientation="vertical"
           aria-label="Studio sections"
-          className="w-52 shrink-0 border-e border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto p-3 space-y-5"
+          className="w-44 md:w-52 shrink-0 border-e border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto p-3 space-y-5"
         >
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
@@ -335,7 +334,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
                   <div className="text-[11px] text-[var(--cr-muted)]">{t(uiLang, 'studioChartClock')}</div>
-                  <div className="font-mono font-semibold text-[var(--cr-ink)] tabular-nums mt-0.5" dir="ltr">
+                  <div className="font-mono text-[11px] font-semibold text-[var(--cr-ink)] tabular-nums truncate mt-0.5" dir="ltr" title={formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}>
                     {formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec)}
                   </div>
                 </div>
@@ -418,9 +417,63 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </button>
               </form>
               <p className="text-[11px] text-[var(--cr-muted)] mt-2.5">
-                Auto-launch: attaching <span className="font-mono">Expert Advisors -&gt; MT5TickDesk</span> in MT5 opens this companion automatically when <span className="font-mono">Allow DLL imports</span> is enabled in the EA Common tab.
+                {t(uiLang, 'autoLaunchHint')}
               </p>
             </section>
+
+            {/* Explicit Switch / End Session guard when a backtest is active */}
+            {hasSession && (
+              <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--cr-ink)]">
+                      {t(uiLang, 'switchOrEndSession')}
+                    </h2>
+                    <p className="text-[var(--cr-muted)] mt-0.5">
+                      {t(uiLang, 'switchOrEndSessionDesc')}
+                    </p>
+                  </div>
+                  {!confirmLeaveSession && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLeaveSession(true)}
+                      className="h-8 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-sl)] text-[var(--cr-sl)] font-medium cursor-pointer shrink-0"
+                    >
+                      {t(uiLang, 'leaveToHome')}
+                    </button>
+                  )}
+                </div>
+                {confirmLeaveSession && (
+                  <div className="p-3 rounded-lg bg-[var(--cr-be-bg)] border border-[var(--cr-border)] space-y-2">
+                    <div className="font-semibold text-[var(--cr-ink)]">
+                      {t(uiLang, 'confirmLeaveTitle')}
+                    </div>
+                    <p className="text-[11px] text-[var(--cr-ink-secondary)]">
+                      {t(uiLang, 'confirmLeaveDesc')}
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmLeaveSession(false);
+                          onOpenHome();
+                        }}
+                        className="h-7 px-3 rounded-md bg-[var(--cr-sl)] text-white font-medium cursor-pointer"
+                      >
+                        {t(uiLang, 'leaveToHome')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLeaveSession(false)}
+                        className="h-7 px-3 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] font-medium cursor-pointer"
+                      >
+                        {t(uiLang, 'stayInBacktest')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Chart Timezone */}
             <section className="rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 space-y-3">
@@ -429,7 +482,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   {t(uiLang, 'studioTzTitle')}
                 </h2>
                 <p className="text-xs text-[var(--cr-muted)] mt-0.5">
-                  Projects raw UTC tick timestamps onto MT5 candles and Focus Bar clock (protected by Core 5310 monotonic guard).
+                  {t(uiLang, 'tzDesc')}
                 </p>
               </div>
               <div className="flex flex-wrap items-end gap-3">
@@ -609,7 +662,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 <div>
                   <div className="font-medium text-[var(--cr-ink)]">{t(uiLang, 'studioDrawerLayout')}</div>
                   <div className="text-[var(--cr-muted)]">
-                    Choose stacked panel (560x400 / 560x438 with action row) or compact side dock (256x420).
+                    {t(uiLang, 'drawerLayoutDesc')}
                   </div>
                 </div>
                 <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-lg">
@@ -650,10 +703,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </span>
               </div>
               <p className="text-[var(--cr-muted)] leading-relaxed">
-                Personal, noncommercial use only for the core engine. Brokers, prop firms, companies,
-                educators, and influencers may <strong>not</strong> use MT5TickDesk for advertising,
-                promotion, bundling, white-labeling, or re-hosting. The sole permitted way to share
-                this tool is a direct link to the official GitHub repository:
+                {t(uiLang, 'licenseDesc')}
               </p>
               <div className="flex flex-wrap items-center gap-4">
                 <a
@@ -744,8 +794,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   {t(uiLang, 'studioNoExportPlugins')}
                 </p>
                 <p className="text-xs text-[var(--cr-muted)] mb-4">
-                  Enable the Export Center plugin in Plugins to generate TradeMetrix-style HTML,
-                  CSV, Markdown, or JSON reports.
+                  {t(uiLang, 'exportEmptyDesc')}
                 </p>
                 <button
                   type="button"

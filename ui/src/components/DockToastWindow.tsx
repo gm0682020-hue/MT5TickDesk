@@ -53,19 +53,20 @@ export const DockToastWindow: React.FC = () => {
       className="h-full w-full flex items-start justify-center bg-transparent pointer-events-none select-none overflow-hidden px-1"
     >
       <div
-        className={`mt-0.5 px-3 py-1.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-md flex items-center gap-2 transition-all duration-200 ${
+        className={`mt-0.5 max-w-full px-3 py-1.5 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-md flex items-center gap-2 overflow-hidden transition-all duration-200 ${
           visible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
         }`}
       >
         {tokens.map((tok, i) => (
           <React.Fragment key={`${tok.label}-${i}`}>
             {i > 0 && (
-              <span className="text-[var(--cr-subtle-ink)] text-xs" aria-hidden="true">
+              <span className="text-[var(--cr-subtle-ink)] text-xs shrink-0" aria-hidden="true">
                 ·
               </span>
             )}
             <span
-              className="text-sm font-bold tracking-tight whitespace-nowrap"
+              className="text-sm font-bold tracking-tight whitespace-nowrap truncate max-w-[140px]"
+              title={tok.label}
               style={{ color: tok.color || 'var(--cr-ink)' }}
             >
               {tok.label}

@@ -742,6 +742,10 @@ pub struct BridgeHeartbeat {
     #[serde(default)]
     pub last_evt_seq: Option<u64>,
     #[serde(default)]
+    pub current_epoch: Option<u64>,
+    #[serde(default)]
+    pub last_applied_batch_seq: Option<u64>,
+    #[serde(default)]
     pub ea_version: Option<String>,
 }
 

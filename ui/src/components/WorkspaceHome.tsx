@@ -267,9 +267,12 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     }
     setStarting(true);
     try {
+      const effectiveStartDate = overridePath
+        ? (appSettings.lastStartDate || startDate)
+        : startDate;
       await onStartSimulation({
         path: targetPath,
-        startDate,
+        startDate: effectiveStartDate,
         timeframe,
         warmupDays,
         tzMode,

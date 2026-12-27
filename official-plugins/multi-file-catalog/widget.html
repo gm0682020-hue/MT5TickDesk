@@ -29,9 +29,10 @@
       border-radius: 12px; padding: 14px; margin-bottom: 12px;
     }
     .row {
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
       padding: 8px 0; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
     }
+    .row > * { min-width: 0; overflow-wrap: anywhere; }
     .row:last-child { border-bottom: none; }
     .mono { font-family: var(--cr-font-mono, monospace); font-variant-numeric: tabular-nums; font-size: 12px; }
     .muted { color: var(--cr-muted, #6B7280); font-size: 12px; }
@@ -45,7 +46,7 @@
     <button class="btn btn-primary" id="btnAdd" type="button">Add .ctf File</button>
     <button class="btn" id="btnScan" type="button">Scan Folder</button>
     <button class="btn" id="btnClear" type="button">Clear</button>
-    <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;cursor:pointer;">
+    <label class="muted" style="display:flex;align-items:center;gap:6px;margin-inline-start:auto;cursor:pointer;">
       <input type="checkbox" id="chkBlind" />
       <span>Blind Mode (mask end dates)</span>
     </label>
@@ -88,8 +89,8 @@
           return `<div class="row">
             <div>
               <strong>${esc(e.symbol)}</strong>
-              <span class="mono muted" style="margin-left:8px;">${esc(e.firstIso)} .. ${endLabel}</span>
-              <span class="muted" style="margin-left:8px;">${esc(e.segments.length)} segment(s), ${esc(e.digits)} digits</span>
+              <span class="mono muted" dir="ltr" style="margin-inline-start:8px;">${esc(e.firstIso)} .. ${endLabel}</span>
+              <span class="muted" style="margin-inline-start:8px;">${esc(e.segments.length)} segment(s), ${esc(e.digits)} digits</span>
               ${gapsHtml}
             </div>
             <div>

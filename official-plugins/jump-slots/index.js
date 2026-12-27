@@ -203,7 +203,7 @@ export default function apply(ctx) {
       .map((s) => ({ slot: s, sec: parseTimeToSec(s.time) ?? 0 }))
       .sort((a, b) => a.sec - b.sec);
     const later = curTodSec >= 0 ? sorted.find((item) => item.sec > curTodSec) : sorted[0];
-    return later ? `Next ${later.slot.time}` : `Next ${sorted[0].slot.time}+1`;
+    return later ? `Next ${later.slot.time}` : `Next ${sorted[0].slot.time} (+1d)`;
   };
 
   const renderBar = () => {
@@ -259,9 +259,13 @@ export default function apply(ctx) {
           checked: nextDayFallbackWhenEmpty,
           action: "toggle-empty-fallback"
         },
-        { kind: "row-list", id: "jump-slot-list", rows },
-        ...(removeRows.length > 0
-          ? [{ kind: "row-list", id: "jump-slot-remove-list", rows: removeRows }]
+        ...(rows.length > 0
+          ? [
+              { kind: "text", text: "Slot Rules", muted: true },
+              { kind: "row-list", id: "jump-slot-list", rows },
+              { kind: "text", text: "Remove Slots", muted: true },
+              { kind: "row-list", id: "jump-slot-remove-list", rows: removeRows }
+            ]
           : []),
         {
           kind: "stack",

@@ -308,16 +308,18 @@ async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       const collapsed = Boolean(args?.collapsed ?? false);
       const drawerLayout = (args?.drawerLayout as DrawerLayout) ?? previewState.windowMode.drawerLayout;
       const extraBar = Boolean(args?.hasBarPlugins) && !collapsed;
-      const speedTray = Boolean(args?.speedPopoverOpen) && !collapsed;
+      const speedTray = Boolean(args?.speedPopoverOpen);
       const helpTray = Boolean(args?.helpPopoverOpen) && !collapsed;
       const dims: Record<WindowMode, [number, number]> = {
         WorkspaceHome: [920, 620],
         FocusBar: [
-          collapsed ? 416 : extraBar ? 564 : 512,
-          collapsed ? 66 : helpTray ? (extraBar ? 248 : 212) : speedTray ? (extraBar ? 252 : 214) : extraBar ? 108 : 66,
+          collapsed ? 492 : extraBar ? 660 : 560,
+          collapsed
+            ? speedTray ? 200 : 62
+            : helpTray ? (extraBar ? 256 : 216) : speedTray ? (extraBar ? 260 : 220) : extraBar ? 108 : 66,
         ],
         FocusBarWithDrawer:
-          drawerLayout === 'dock' ? [260, 428] : [564, extraBar ? 446 : 408],
+          drawerLayout === 'dock' ? [276, 444] : [660, extraBar ? 460 : 416],
         StudioModal: [1080, 720],
       };
       const [width, height] = dims[mode];
@@ -330,6 +332,17 @@ async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
         height,
       };
       return { ...previewState.windowMode } as T;
+    }
+    case 'window_fit_focus_size': {
+      if (previewState.windowMode.mode === 'FocusBar') {
+        if (typeof args?.height === 'number') {
+          previewState.windowMode.height = Math.max(48, Math.min(560, Math.ceil(args.height)));
+        }
+        if (typeof args?.width === 'number') {
+          previewState.windowMode.width = Math.max(260, Math.min(920, Math.ceil(args.width)));
+        }
+      }
+      return null as T;
     }
     case 'window_set_anchor': {
       const enabled = Boolean(args?.enabled);
@@ -509,6 +522,8 @@ export const ipc = {
       tooltipPopoverOpen?: boolean;
     }
   ) => tauriInvoke<WindowModeState>('window_set_mode', { mode, ...opts }),
+  windowFitFocusSize: (height: number, width?: number) =>
+    tauriInvoke<null>('window_fit_focus_size', width === undefined ? { height } : { height, width }),
   windowSetAnchor: (enabled: boolean) =>
     tauriInvoke<AnchorState>('window_set_anchor', { enabled }),
   windowSetTopmost: (enabled: boolean) =>

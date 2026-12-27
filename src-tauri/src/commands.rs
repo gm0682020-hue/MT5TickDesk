@@ -305,23 +305,46 @@ pub async fn replay_start_simulation(
             let tf = timeframe
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "M5".to_string());
-            let wu = warmup_days.unwrap_or(7).min(60);
+            let requested_wu = warmup_days.unwrap_or(7).min(60);
+
+            // Open and bring the RPL_<SYMBOL> chart to top IMMEDIATELY after init_symbol/reset_symbol,
+            // BEFORE dispatching bulk warmup batches, so MT5 never hides behind a stale-epoch backlog.
+            shared.send_ipc_command(
+                cleanreplay_bridge::IpcAction::OpenChart,
+                &cleanreplay_bridge::OpenChartPayload {
+                    symbol: mt5_symbol_name(&sym),
+                    timeframe: tf.clone(),
+                    template_opt: None,
+                },
+            )?;
 
             if let Some(date_str) = start_date.filter(|s| !s.trim().is_empty()) {
                 if let Some(target_day_raw) = iso_to_days(&date_str) {
                     let target_day = target_day_raw.clamp(snap.start_day, snap.end_day);
                     let target_date = chrono::NaiveDate::from_num_days_from_ce_opt(719_163 + target_day as i32)
                         .ok_or_else(|| format!("invalid target date '{date_str}'"))?;
+                    // Ensure warmup=1 on Sunday/Monday still reaches Friday's trading candles instead of an empty weekend.
+                    let effective_wu = if requested_wu > 0 && requested_wu <= 2 {
+                        use chrono::Datelike;
+                        let extra = match target_date.weekday() {
+                            chrono::Weekday::Sun => 1,
+                            chrono::Weekday::Mon => 2,
+                            _ => 0,
+                        };
+                        (requested_wu + extra).min(60)
+                    } else {
+                        requested_wu
+                    };
                     // Bug #2 fix: compute chart-TZ midnight (NOT UTC midnight!) via TimeProjector::day_utc_bounds
                     let (target_utc, warmup_start_utc) = {
                         let proj = shared.replay.lock().unwrap_or_else(|e| e.into_inner()).projector();
                         let (t_start, _) = proj
                             .day_utc_bounds(target_date)
                             .map_err(|e| e.to_string())?;
-                        let wu_date = target_date - chrono::Duration::days(i64::from(wu));
+                        let wu_date = target_date - chrono::Duration::days(i64::from(effective_wu));
                         let (w_start, _) = proj
                             .day_utc_bounds(wu_date)
-                            .unwrap_or((t_start - i64::from(wu) * 86_400, t_start));
+                            .unwrap_or((t_start - i64::from(effective_wu) * 86_400, t_start));
                         (t_start.max(0), w_start.max(i64::from(snap.start_day) * 86_400))
                     };
 
@@ -334,7 +357,7 @@ pub async fn replay_start_simulation(
                         let res = r
                             .seek_utc_with_warmup(
                                 target_utc,
-                                wu,
+                                effective_wu,
                                 SeekOpts {
                                     pause_after: true,
                                     bulk: true,
@@ -350,15 +373,6 @@ pub async fn replay_start_simulation(
                     }
                 }
             }
-
-            shared.send_ipc_command(
-                cleanreplay_bridge::IpcAction::OpenChart,
-                &cleanreplay_bridge::OpenChartPayload {
-                    symbol: mt5_symbol_name(&sym),
-                    timeframe: tf,
-                    template_opt: None,
-                },
-            )?;
             snap
         };
         shared
@@ -849,7 +863,7 @@ pub fn window_set_mode(
     prefs.mode = mode;
 
     let extra_bar = has_bar_plugins.unwrap_or(false) && !prefs.collapsed;
-    let speed_tray = speed_popover_open.unwrap_or(false) && !prefs.collapsed;
+    let speed_tray = speed_popover_open.unwrap_or(false);
     let help_tray = help_popover_open.unwrap_or(false) && !prefs.collapsed;
     let _tooltip_tray = tooltip_popover_open.unwrap_or(false);
     let (width, height) = match mode {
@@ -857,20 +871,24 @@ pub fn window_set_mode(
         WindowMode::StudioModal => (1080, 720),
         WindowMode::FocusBar => {
             if prefs.collapsed {
-                (416, 66)
+                if speed_tray {
+                    (492, 200)
+                } else {
+                    (492, 62)
+                }
             } else if help_tray {
-                (564, if extra_bar { 248 } else { 212 })
+                (660, if extra_bar { 256 } else { 216 })
             } else if speed_tray {
-                (564, if extra_bar { 252 } else { 214 })
+                (660, if extra_bar { 260 } else { 220 })
             } else if extra_bar {
-                (564, 108)
+                (660, 108)
             } else {
-                (512, 66)
+                (560, 66)
             }
         }
         WindowMode::FocusBarWithDrawer => match prefs.drawer_layout {
-            DrawerLayout::Stacked => (564, if extra_bar { 446 } else { 408 }),
-            DrawerLayout::Dock => (260, 428),
+            DrawerLayout::Stacked => (660, if extra_bar { 460 } else { 416 }),
+            DrawerLayout::Dock => (276, 444),
         },
     };
 
@@ -1004,6 +1022,94 @@ pub fn window_set_mode(
         anchored,
         topmost: if is_focus { prefs.topmost } else { false },
     })
+}
+
+/// Auto-fits the OS FocusBar window to the live rendered DOM height so wrapped plugin rows,
+/// speed sliders, news badges, or RTL/FA text are never clipped vertically.
+#[tauri::command]
+pub fn window_fit_focus_size(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    height: f64,
+    width: Option<f64>,
+) -> Result<(), String> {
+    let mut prefs = state.window_prefs.lock().unwrap_or_else(|e| e.into_inner());
+    if prefs.mode != WindowMode::FocusBar {
+        return Ok(());
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (cur_w, cur_h) = window
+        .outer_size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((if prefs.collapsed { 492.0 } else { 660.0 }, height));
+    let target_h = height.ceil().clamp(48.0, 560.0);
+    let target_w = width
+        .map(|w| w.ceil().clamp(260.0, 920.0))
+        .unwrap_or(cur_w.round());
+    if (target_h - cur_h).abs() < 1.5 && (target_w - cur_w).abs() < 1.5 {
+        return Ok(());
+    }
+
+    let monitors: Vec<ScreenRect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let ms = m.scale_factor();
+            let pos = m.position();
+            let sz = m.size();
+            ScreenRect {
+                x: (pos.x as f64 / ms).round() as i32,
+                y: (pos.y as f64 / ms).round() as i32,
+                width: (sz.width as f64 / ms).round() as i32,
+                height: (sz.height as f64 / ms).round() as i32,
+            }
+        })
+        .collect();
+
+    let (raw_x, raw_y) = window
+        .outer_position()
+        .map(|p| (
+            (p.x as f64 / scale).round() as i32,
+            (p.y as f64 / scale).round() as i32,
+        ))
+        .unwrap_or((prefs.focus_x.unwrap_or(100), prefs.focus_y.unwrap_or(24)));
+    let (cx, cy) = clamp_rect_to_monitors(
+        raw_x,
+        raw_y,
+        target_w.round() as i32,
+        target_h.round() as i32,
+        &monitors,
+    );
+    prefs.focus_x = Some(cx);
+    prefs.focus_y = Some(cy);
+
+    let _ = window.set_size(LogicalSize::new(target_w, target_h));
+    if cx != raw_x || cy != raw_y {
+        let _ = window.set_position(LogicalPosition::new(cx as f64, cy as f64));
+    }
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let px = (cx as f64 * scale).round() as i32;
+        let py = (cy as f64 * scale).round() as i32;
+        let pw = (target_w * scale).round() as i32;
+        let ph = (target_h * scale).round() as i32;
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            };
+            SetWindowPos(
+                hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                std::ptr::null_mut(),
+                px,
+                py,
+                pw,
+                ph,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

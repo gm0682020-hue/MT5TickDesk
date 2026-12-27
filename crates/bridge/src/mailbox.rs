@@ -671,6 +671,53 @@ impl Mailbox {
         }
         Ok(removed)
     }
+
+    /// Purges queued `load_batch` command files (and their referenced `.bin` payloads).
+    /// When `min_epoch` is `None`, all pending `load_batch` commands and leftover batch files are removed;
+    /// when `Some(epoch)`, only commands carrying an older `epoch < min_epoch` are purged.
+    pub fn purge_pending_load_batches(&self, min_epoch: Option<u64>) -> Result<usize> {
+        let mut removed = 0usize;
+        if let Ok(entries) = fs::read_dir(self.cmds_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if parse_numbered_json_name(&path, "cmd_").is_none() {
+                    continue;
+                }
+                let Ok(Some(bytes)) = read_bytes_if_present_with_retry(&path) else {
+                    continue;
+                };
+                let Ok(cmd) = serde_json::from_slice::<IpcCommand>(&bytes) else {
+                    continue;
+                };
+                if cmd.action != crate::protocol::IpcAction::LoadBatch {
+                    continue;
+                }
+                let cmd_epoch = cmd
+                    .payload
+                    .get("epoch")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let should_purge = match min_epoch {
+                    None => true,
+                    Some(min_ep) => cmd_epoch > 0 && cmd_epoch < min_ep,
+                };
+                if !should_purge {
+                    continue;
+                }
+                if let Some(rel) = cmd.payload.get("batch_file").and_then(|v| v.as_str()) {
+                    if !rel.contains("..") && rel.starts_with("batches/") {
+                        let _ = remove_file_with_retry(&self.root.join(rel));
+                    }
+                }
+                let _ = remove_file_with_retry(&path);
+                removed += 1;
+            }
+        }
+        if min_epoch.is_none() {
+            let _ = self.cleanup_batches();
+        }
+        Ok(removed)
+    }
 }
 
 fn parse_numbered_json_name(path: &Path, prefix: &str) -> Option<u64> {
@@ -1239,5 +1286,36 @@ mod tests {
             );
             assert!(cmd.validate().is_err(), "expected traversal rejection for {bad}");
         }
+    }
+
+    #[test]
+    fn purge_pending_load_batches_removes_only_stale_or_all() {
+        let tmp = TempDir::new("purge_stale_batches");
+        let mut mbox = Mailbox::open(&tmp.path).expect("open mailbox");
+        let ticks = vec![RawMqlTickWire::quote(1_730_000_000, 1_730_000_000_000, 1.10, 1.11)];
+        let rel_old = mbox.write_batch_attempt(2, 1, 1, &ticks).unwrap();
+        let rel_new = mbox.write_batch_attempt(5, 2, 1, &ticks).unwrap();
+        mbox.write_command(IpcCommand::new(
+            0, 1000, IpcAction::LoadBatch,
+            json!({ "symbol": "RPL_DJI30", "batch_file": rel_old, "seq": 1, "epoch": 2, "bulk": true }),
+        )).unwrap();
+        mbox.write_command(IpcCommand::new(
+            0, 1001, IpcAction::LoadBatch,
+            json!({ "symbol": "RPL_DJI30", "batch_file": rel_new, "seq": 2, "epoch": 5, "bulk": true }),
+        )).unwrap();
+        mbox.write_command(IpcCommand::new(
+            0, 1002, IpcAction::Ping, json!({}),
+        )).unwrap();
+
+        assert_eq!(mbox.purge_pending_load_batches(Some(5)).unwrap(), 1);
+        assert!(!mbox.root().join(&rel_old).exists());
+        assert!(mbox.root().join(&rel_new).exists());
+        assert!(mbox.cmds_dir().join("cmd_2.json").exists());
+        assert!(mbox.cmds_dir().join("cmd_3.json").exists());
+
+        assert_eq!(mbox.purge_pending_load_batches(None).unwrap(), 1);
+        assert!(!mbox.root().join(&rel_new).exists());
+        assert!(!mbox.cmds_dir().join("cmd_2.json").exists());
+        assert!(mbox.cmds_dir().join("cmd_3.json").exists(), "non-batch commands must stay");
     }
 }

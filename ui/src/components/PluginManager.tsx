@@ -460,12 +460,15 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search plugins or permissions..."
-            aria-label="Search plugins"
+            placeholder={t(lang, 'searchPluginsPlaceholder')}
+            aria-label={t(lang, 'searchPluginsPlaceholder')}
             className="h-8 w-56 px-3 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-xs text-[var(--cr-ink)] focus-visible:outline-none focus-visible:border-[var(--cr-ink)]"
           />
           <span className="text-xs text-[var(--cr-muted)] tabular-nums">
-            {plugins.filter((p) => p.enabled).length} enabled / {plugins.length} total
+            {t(lang, 'enabledOfTotal', {
+              enabled: plugins.filter((p) => p.enabled).length,
+              total: plugins.length,
+            })}
           </span>
           {governor && (
             <span
@@ -514,7 +517,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <PackagePlus size={13} />
-            <span>Install .mtdplug</span>
+            <span>{t(lang, 'installMtdplug')}</span>
           </button>
           <button
             type="button"
@@ -526,7 +529,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <Github size={13} />
-            <span>From GitHub</span>
+            <span>{t(lang, 'fromGithub')}</span>
           </button>
           <button
             type="button"
@@ -534,7 +537,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer"
           >
             <FolderPlus size={13} />
-            <span>Folder</span>
+            <span>{t(lang, 'folderBtn')}</span>
           </button>
         </div>
       </div>
@@ -644,7 +647,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       {plugins.length === 0 ? (
         <div className="flex-1 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] flex flex-col items-center justify-center p-8 text-center">
           <p className="text-sm font-medium text-[var(--cr-ink)] mb-1">
-            No plugins installed
+            {t(lang, 'noPluginsInstalled')}
           </p>
           <p className="text-xs text-[var(--cr-muted)] max-w-md mb-4">
             {t(lang, 'pureMicrokernelDesc')}
@@ -655,7 +658,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer transition-colors"
           >
             <FolderPlus size={14} />
-            <span>Install Plugin Folder</span>
+            <span>{t(lang, 'installPluginFolder')}</span>
           </button>
         </div>
       ) : (
@@ -824,7 +827,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                           )}
                           {selectedPlugin.usageGuide && (
                             <p className="text-[11px] text-[var(--cr-ink-secondary)] mt-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                              <strong>How to use:</strong> {selectedPlugin.usageGuide}
+                              <strong>{t(lang, 'howToUse')}</strong> {trPluginMeta(lang, selectedPlugin, 'usageGuide')}
                             </p>
                           )}
                         </div>
@@ -855,7 +858,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                                 onClick={() => onOpenPluginSettings(selectedPlugin.id, settingsUi.id)}
                                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] text-xs font-medium cursor-pointer"
                               >
-                                <span>Open Settings</span>
+                                <span>{t(lang, 'openSettingsBtn')}</span>
                                 <ArrowRight size={12} className={dir === 'rtl' ? 'rotate-180' : ''} />
                               </button>
                             );
@@ -867,7 +870,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                           className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer disabled:opacity-40"
                         >
                           <RefreshCw size={12} />
-                          <span>Reload</span>
+                          <span>{t(lang, 'reloadBtn')}</span>
                         </button>
                         <button
                           type="button"
@@ -876,7 +879,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                           className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-sl)] cursor-pointer"
                         >
                           <Trash2 size={12} />
-                          <span>Uninstall</span>
+                          <span>{t(lang, 'uninstallBtn')}</span>
                         </button>
                       </div>
                     </div>
@@ -904,7 +907,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                       return (
                         <div className="p-3 rounded-lg bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)] space-y-2">
                           <div className="text-[11px] font-medium text-[var(--cr-muted)]">
-                            Per-Save Visibility Matrix
+                            {t(lang, 'perSaveVisibility')}
                           </div>
                           <div className="flex flex-wrap gap-3">
                             {surfaces.map((surf) => (
@@ -967,10 +970,10 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
                     <div className="text-[11px] font-medium text-[var(--cr-muted)] mb-1">
-                      Provides Services
+                      {t(lang, 'providesServices')}
                     </div>
                     {selectedPlugin.provides.length === 0 ? (
-                      <span className="text-[var(--cr-subtle-ink)]">None</span>
+                      <span className="text-[var(--cr-subtle-ink)]">{t(lang, 'noneLabel')}</span>
                     ) : (
                       <div className="flex flex-wrap gap-1">
                         {selectedPlugin.provides.map((svc) => (
@@ -987,10 +990,10 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
                   <div>
                     <div className="text-[11px] font-medium text-[var(--cr-muted)] mb-1">
-                      Injected Dependencies (DAG)
+                      {t(lang, 'injectedDeps')}
                     </div>
                     {(selectedInspector?.injectStatus.length ?? 0) === 0 ? (
-                      <span className="text-[var(--cr-subtle-ink)]">None</span>
+                      <span className="text-[var(--cr-subtle-ink)]">{t(lang, 'noneLabel')}</span>
                     ) : (
                       <div className="flex flex-wrap gap-1">
                         {selectedInspector?.injectStatus.map((inj) => (
@@ -1015,7 +1018,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 {/* Permissions */}
                 <div>
                   <div className="text-[11px] font-medium text-[var(--cr-muted)] mb-1.5">
-                    Capabilities & Permissions
+                    {t(lang, 'capabilitiesPerms')}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedPlugin.permissions.map((perm) => {
@@ -1048,7 +1051,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                 <div className="flex-1 min-h-[120px] flex flex-col">
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-[11px] font-medium text-[var(--cr-muted)]">
-                      Console Output
+                      {t(lang, 'consoleOutput')}
                     </span>
                     <button
                       type="button"
@@ -1067,12 +1070,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                       }}
                       className="text-[11px] text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer"
                     >
-                      Clear Console
+                      {t(lang, 'clearConsole')}
                     </button>
                   </div>
                   <div className="flex-1 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] p-2.5 font-mono text-[11px] text-[var(--cr-ink-secondary)] overflow-y-auto space-y-1">
                     {visibleLogs.length === 0 ? (
-                      <div className="text-[var(--cr-subtle-ink)]">No console logs.</div>
+                      <div className="text-[var(--cr-subtle-ink)]">{t(lang, 'noConsoleLogs')}</div>
                     ) : (
                       visibleLogs.map((log, idx) => (
                         <div key={`${log.ts_ms}-${idx}`} className="flex gap-2">
@@ -1088,7 +1091,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
               </>
             ) : (
               <div className="text-xs text-[var(--cr-muted)]">
-                Select a plugin to inspect capabilities, heap usage, and logs.
+                {t(lang, 'selectPluginInspect')}
               </div>
             )}
           </div>

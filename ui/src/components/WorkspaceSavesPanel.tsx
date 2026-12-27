@@ -41,7 +41,7 @@ export const WorkspaceSavesPanel: React.FC<WorkspaceSavesPanelProps> = ({
       setPluginsCfg(cfg);
       if (st.activeSave) {
         const b = await ipc.workspaceListBackups(st.activeSave);
-        setBackups(b);
+        setBackups(Array.isArray(b) ? b : []);
       } else {
         setBackups([]);
       }
@@ -261,7 +261,7 @@ export const WorkspaceSavesPanel: React.FC<WorkspaceSavesPanelProps> = ({
               >
                 <div className="min-w-0">
                   <span className="font-semibold text-[var(--cr-ink)]">{s.name}</span>
-                  <span className="text-[11px] text-[var(--cr-muted)] font-mono ml-2">
+                  <span dir="ltr" className="text-[11px] text-[var(--cr-muted)] font-mono ms-2">
                     {s.backupCount} backups · {s.snapshotCount} PNGs · {s.checksumOk ? 'SHA OK' : 'CHECK FAIL'}
                   </span>
                 </div>

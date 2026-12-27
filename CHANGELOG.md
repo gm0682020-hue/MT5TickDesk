@@ -2,6 +2,20 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [3.0.2] - 2026-12-27
+
+### Fixed
+- **Immediate Backtest Chart Opening, Restart-Safe Epoch & Stale-Epoch Purge:** `replay_start_simulation` now purges stale queued `load_batch` commands/files from older epochs and sends `OpenChart` **immediately after `init_symbol`/`reset_symbol` and before dispatching warmup batches**, preventing multi-minute MT5 stalls behind zombie queues. `notify_mt5_init_symbol` reads MT5's live `current_epoch` and `last_applied_batch_seq` from `state.json` and advances the desktop `symbol_epoch`/`batch_seq` floor strictly above MT5, eliminating `stale epoch X < Y` rejections after restarting the desktop app while MT5 stays open. `MT5TickDesk.mq5` skips stale-epoch `load_batch` commands in `OnTimer()`, raises bulk catch-up throughput (`bulkProcessed < 8`), silences `set_scene` errors when no replay chart is open yet, and `OUTBOX_BULK_ACK_TIMEOUT_MS` increased to `45s`. Weekend `warmup=1..2` on Sunday/Monday now walks back to Friday's trading session so charts open with real prior candles.
+- **Dynamic FocusBar Auto-Sizing (Zero Clipping):** Added `window_fit_focus_size` command paired with a live `ResizeObserver` on `FocusBar` so the OS window height always matches its exact rendered DOM height across expanded, mini, speed-slider, help, RTL/FA, EN, and wrapped plugin rows. Widened expanded FocusBar to `660px`, mini dock to `492px`, and removed horizontal `overflow-x-auto` clipping.
+- **Compact / Mini FocusBar Speed Slider:** Enabled the playback speed trigger (`Time` vs `Ticks/sec` logarithmic slider + quick presets + step unit selector) directly inside the collapsed/mini FocusBar.
+- **Active-Backtest `Home` Navigation Guard:** Mid-backtest (`hasSession === true`), `StudioModal`'s top-left button now returns straight to `FocusBar` (**Back to Backtest** / **بازگشت به بکتست**) instead of exiting to `WorkspaceHome`. Leaving to Home moved into **Session & Bridge** behind an explicit inline confirmation (plus 2-click confirmation on the side-dock Home button).
+- **Full UI & Official Plugin Widget Audit:**
+  - `news-calendar`: Fixed High impact (`4`) silently clamped down to Medium (`3`) in watchlist rules, tightened word-boundary pill truncation, added dark-mode input/select colors, RTL-safe alignment, responsive horizontal table scrolling, `word-break` wrapping on long headlines, masked-actual tooltip, distinct impact level colors, and Persian `placeholder`/status translations.
+  - `quick-journal`: Fixed undefined `t("Delete")` `ReferenceError` inside trade edit/delete dialog, aligned exclusive/multi setup group checks, and improved RTL row layout.
+  - `jump-slots`: Spaced out `Next 12:00 (+1d)` label cleanly (with Persian regex update) and labeled the Slot Rules / Remove Slots sections.
+  - `export-center` & `multi-file-catalog`: Replaced fixed 4-column KPI grid with responsive `auto-fit`, fixed dark-mode inputs, RTL logical margins (`margin-inline-*`), long filename wrapping, and `placeholder` translation hooks.
+  - `StudioModal`, `PluginManager`, `DrawerPanel`, `DeclarativeSlot`, `DockToastWindow`, `WorkspaceSavesPanel`: Added Persian localization across remaining labels, compact pill/badge/toast `max-w` + `truncate` overflow guards, `WarmingUp` status label, `Array.isArray` guard on `workspaceListBackups`, `Repeat last setup` preserving `lastStartDate`, and responsive sidebar widths.
+
 ## [3.0.1] - 2026-12-27
 
 ### Fixed

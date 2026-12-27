@@ -432,6 +432,7 @@ pub fn run() {
             commands::journal_window_set_topmost,
             commands::journal_window_set_compact,
             commands::window_set_mode,
+            commands::window_fit_focus_size,
             commands::window_set_anchor,
             commands::window_set_topmost,
             commands::bridge_set_common_path,

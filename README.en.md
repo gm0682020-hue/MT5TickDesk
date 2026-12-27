@@ -7,7 +7,7 @@
 Free, offline **tick-by-tick chart replay & manual backtesting companion for MetaTrader 5** *(source-available core + MIT open-source plugin ecosystem)*  
 A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports **standard `.ctf` tick files (same Soft4FX format)**
 
-[![Version](https://img.shields.io/badge/release-v3.0.1-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
+[![Version](https://img.shields.io/badge/release-v3.0.2-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/gm0682020-hue/MT5TickDesk/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/gm0682020-hue/MT5TickDesk/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-2563eb?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![Plugins](https://img.shields.io/badge/official%20plugins-15%20MIT-16a34a?style=flat-square)](#3-official-plugins-15-free-mit-plugins)

@@ -180,8 +180,7 @@ export const DrawerPanel: React.FC<DrawerPanelProps> = ({
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-4 py-8 gap-3">
             <p className="text-xs text-[var(--cr-muted)] max-w-[240px]">
-              No drawer plugins active. Core tick replay works independently, or you can enable
-              journal and news plugins.
+              {t(lang, 'noDrawerPlugins')}
             </p>
             <button
               type="button"

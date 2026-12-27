@@ -159,8 +159,10 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
               : 'text-[var(--cr-ink-secondary)] bg-[var(--cr-surface-subtle)] border-[var(--cr-border)]';
       return (
         <span
-          title={node.title ? tr(node.title) : undefined}
-          className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums whitespace-nowrap ${toneClass}`}
+          title={node.title ? tr(node.title) : tr(node.text)}
+          className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums whitespace-nowrap ${
+            compact ? 'max-w-[180px] truncate' : ''
+          } ${toneClass}`}
         >
           {tr(node.text)}
         </span>
@@ -192,7 +194,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
       return (
         <button
           type="button"
-          title={node.title ? tr(node.title) : undefined}
+          title={node.title ? tr(node.title) : tr(node.label)}
           disabled={node.disabled}
           onClick={() =>
             onInteract({
@@ -202,10 +204,10 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
             })
           }
           className={`inline-flex items-center justify-center ${
-            compact ? 'h-7 px-2.5 text-xs' : 'h-8 px-2.5 text-xs'
+            compact ? 'h-7 px-2.5 text-xs max-w-[180px]' : 'h-8 px-2.5 text-xs'
           } rounded-lg border font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${variantClass}`}
         >
-          {tr(node.label)}
+          <span className={compact ? 'truncate' : ''}>{tr(node.label)}</span>
         </button>
       );
     }

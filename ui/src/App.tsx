@@ -443,7 +443,7 @@ export const App: React.FC = () => {
       const nextLayout = opts?.drawerLayout ?? drawerLayout;
       const nextBar = opts?.hasBarPlugins ?? hasBarPlugins;
       const nextSpeedOpen =
-        nextMode === 'FocusBar' && !nextCollapsed
+        nextMode === 'FocusBar'
           ? (opts?.speedPopoverOpen ?? speedMenuOpen)
           : false;
       const nextHelpOpen =
@@ -668,6 +668,37 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, snapshot.symbol, snapshot.state, speedMenuOpen, helpMenuOpen, handlePlayPause, handleStep]);
 
+  const fitRafRef = useRef<number | null>(null);
+  const lastFittedHeightRef = useRef<number>(0);
+  const handleFocusBarHeightChange = useCallback(
+    (height: number) => {
+      if (mode !== 'FocusBar') return;
+      const rounded = Math.ceil(height);
+      if (Math.abs(rounded - lastFittedHeightRef.current) < 2) return;
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+      }
+      fitRafRef.current = window.requestAnimationFrame(() => {
+        fitRafRef.current = null;
+        lastFittedHeightRef.current = rounded;
+        void ipc.windowFitFocusSize(rounded).catch(() => {});
+      });
+    },
+    [mode]
+  );
+
+  useEffect(() => {
+    lastFittedHeightRef.current = 0;
+  }, [mode, collapsed]);
+
+  useEffect(() => {
+    return () => {
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+      }
+    };
+  }, []);
+
   const openStudio = useCallback(
     (tab: StudioTabId = 'plugins') => {
       setStudioTab(tab);
@@ -724,9 +755,9 @@ export const App: React.FC = () => {
             onSpeedMenuOpenChange={(open) => {
               setSpeedMenuOpen(open);
               if (open) setHelpMenuOpen(false);
-              if (mode === 'FocusBar' && !collapsed) {
+              if (mode === 'FocusBar') {
                 void ipc.windowSetMode('FocusBar', {
-                  collapsed: false,
+                  collapsed,
                   drawerLayout,
                   hasBarPlugins,
                   speedPopoverOpen: open,
@@ -810,6 +841,7 @@ export const App: React.FC = () => {
             onToggleAnchor={() => void handleToggleAnchor()}
             onToggleTopmost={() => void handleToggleTopmost()}
             onOpenStudio={openStudio}
+            onContentHeightChange={handleFocusBarHeightChange}
           />
 
           {mode === 'FocusBarWithDrawer' && (

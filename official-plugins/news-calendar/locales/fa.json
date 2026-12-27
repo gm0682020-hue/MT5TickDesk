@@ -44,6 +44,10 @@
     "Event": "رویداد",
     "Act": "واقعی",
     "Fcst": "پیش‌بینی",
-    "Prev": "قبلی"
+    "Prev": "قبلی",
+    "cached": "ذخیره‌شده",
+    "Importing": "در حال وارد کردن",
+    "Ready": "آماده",
+    "Supports .bin (92,502 FF), FF JSON/XML/CSV, MT5 CSV, Investing, TE JSON, JBlanked, .ics, JSONL.": "پشتیبانی از ۱۲ فرمت شامل .bin (۹۲ هزار رویداد)، FF JSON/XML/CSV، MT5 CSV، Investing، TE JSON، JBlanked، .ics و JSONL."
   }
 }

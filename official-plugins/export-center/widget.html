@@ -27,7 +27,11 @@
       background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
       border: 1px solid var(--cr-border, #E5E7EB);
     }
-    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 10px; }
+    input[type="text"], input[type="number"] {
+      background: var(--cr-surface, #FFFFFF); color: var(--cr-ink, #111827);
+    }
+    input[type="text"]::placeholder, input[type="number"]::placeholder { color: var(--cr-muted, #6B7280); }
     .kpi {
       background: var(--cr-surface-inset, #F9FAFB); border: 1px solid var(--cr-border-soft, #F3F4F6);
       border-radius: 8px; padding: 10px;
@@ -101,7 +105,7 @@
       if (rListEl) {
         rListEl.innerHTML = defEntries.length === 0
           ? '<span class="muted">No defaults configured.</span>'
-          : defEntries.map(([k, v]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:8px;padding:2px 8px;border:1px solid var(--cr-border,#E5E7EB);border-radius:6px;" class="mono">${esc(k)}: ${esc(v)}R <button type="button" data-rm-def="${esc(k)}" style="border:none;background:transparent;cursor:pointer;color:var(--cr-muted,#6B7280);font-weight:700;">&times;</button></span>`).join("");
+          : defEntries.map(([k, v]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-inline-end:8px;padding:2px 8px;border:1px solid var(--cr-border,#E5E7EB);border-radius:6px;" class="mono">${esc(k)}: ${esc(v)}R <button type="button" data-rm-def="${esc(k)}" style="border:none;background:transparent;cursor:pointer;color:var(--cr-muted,#6B7280);font-weight:700;">&times;</button></span>`).join("");
         rListEl.querySelectorAll("[data-rm-def]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const next = { ...defMap };
@@ -178,6 +182,11 @@
           n.nodeValue = __crOrigText.get(n);
         }
       }
+      document.querySelectorAll("[placeholder]").forEach((el) => {
+        if (!el.dataset.crOrigPh) el.dataset.crOrigPh = el.getAttribute("placeholder") || "";
+        const ph = el.dataset.crOrigPh.trim();
+        el.setAttribute("placeholder", map[ph] || el.dataset.crOrigPh);
+      });
     }
 
     window.addEventListener("message", (ev) => {

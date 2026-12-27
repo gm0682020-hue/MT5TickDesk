@@ -71,10 +71,11 @@
     }
     .recent-wrap { margin-top: 7px; padding-top: 5px; border-top: 1px solid var(--cr-border-soft, #F3F4F6); }
     .trade-row {
-      display: grid; grid-template-columns: 38px 30px 1fr 24px; gap: 4px; align-items: center;
-      height: 22px; padding: 0 2px; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
+      display: grid; grid-template-columns: 40px minmax(30px, auto) 1fr minmax(26px, auto); gap: 4px; align-items: center;
+      min-height: 22px; padding: 2px 2px; border-bottom: 1px solid var(--cr-border-soft, #F3F4F6);
       cursor: pointer; font-size: 10px;
     }
+    .trade-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .trade-row:hover { background: var(--cr-surface-inset, #F9FAFB); }
     .out-TP { color: var(--cr-tp, #047857); font-weight: 600; }
     .out-SL { color: var(--cr-sl, #BE123C); font-weight: 600; }
@@ -245,10 +246,10 @@
           const outCls = sc.blindMode ? "" : `out-${esc(t.result)}`;
           const shortD = String(t.replay_date || "").length >= 10 ? String(t.replay_date).slice(5, 10) : esc(t.replay_date);
           return `<div class="trade-row" data-tid="${esc(t.id)}" title="${esc(t.replay_date)} — click to edit">
-            <span class="mono">${esc(shortD)}</span>
+            <span class="mono" dir="ltr">${esc(shortD)}</span>
             <span>${esc(t.direction)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc((t.setups || []).join(", ") || "-")}</span>
-            <span class="${outCls}" style="text-align:right;">${esc(t.result)}</span>
+            <span class="${outCls}" dir="ltr" style="text-align:end;">${esc(t.result)}</span>
           </div>`;
         }).join("");
         recEl.querySelectorAll(".trade-row").forEach((row) => {
@@ -263,7 +264,7 @@
       if (!tr) return;
       confirmDeletePending = false;
       const delBtn = document.getElementById("btnEditDel");
-      if (delBtn) delBtn.textContent = t("Delete");
+      if (delBtn) delBtn.textContent = __crTr("Delete");
       editDraft = { ...tr, setups: [...(tr.setups || [])], extra: { ...(tr.extra || {}) } };
       renderEditDialog();
       document.getElementById("editDlg").showModal();
@@ -278,11 +279,12 @@
       renderSeg(document.getElementById("editResSeg"), sc.outcomes, editDraft.result, (v) => { editDraft.result = v; renderEditDialog(); });
 
       const esEl = document.getElementById("editSetups");
-      esEl.innerHTML = sc.setupGroups.map((g, gi) =>
-        g.items.map((item) =>
-          `<label class="chk-row"><input type="checkbox" data-gi="${gi}" data-multi="${g.multi ? "1" : "0"}" value="${esc(item)}" ${editDraft.setups.includes(item) ? "checked" : ""} /><span>${esc(item)}</span></label>`
-        ).join("")
-      ).join("");
+      esEl.innerHTML = sc.setupGroups.map((g, gi) => {
+        const isMulti = !(g.selection === "exclusive" || g.selection === "single" || g.multi === false);
+        return g.items.map((item) =>
+          `<label class="chk-row"><input type="checkbox" data-gi="${gi}" data-multi="${isMulti ? "1" : "0"}" value="${esc(item)}" ${editDraft.setups.includes(item) ? "checked" : ""} /><span>${esc(item)}</span></label>`
+        ).join("");
+      }).join("");
       esEl.querySelectorAll("input").forEach((inp) => {
         inp.addEventListener("change", () => {
           const gi = Number(inp.getAttribute("data-gi"));
@@ -340,7 +342,7 @@
       if (!editDraft) return;
       if (!confirmDeletePending) {
         confirmDeletePending = true;
-        document.getElementById("btnEditDel").textContent = `${t("Delete")}?`;
+        document.getElementById("btnEditDel").textContent = `${__crTr("Delete")}?`;
         return;
       }
       confirmDeletePending = false;
@@ -427,6 +429,11 @@
     });
 
     const __crOrigText = new WeakMap();
+    let __crI18n = { lang: "en", dir: "ltr", strings: {} };
+    const __crTr = (s) => {
+      const m = __crI18n.strings;
+      return m && Object.prototype.hasOwnProperty.call(m, s) ? m[s] : s;
+    };
     function __crApplyI18n(lang, dir, strings) {
       document.documentElement.lang = lang || "en";
       document.documentElement.dir = dir || "ltr";
@@ -449,8 +456,6 @@
         el.setAttribute("placeholder", map[ph] || el.dataset.crOrigPh);
       });
     }
-    let __crI18n = { lang: "en", dir: "ltr", strings: {} };
-
     let lastDraftLevel = 0;
     window.addEventListener("message", (ev) => {
       const msg = ev.data;

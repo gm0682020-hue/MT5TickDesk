@@ -477,7 +477,7 @@ pub struct DynamicHotkeyEntry {
 
 pub const OUTBOX_MAX_RETRIES: u32 = 3;
 pub const OUTBOX_ACK_TIMEOUT_MS: u64 = 5_000;
-pub const OUTBOX_BULK_ACK_TIMEOUT_MS: u64 = 15_000;
+pub const OUTBOX_BULK_ACK_TIMEOUT_MS: u64 = 45_000;
 
 #[derive(Debug, Clone)]
 pub struct OutboxEntry {
@@ -805,6 +805,9 @@ impl AppShared {
                 *self.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *self.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.last_dispatched_ms.store(0, Ordering::SeqCst);
+                if let Some(mb) = self.mailbox.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let _ = mb.purge_pending_load_batches(Some(epoch));
+                }
                 if let Some(s) = sym {
                     if let Err(e) = self.send_ipc_command(
                         IpcAction::ResetSymbol,
@@ -1001,7 +1004,31 @@ impl AppShared {
     pub fn notify_mt5_init_symbol(&self, symbol: &str, digits: u8) -> Result<(), String> {
         let mt5_sym = mt5_symbol_name(symbol);
         let point = 10f64.powi(-(digits as i32));
-        let epoch = self.replay.lock().unwrap_or_else(|e| e.into_inner()).symbol_epoch();
+        // Strictly advance desktop symbol_epoch and batch_seq above MT5's live state.json floor
+        // so restarting the desktop app while MT5 stays open never triggers `stale epoch X < Y`.
+        let (hb_epoch_floor, hb_batch_floor) = {
+            let mut mb_guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mb) = mb_guard.as_mut() {
+                let _ = mb.read_heartbeat();
+                let hb = mb.last_heartbeat();
+                (
+                    hb.and_then(|h| h.current_epoch).unwrap_or(0).saturating_add(1),
+                    hb.and_then(|h| h.last_applied_batch_seq).unwrap_or(0).saturating_add(1),
+                )
+            } else {
+                (0, 0)
+            }
+        };
+        let epoch = {
+            let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
+            if hb_epoch_floor > 0 {
+                r.seed_symbol_epoch_floor(hb_epoch_floor);
+            }
+            if hb_batch_floor > 0 {
+                r.seed_batch_seq_floor(hb_batch_floor);
+            }
+            r.symbol_epoch()
+        };
         let payload = InitSymbolPayload {
             symbol: mt5_sym.clone(),
             digits: u32::from(digits),
@@ -1321,6 +1348,9 @@ impl AppShared {
         *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(mb) = self.mailbox.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = mb.purge_pending_load_batches(None);
+        }
 
         let snap = {
             let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());

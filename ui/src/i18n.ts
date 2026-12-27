@@ -212,6 +212,42 @@ const EN = {
   helpTzNews: 'Switch timezone / open news',
   helpSlidersBtn: 'Settings, Timezone, Plugins, Logs',
   helpHomeFolder: 'Switch pair, date, or .ctf',
+  backToBacktest: 'Back to Backtest',
+  loadingWarmup: 'Loading...',
+  confirmLeaveTitle: 'Leave active backtest?',
+  confirmLeaveDesc: 'Your active replay stays paused while you pick another session, or you can return directly to the Focus Bar.',
+  leaveToHome: 'Leave to Home',
+  stayInBacktest: 'Stay',
+  switchOrEndSession: 'Switch or End Session',
+  switchOrEndSessionDesc: 'Return to the start screen to open a different .ctf file or load another saved session.',
+  leaveBtnShort: 'Leave?',
+  autoLaunchHint: 'Auto-launch: attaching Expert Advisors -> MT5TickDesk in MT5 opens this companion automatically when Allow DLL imports is enabled in the EA Common tab.',
+  tzDesc: 'Projects raw UTC tick timestamps onto MT5 candles and Focus Bar clock (protected by Core 5310 monotonic guard).',
+  drawerLayoutDesc: 'Choose stacked panel or compact side dock layout.',
+  exportEmptyDesc: 'Enable the Export Center plugin in Plugins to generate HTML, CSV, Markdown, or JSON reports.',
+  licenseDesc: 'Personal, noncommercial use only for the core engine. Brokers, prop firms, companies, educators, and influencers may not use MT5TickDesk for advertising, promotion, bundling, white-labeling, or re-hosting. Share only via the official GitHub repository:',
+  searchPluginsPlaceholder: 'Search plugins or permissions...',
+  enabledOfTotal: '{enabled} enabled / {total} total',
+  noPluginsInstalled: 'No plugins installed',
+  installPluginFolder: 'Install Plugin Folder',
+  installMtdplug: 'Install .mtdplug',
+  fromGithub: 'From GitHub',
+  folderBtn: 'Folder',
+  openSettingsBtn: 'Open Settings',
+  reloadBtn: 'Reload',
+  uninstallBtn: 'Uninstall',
+  perSaveVisibility: 'Per-Save Visibility Matrix',
+  providesServices: 'Provides Services',
+  injectedDeps: 'Injected Dependencies (DAG)',
+  capabilitiesPerms: 'Capabilities & Permissions',
+  consoleOutput: 'Console Output',
+  clearConsole: 'Clear Console',
+  noConsoleLogs: 'No console logs.',
+  selectPluginInspect: 'Select a plugin to inspect capabilities, heap usage, and logs.',
+  howToUse: 'How to use:',
+  noneLabel: 'None',
+  noDrawerPlugins: 'No drawer plugins active. Core tick replay works independently, or you can enable journal and news plugins.',
+  inFlightWarmup: 'Loading warmup batches ({count} pending)',
 };
 
 const FA: Record<keyof typeof EN, string> = {
@@ -416,6 +452,42 @@ const FA: Record<keyof typeof EN, string> = {
   helpTzNews: 'تغییر منطقه زمانی / باز کردن اخبار',
   helpSlidersBtn: 'تنظیمات، منطقه زمانی، پلاگین‌ها، لاگ‌ها',
   helpHomeFolder: 'تغییر نماد، تاریخ یا فایل .ctf',
+  backToBacktest: 'بازگشت به بکتست',
+  loadingWarmup: 'در حال بارگذاری...',
+  confirmLeaveTitle: 'خروج از بکتست فعال؟',
+  confirmLeaveDesc: 'پخش فعلی متوقف می‌شود تا بتوانید سشن دیگری انتخاب کنید؛ یا می‌توانید به نوار کنترل برگردید.',
+  leaveToHome: 'خروج به صفحه اول',
+  stayInBacktest: 'ماندن',
+  switchOrEndSession: 'تغییر یا پایان سشن',
+  switchOrEndSessionDesc: 'برای باز کردن فایل .ctf جدید یا سشن ذخیره‌شده دیگر به صفحه اول بروید.',
+  leaveBtnShort: 'خروج؟',
+  autoLaunchHint: 'اجرای خودکار: با انداختن اکسپرت MT5TickDesk روی چارت متاتریدر (با تیک Allow DLL imports)، این برنامه به‌طور خودکار باز می‌شود.',
+  tzDesc: 'زمان خام UTC تیک‌ها را به ساعت کندل‌های متاتریدر و نوار کنترل تبدیل می‌کند (تحت محافظ ۵۳۱۰).',
+  drawerLayoutDesc: 'چیدمان کشوی پایین یا نوار کناری کوچک را انتخاب کنید.',
+  exportEmptyDesc: 'برای ساخت گزارش HTML، CSV، Markdown یا JSON، پلاگین Export Center را از بخش پلاگین‌ها فعال کنید.',
+  licenseDesc: 'استفاده از هسته اصلی فقط برای مصرف شخصی و غیرتجاری مجاز است. بروکرها، پراپ‌ها، شرکت‌ها و اینفلوئنسرها اجازه استفاده تبلیغاتی، فروش یا میزبانی مجدد ندارند. تنها راه مجاز معرفی، لینک مستقیم ریپوی رسمی گیت‌هاب است:',
+  searchPluginsPlaceholder: 'جستجوی پلاگین یا دسترسی...',
+  enabledOfTotal: '{enabled} فعال از {total}',
+  noPluginsInstalled: 'هیچ پلاگینی نصب نشده است',
+  installPluginFolder: 'نصب پوشه پلاگین',
+  installMtdplug: 'نصب فایل .mtdplug',
+  fromGithub: 'از گیت‌هاب',
+  folderBtn: 'پوشه',
+  openSettingsBtn: 'باز کردن تنظیمات',
+  reloadBtn: 'بارگذاری مجدد',
+  uninstallBtn: 'حذف نصب',
+  perSaveVisibility: 'ماتریس نمایش در این سشن',
+  providesServices: 'سرویس‌های ارائه‌شده',
+  injectedDeps: 'وابستگی‌ها (DAG)',
+  capabilitiesPerms: 'دسترسی‌ها و مجوزها',
+  consoleOutput: 'خروجی کنسول',
+  clearConsole: 'پاک کردن کنسول',
+  noConsoleLogs: 'لاگی ثبت نشده است.',
+  selectPluginInspect: 'یک پلاگین را انتخاب کنید تا دسترسی‌ها، مصرف حافظه و لاگ آن نمایش داده شود.',
+  howToUse: 'نحوه استفاده:',
+  noneLabel: 'ندارد',
+  noDrawerPlugins: 'هیچ پلاگین کشویی فعال نیست. هسته ری‌پلی مستقل کار می‌کند و می‌توانید پلاگین ژورنال یا اخبار را فعال کنید.',
+  inFlightWarmup: 'در حال بارگذاری کندل‌های تاریخچه ({count} دسته)',
 };
 
 export type I18nKey = keyof typeof EN;
@@ -586,10 +658,10 @@ export function trPlugin(lang: AppLang, pluginId: string, text: string | undefin
       return `${dict[stem]} (${countMatch[2]})`;
     }
   }
-  // Match jump button labels like "Next 12:00" or "Next 12:00+1"
-  const nextMatch = /^Next\s+(\d{1,2}:\d{2}(\+\d+)?)$/.exec(text);
+  // Match jump button labels like "Next 12:00", "Next 12:00 (+1d)", or "Next 12:00+1"
+  const nextMatch = /^Next\s+(\d{1,2}:\d{2}(?:\s*\(\+1d\)|\+\d+)?)$/.exec(text);
   if (nextMatch && Object.prototype.hasOwnProperty.call(dict, 'Next')) {
-    return `${dict['Next']} ${nextMatch[1]}`;
+    return `${dict['Next']} \u2066${nextMatch[1]}\u2069`;
   }
   // Match "Key: T" style chips
   const keyMatch = /^Key:\s*(.+)$/.exec(text);

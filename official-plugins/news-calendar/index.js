@@ -688,27 +688,34 @@ export default function apply(ctx) {
     return snap.start_day > 0 ? snap.start_day * 86400 : 0;
   };
 
+  const shortenNewsTitle = (title) => {
+    const cleaned = String(title || "")
+      .replace(/\bNon-Farm Employment Change\b/i, "NFP")
+      .replace(/\bEmployment Change\b/i, "Empl")
+      .replace(/\bUnemployment Rate\b/i, "Unemp")
+      .replace(/\bGoods Trade Balance\b/i, "Trade")
+      .replace(/\bFederal Funds Rate\b/i, "FOMC Rate")
+      .replace(/\bInterest Rate Decision\b/i, "Rate Dec")
+      .replace(/\bConsumer Price Index\b/i, "CPI")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length <= 16) return cleaned;
+    const cut = cleaned.slice(0, 16);
+    const sp = cut.lastIndexOf(" ");
+    return (sp >= 6 ? cut.slice(0, sp) : cut).replace(/[,:;.\-–—]+$/, "").trim();
+  };
+
   const renderPill = (upcoming) => {
-    const shortTitle = upcoming
-      ? upcoming.title
-          .replace(/\bEmployment Change\b/i, "NFP")
-          .replace(/\bUnemployment Rate\b/i, "Unemp")
-          .replace(/\bGoods Trade Balance\b/i, "Trade")
-          .replace(/\bFederal Funds Rate\b/i, "FOMC Rate")
-          .slice(0, 12)
-          .trim()
-      : "";
+    const shortTitle = upcoming ? shortenNewsTitle(upcoming.title) : "";
     ctx.ui.render("news-pill", {
       kind: "button",
       id: "news-next-pill",
       label: upcoming
         ? `${upcoming.currency} ${shortTitle} ${upcoming.chart_hms}`
-        : index
-          ? "News"
-          : "News",
+        : "News",
       title: upcoming
         ? `Upcoming news: ${upcoming.currency} ${upcoming.title} at ${upcoming.chart_hms} — click to open News schedule`
-        : "Click to open Economic News Calendar drawer",
+        : `Economic News Calendar (${index ? index.count : 0} cached events)`,
       variant: upcoming && upcoming.impact === "high" ? "primary" : "secondary",
       action: "open-news-drawer"
     });
@@ -1411,7 +1418,7 @@ export default function apply(ctx) {
             id: String(w.id || `w_${Date.now()}_${idx}`),
             keyword: String(w.keyword || "").trim().slice(0, 64),
             currency: String(w.currency || "ALL").trim().toUpperCase().slice(0, 8) || "ALL",
-            minImpact: Number.isFinite(imp) ? Math.max(0, Math.min(3, Math.trunc(imp))) : IMPACT.medium,
+            minImpact: Number.isFinite(imp) ? Math.max(0, Math.min(4, Math.trunc(imp))) : IMPACT.medium,
             color: safeColor
           };
         });
@@ -1422,7 +1429,7 @@ export default function apply(ctx) {
       const kw = String(msg.item.keyword || "").trim().slice(0, 64);
       const ccy = String(msg.item.currency || "ALL").trim().toUpperCase().slice(0, 8) || "ALL";
       const impRaw = Number(msg.item.minImpact ?? IMPACT.medium);
-      const minImpact = Number.isFinite(impRaw) ? Math.max(0, Math.min(3, Math.trunc(impRaw))) : IMPACT.medium;
+      const minImpact = Number.isFinite(impRaw) ? Math.max(0, Math.min(4, Math.trunc(impRaw))) : IMPACT.medium;
       if (!kw && ccy === "ALL" && minImpact === 0) {
         ctx.notice("Enter a keyword, currency, or impact filter");
         return;

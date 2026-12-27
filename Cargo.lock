@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-bridge"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-core"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-plugins"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-tauri"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "chrono",
  "cleanreplay-bridge",

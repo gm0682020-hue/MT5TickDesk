@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   BookOpen,
@@ -104,6 +104,7 @@ interface FocusBarProps {
   onToggleAnchor: () => void;
   onToggleTopmost: () => void;
   onOpenStudio: (tab?: StudioTabId) => void;
+  onContentHeightChange?: (height: number) => void;
 }
 
 export const FocusBar: React.FC<FocusBarProps> = ({
@@ -150,12 +151,37 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   onToggleAnchor,
   onToggleTopmost,
   onOpenStudio,
+  onContentHeightChange,
 }) => {
   const uiLang = langProp || appSettings?.language || 'en';
   const uiDir = dirProp ?? resolveLocaleDir(uiLang, plugins);
   const [stepIndex, setStepIndex] = useState(0);
+  const [confirmLeaveDock, setConfirmLeaveDock] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const speedMode: 'time' | 'ticks' = snapshot.speed_mode === 'ticks' ? 'ticks' : 'time';
   const speedValue = snapshot.speed_value ?? snapshot.speed;
+
+  // Report live rendered DOM height so Tauri auto-fits the FocusBar OS window with zero clipping
+  useEffect(() => {
+    if (!onContentHeightChange) return;
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) onContentHeightChange(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [onContentHeightChange, collapsed, isDock, speedMenuOpen, helpMenuOpen, toastText, outboxError, plugins]);
+
+  useEffect(() => {
+    if (!confirmLeaveDock) return;
+    const timer = window.setTimeout(() => setConfirmLeaveDock(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmLeaveDock]);
 
   useEffect(() => {
     if (!speedMenuOpen && !helpMenuOpen) return;
@@ -174,11 +200,17 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   const isBridgeStale = hasSource && bridgeStatus.status !== 'Connected';
   const activeStep = STEP_MODES[stepIndex];
   const rawClockText = formatClockHms(snapshot.chart_ms, snapshot.utc_sec);
-  const clockText = hasSource && rawClockText === '--:--:--' ? t(uiLang, 'ready') : rawClockText;
+  const isWarming = snapshot.state === 'WarmingUp';
+  const clockText = isWarming
+    ? t(uiLang, 'loadingWarmup')
+    : hasSource && rawClockText === '--:--:--'
+      ? t(uiLang, 'ready')
+      : rawClockText;
   const fullIso = formatIsoDateTime(snapshot.chart_ms, snapshot.utc_sec);
   const shortDate = fullIso.length >= 10 && /^\d{4}-/.test(fullIso) ? fullIso.slice(5, 10) : '';
-  const dateClockText =
-    hasSource && rawClockText === '--:--:--'
+  const dateClockText = isWarming
+    ? t(uiLang, 'loadingWarmup')
+    : hasSource && rawClockText === '--:--:--'
       ? t(uiLang, 'ready')
       : shortDate
         ? `${shortDate} ${clockText}`
@@ -224,7 +256,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
         id="cr-speed-tray"
         className="w-full px-2.5 py-2 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] space-y-2"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="inline-flex bg-[var(--cr-surface-subtle)] p-0.5 rounded-md">
             <button
               type="button"
@@ -457,18 +489,19 @@ export const FocusBar: React.FC<FocusBarProps> = ({
     const radius = dockPreset?.radiusPx ?? 12;
     return (
       <div
+        ref={rootRef}
         dir="ltr"
         role="toolbar"
         aria-label={t(uiLang, 'focusBarMini')}
-        className="w-full flex flex-col bg-[var(--cr-surface)] border border-[var(--cr-border)] select-none overflow-hidden shadow-sm"
+        className="w-full flex flex-col shrink-0 bg-[var(--cr-surface)] border border-[var(--cr-border)] select-none overflow-hidden shadow-sm"
         style={{
           borderRadius: `${radius}px`,
           opacity: dockPreset?.opacity ?? 0.98,
         }}
       >
         <div className="w-full flex items-stretch" style={{ minHeight: `${minH}px` }}>
-          <div className="flex-1 min-w-0 px-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex-1 min-w-0 px-2.5 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               <div
                 data-tauri-drag-region
                 className="w-1.5 h-5 rounded-sm bg-[var(--cr-border)] hover:bg-[var(--cr-border-hover)] cursor-grab shrink-0"
@@ -486,9 +519,11 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                 {isPlaying ? <Pause size={iconSz} /> : <Play size={iconSz} />}
               </button>
 
+              {renderSpeedTrigger()}
+
               <span
                 title={fullIso}
-                className={`font-mono text-[14px] font-semibold tabular-nums shrink-0 whitespace-nowrap ${
+                className={`font-mono text-[13px] font-semibold tabular-nums truncate ${
                   isBridgeStale ? 'text-[var(--cr-muted)] italic' : 'text-[var(--cr-ink)]'
                 }`}
               >
@@ -544,6 +579,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
           </div>
           {renderNewsEdgeStripe()}
         </div>
+        {renderSpeedTray()}
         {renderJournalRail()}
       </div>
     );
@@ -552,6 +588,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
   if (isDock) {
     return (
       <div
+        ref={rootRef}
         dir="ltr"
         role="toolbar"
         aria-label={t(uiLang, 'focusBarDock')}
@@ -599,8 +636,24 @@ export const FocusBar: React.FC<FocusBarProps> = ({
 
         <div className="h-6 pt-0.5 border-t border-[var(--cr-border-soft)] w-full flex items-center justify-between gap-1">
           <div className="flex items-center gap-0.5">
-            <button type="button" onClick={onOpenHome} title="Home / Switch Symbol" className="h-5 w-5 rounded hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer text-[var(--cr-ink-secondary)]">
-              <Home size={11} />
+            <button
+              type="button"
+              onClick={() => {
+                if (hasSource && !confirmLeaveDock) {
+                  setConfirmLeaveDock(true);
+                  return;
+                }
+                setConfirmLeaveDock(false);
+                onOpenHome();
+              }}
+              title={hasSource ? t(uiLang, 'switchOrEndSession') : 'Home / Switch Symbol'}
+              className={`h-5 rounded inline-flex items-center justify-center cursor-pointer ${
+                confirmLeaveDock
+                  ? 'px-1.5 bg-[var(--cr-sl-bg)] text-[var(--cr-sl)] text-[10px] font-semibold'
+                  : 'w-5 hover:bg-[var(--cr-surface-subtle)] text-[var(--cr-ink-secondary)]'
+              }`}
+            >
+              {confirmLeaveDock ? t(uiLang, 'leaveBtnShort') : <Home size={11} />}
             </button>
             <button type="button" onClick={onToggleCornerJournal} title="Pop out corner Journal" className="h-5 w-5 rounded hover:bg-[var(--cr-surface-subtle)] inline-flex items-center justify-center cursor-pointer text-[var(--cr-ink-secondary)]">
               <BookOpen size={11} />
@@ -650,6 +703,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
 
   return (
     <div
+      ref={rootRef}
       dir="ltr"
       role="toolbar"
       aria-label={t(uiLang, 'focusBar')}
@@ -703,7 +757,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
               className="flex items-center gap-2 px-2.5 h-8 rounded-lg bg-[var(--cr-surface-subtle)] min-w-0 shrink-0"
             >
               {snapshot.symbol && (
-                <span className="text-xs font-bold text-[var(--cr-ink-secondary)] tracking-tight whitespace-nowrap">
+                <span className="text-xs font-bold text-[var(--cr-ink-secondary)] tracking-tight whitespace-nowrap truncate max-w-[110px]">
                   {snapshot.symbol}
                 </span>
               )}
@@ -763,10 +817,10 @@ export const FocusBar: React.FC<FocusBarProps> = ({
             </div>
           </div>
 
-          {/* Row 2: Action Strip — wraps cleanly on narrow dock widths so WebView trade/plugin buttons are NEVER clipped */}
+          {/* Row 2: Action Strip — wraps cleanly on any dock width; ResizeObserver fits OS window height so nothing is EVER clipped */}
           {(hasBarPluginWidgets || toastText || outboxError || appSettings?.showBarModeToggle || appSettings?.autoPauseEnabled) && (
-            <div className="min-h-9 py-1 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex flex-wrap items-center justify-between gap-1.5 overflow-x-auto">
-              <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            <div className="min-h-9 py-1.5 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
                 <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} lang={uiLang} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
                 {appSettings?.showBarModeToggle && (
@@ -788,7 +842,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {outboxError && onRetryOutbox && (
                   <button
                     type="button"

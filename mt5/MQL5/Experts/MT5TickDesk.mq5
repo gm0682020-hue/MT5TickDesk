@@ -13,7 +13,7 @@
 
 #define CR_LOG_FILE      "CleanReplay\\mt5_bridge.log"
 #define CR_LOG_PREV_FILE "CleanReplay\\mt5_bridge.prev.log"
-#define CR_EA_VERSION    "3.0.1"
+#define CR_EA_VERSION    "3.0.2"
 
 #import "shell32.dll"
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);
@@ -1143,6 +1143,8 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       ChartSetInteger(cid, CHART_BRING_TO_TOP, true);
       ChartRedraw(cid);
       CrTrackChart(cid, sym, tf);
+      if(StringLen(g_active_symbol) == 0)
+         g_active_symbol = sym;
 
       int m1Bars = Bars(sym, PERIOD_M1);
       string ackP = StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"helper_attached\":%s,\"m1_bars\":%d}",
@@ -1571,7 +1573,9 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          }
          if(appliedCharts == 0)
          {
-            CrEmitError(cmdSeq, action, -1, "no active replay chart");
+            // No active replay chart yet (e.g. WorkspaceHome before starting session):
+            // acknowledge silently instead of spamming ERROR events.
+            CrEmitEvt(cmdSeq, "ack", StringFormat("{\"namespace\":\"%s\",\"chart_id\":0,\"charts\":0,\"deferred\":true}", CrJsonEscape(ns)));
             return;
          }
          cid = g_charts[0].chart_id;
@@ -2383,7 +2387,7 @@ void OnTimer()
    int processed = 0;
    int bulkProcessed = 0;
    int totalCmds = ArraySize(cmds);
-   for(int ci = 0; ci < totalCmds && processed < 16 && bulkProcessed < 4; ci++)
+   for(int ci = 0; ci < totalCmds && processed < 16 && bulkProcessed < 8; ci++)
    {
       string cmdPath = cmds[ci].rel_path;
       long cmdSeq = cmds[ci].seq;
@@ -2414,9 +2418,35 @@ void OnTimer()
       else
       {
          string pObj = "{}";
+         string actName = "";
          bool isBulk = false;
+         bool isStaleBatch = false;
+         CrJsonGetString(cmdJson, "action", actName, "");
          if(CrJsonGetObject(cmdJson, "payload", pObj))
+         {
             CrJsonGetBool(pObj, "bulk", isBulk, false);
+            if(actName == "load_batch")
+            {
+               long rawEp = 0;
+               CrJsonGetLong(pObj, "epoch", rawEp, 0);
+               if(rawEp > 0 && g_current_epoch > 0 && (ulong)rawEp < g_current_epoch)
+               {
+                  string staleFile = "";
+                  string relStale = "";
+                  CrJsonGetString(pObj, "batch_file", staleFile, "");
+                  if(StringLen(staleFile) > 0 && CrNormalizeRelPath(staleFile, "batches", relStale))
+                     FileDelete(relStale, FILE_COMMON);
+                  isStaleBatch = true;
+               }
+            }
+         }
+         if(isStaleBatch)
+         {
+            FileDelete(cmdPath, FILE_COMMON);
+            g_last_cmd_seq = cmdSeq;
+            CrLogBridge("INFO", StringFormat("Skipped stale-epoch load_batch cmd_seq=%I64d (cur_epoch=%I64u)", cmdSeq, g_current_epoch));
+            continue;
+         }
          if(isBulk)
             bulkProcessed++;
          CrDispatchCommand(cmdJson, cmdSeq);

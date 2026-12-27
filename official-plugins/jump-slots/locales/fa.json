@@ -22,6 +22,8 @@
     "Configure 0, 1, 2, 3, or 4+ daily session times. Removing all slots hides Next unless '+1 day fallback' is checked.": "می‌توانید ۰ تا چند ساعت روزانه تنظیم کنید. اگر همه را حذف کنید دکمه بعدی مخفی می‌شود، مگر تیک «پرش به روز بعد» فعال باشد.",
     "Jump to Next Slot": "پرش به اسلات بعدی",
     "Remove": "حذف",
+    "Slot Rules": "قوانین اسلات‌ها",
+    "Remove Slots": "حذف اسلات‌ها",
     "When 0 slots configured, make Next jump +1 day (same time)": "وقتی هیچ ساعتی تنظیم نیست، دکمه بعدی به فردا همین ساعت بپرد"
   }
 }

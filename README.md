@@ -7,7 +7,7 @@
 نرم‌افزار رایگان و آفلاین برای **بک‌تست و ریپلی تیک‌به‌تیک چارت داخل خود MetaTrader 5** *(هسته با سورس در دسترس + اکوسیستم پلاگین متن‌باز MIT)*  
 جایگزین ساده، سریع و مدرن برای Soft4FX و MT5 Simulator — با پشتیبانی مستقیم از **فایل‌های استاندارد `.ctf` (همان دیتای Soft4FX)**
 
-[![Version](https://img.shields.io/badge/release-v3.0.1-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
+[![Version](https://img.shields.io/badge/release-v3.0.2-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/gm0682020-hue/MT5TickDesk/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/gm0682020-hue/MT5TickDesk/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-2563eb?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![Plugins](https://img.shields.io/badge/official%20plugins-15%20MIT-16a34a?style=flat-square)](#۳-پلاگین‌های-رسمی-۱۵-پلاگین-رایگان-با-لایسنس-mit)
