@@ -13,6 +13,7 @@
     "ui:slots"
   ],
   "activation": [
+    "onStartup",
     "onSessionOpen",
     "onSlot:status.pills",
     "onSlot:settings.tabs"

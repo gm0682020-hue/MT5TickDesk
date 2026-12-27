@@ -105,7 +105,10 @@ export default function apply(ctx) {
 
       const shouldDrawVline =
         state === "ArmedVisible" && (m.style === "vline" || m.style === "both");
-      const targetChartSec = dateIsoAtTodChartSec(cur.date_iso, targetTodSec);
+      // If hide window wraps past midnight and we are on the prior evening, target line is tomorrow!
+      const rawBase = dateIsoAtTodChartSec(cur.date_iso, targetTodSec);
+      const targetChartSec =
+        hideStartSec < 0 && targetTodSec < curTodSec ? rawBase + 86400 : rawBase;
 
       if (shouldDrawVline) {
         if (activeVlines.get(m.id) !== targetChartSec) {
@@ -130,18 +133,25 @@ export default function apply(ctx) {
       }
 
       if (state === "ArmedVisible" && (m.style === "badge" || m.style === "both")) {
+        const deltaSec =
+          targetTodSec >= curTodSec ? targetTodSec - curTodSec : 86400 - curTodSec + targetTodSec;
         visibleBadges.push({
           kind: "badge",
           id: `mk-${m.id}`,
-          text: `Mark ${m.label || m.time} · ${formatCountdown(targetTodSec - curTodSec)}`,
+          text: `Mark ${m.label || m.time} · ${formatCountdown(deltaSec)}`,
           title: `Target vertical line at ${m.time} (hides ${m.hideMinutesBefore}m before target; never pauses replay)`,
           tone: "warning"
         });
       }
     }
 
-    // Target markers draw directly on MT5 chart and configure inside Settings (no dock clutter).
-    void visibleBadges;
+    ctx.ui.render("marker-pill", {
+      kind: "stack",
+      id: "mk-pills",
+      direction: "row",
+      gap: 4,
+      children: visibleBadges
+    });
   };
 
   const renderSettings = () => {

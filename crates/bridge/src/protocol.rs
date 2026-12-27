@@ -350,6 +350,8 @@ pub struct ImportDrawingsPayload {
 pub struct SaveTemplatePayload {
     pub chart_id: i64,
     pub tpl_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart_tf: Option<String>,
 }
 
 /// Payload for `IpcAction::ApplyTemplate`.
@@ -357,6 +359,8 @@ pub struct SaveTemplatePayload {
 pub struct ApplyTemplatePayload {
     pub chart_id: i64,
     pub tpl_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart_tf: Option<String>,
 }
 
 /// Payload for `IpcAction::CaptureScreenshot`.

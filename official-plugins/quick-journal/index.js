@@ -134,6 +134,7 @@ export default function apply(ctx) {
     ctx.storage.set("nextSeq", nextSeq);
   };
 
+  let lastReplayDate = "";
   const getReplayDate = () => {
     const snap = ctx.replay.state();
     const utcSec =
@@ -147,7 +148,11 @@ export default function apply(ctx) {
     if (tz && typeof tz.formatChartDate === "function") {
       return tz.formatChartDate(utcSec);
     }
-    return ctx.tz.convert(utcSec, "NY_CLOSE_EET").date_iso;
+    // Use chart_ms computed by Core's active timezone projector when timezone-presets is off!
+    if (snap && Number(snap.chart_ms) > 0) {
+      return new Date(Math.floor(Number(snap.chart_ms))).toISOString().slice(0, 10);
+    }
+    return ctx.tz.convert(utcSec, "UTC").date_iso;
   };
 
   const buildRailPayload = () => {
@@ -698,9 +703,25 @@ export default function apply(ctx) {
     pushLiveView();
   });
 
-  ctx.on("tick.batch", () => { renderToggle(); pushLiveView(); });
-  ctx.on("replay.state", () => { renderToggle(); pushLiveView(); });
-  ctx.on("timezone.changed", () => { renderToggle(); pushLiveView(); });
+  // Only push iframe updates when replay date actually changes — prevents 15Hz DOM wipes while user types notes!
+  ctx.on("tick.batch", () => {
+    const curDate = getReplayDate();
+    if (curDate !== lastReplayDate) {
+      lastReplayDate = curDate;
+      renderToggle();
+      pushLiveView();
+    }
+  });
+  ctx.on("replay.state", () => {
+    lastReplayDate = getReplayDate();
+    renderToggle();
+    pushLiveView();
+  });
+  ctx.on("timezone.changed", () => {
+    lastReplayDate = getReplayDate();
+    renderToggle();
+    pushLiveView();
+  });
 
   ctx.filter("session.collect", (snap) => {
     snap.plugins[ctx.pluginId] = { schema, trades, nextSeq };
@@ -727,23 +748,28 @@ export default function apply(ctx) {
     }
   });
 
-  ctx.filter("export.collect", (payload) => {
-    payload.trades = trades;
-    payload.sections.push({
-      pluginId: ctx.pluginId,
-      title: "Journal Trades",
-      kind: "table",
-      data: trades.map((t) => ({
-        seq: t.seq,
-        replay_date: t.replay_date,
-        symbol: t.symbol,
-        direction: t.direction,
-        setups: (t.setups || []).join(", "),
-        result: t.result
-      }))
-    });
-    return payload;
-  });
+  ctx.filter(
+    "export.collect",
+    (payload) => {
+      payload.trades = trades;
+      payload.sections.push({
+        pluginId: ctx.pluginId,
+        title: "Journal Trades",
+        kind: "table",
+        data: trades.map((t) => ({
+          seq: t.seq,
+          replay_date: t.replay_date,
+          symbol: t.symbol,
+          direction: t.direction,
+          setups: (t.setups || []).join(", "),
+          result: t.result,
+          origin: t.origin || "manual"
+        }))
+      });
+      return payload;
+    },
+    { priority: 10 }
+  );
 
   ctx.effect(() => {
     registerDynamicHotkeys();

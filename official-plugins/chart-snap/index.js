@@ -71,7 +71,14 @@ export default function apply(ctx) {
   };
 
   const registerHk = () => {
-    if (ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
+    if (!ctx.hotkeys) return;
+    if (!String(hotkey || "").trim()) {
+      if (typeof ctx.hotkeys.unregister === "function") {
+        ctx.hotkeys.unregister("chart-snap.capture");
+      }
+      return;
+    }
+    if (typeof ctx.hotkeys.register === "function") {
       ctx.hotkeys.register({
         id: "chart-snap.capture",
         label: "Capture Chart Snapshot (PNG)",
@@ -131,6 +138,9 @@ export default function apply(ctx) {
 
     const baseCtx = { snapId: fname, symbol: sym, tf: chartTf, simUtc, reason: reason || "manual" };
     const contribMeta = collectContributions(baseCtx);
+    try {
+      ctx.emit("snap.captureMeta", baseCtx);
+    } catch (_) {}
     const sidecar = {
       schemaVersion: 2,
       snapId: fname,
@@ -172,30 +182,39 @@ export default function apply(ctx) {
     persist();
     renderUi();
     ctx.notice(`Saved PNG snapshot: ${fname}.png`);
-    return sidecar;
+    return gateBlind(sidecar, blindMode);
+  };
+
+  const redactDeep = (val) => {
+    if (Array.isArray(val)) {
+      return val.filter((item) => !(item && typeof item === "object" && item.visibility === "spoiler")).map(redactDeep);
+    }
+    if (val && typeof val === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v && typeof v === "object" && v.visibility === "spoiler") continue;
+        out[k] = redactDeep(v);
+      }
+      return out;
+    }
+    return val;
   };
 
   const gateBlind = (sidecar, forceBlind) => {
     if (!sidecar) return null;
     const useBlind = forceBlind === undefined ? blindMode : Boolean(forceBlind);
     if (!useBlind) return sidecar;
-    const cleanContribs = {};
-    for (const [k, v] of Object.entries(sidecar.contributions || {})) {
-      if (v && v.visibility === "spoiler") continue;
-      cleanContribs[k] = v;
-    }
-    const cleanAtt = (sidecar.attachments || []).filter((a) => !a || a.visibility !== "spoiler");
     const aliasSym = (sidecar.blind_ctx && sidecar.blind_ctx.aliasSymbol) || "PAIR-?";
     const aliasTime = (sidecar.blind_ctx && sidecar.blind_ctx.aliasTime) || "T+?";
     return {
       schemaVersion: sidecar.schemaVersion || 2,
       snapId: `${aliasSym}_${aliasTime}`,
       symbol: aliasSym,
-      tf: sidecar.tf,
+      tf: "MASKED",
       simUtc: 0,
       reason: "blind",
-      contributions: cleanContribs,
-      attachments: cleanAtt,
+      contributions: redactDeep(sidecar.contributions || {}),
+      attachments: redactDeep(sidecar.attachments || []),
       blindMasked: true
     };
   };
@@ -273,20 +292,28 @@ export default function apply(ctx) {
   ctx.provide("snap@1", {
     capture: (reason, extraMeta) => captureSnap(reason || "service", extraMeta),
     registerContributor: (id, fn) => {
-      if (id && typeof fn === "function") contributors.set(String(id), fn);
-      return true;
+      if (id && typeof fn === "function") {
+        const key = String(id);
+        contributors.set(key, fn);
+        return () => contributors.delete(key);
+      }
+      return null;
     },
     attachMeta: (snapId, meta) => {
-      const existing = ctx.workspace.readSnapshotMeta
-        ? ctx.workspace.readSnapshotMeta(snapId)
-        : null;
-      if (!existing) return false;
-      existing.attachments = Array.isArray(existing.attachments) ? existing.attachments : [];
-      existing.attachments.push(meta);
-      if (ctx.workspace.saveSnapshotMeta) {
-        ctx.workspace.saveSnapshotMeta(snapId, existing);
+      try {
+        const existing = ctx.workspace.readSnapshotMeta
+          ? ctx.workspace.readSnapshotMeta(snapId)
+          : null;
+        if (!existing) return false;
+        existing.attachments = Array.isArray(existing.attachments) ? existing.attachments : [];
+        existing.attachments.push(meta);
+        if (ctx.workspace.saveSnapshotMeta) {
+          ctx.workspace.saveSnapshotMeta(snapId, existing);
+        }
+        return true;
+      } catch (_) {
+        return false;
       }
-      return true;
     },
     getSnap: (snapId, opts) => {
       const meta = ctx.workspace.readSnapshotMeta
@@ -301,6 +328,36 @@ export default function apply(ctx) {
         return gateBlind(meta || e, useBlind);
       });
     }
+  });
+
+  ctx.on("workspace.saveChanged", () => {
+    try {
+      const files = ctx.workspace.listSnapshots ? ctx.workspace.listSnapshots() : [];
+      if (Array.isArray(files)) {
+        const known = new Set(files.map((f) => String(f).replace(/\.png$/i, "")));
+        snapIndex = snapIndex.filter((e) => known.has(e.id));
+        persist();
+        renderUi();
+      }
+    } catch (_) {}
+  });
+
+  ctx.filter("export.collect", (payload) => {
+    if (!payload || !Array.isArray(payload.sections) || snapIndex.length === 0) return payload;
+    payload.sections.push({
+      pluginId: ctx.pluginId,
+      title: "Chart Snapshots",
+      kind: "cards",
+      data: snapIndex.map((e) => ({
+        id: e.id,
+        label: e.id,
+        symbol: e.symbol,
+        tf: e.tf,
+        replay_date: e.simUtc > 0 ? new Date(e.simUtc * 1000).toISOString().slice(0, 10) : "",
+        path: e.path
+      }))
+    });
+    return payload;
   });
 
   ctx.command("chart-snap.capture", () => captureSnap("manual"));

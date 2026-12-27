@@ -45,6 +45,16 @@
         "id": "hotkeys.step-bar",
         "title": "Step +1 Bar (M5)",
         "defaultHotkey": "Shift+."
+      },
+      {
+        "id": "hotkeys.speed-up",
+        "title": "Speed Up Replay",
+        "defaultHotkey": "]"
+      },
+      {
+        "id": "hotkeys.speed-down",
+        "title": "Slow Down Replay",
+        "defaultHotkey": "["
       }
     ],
     "ui": [

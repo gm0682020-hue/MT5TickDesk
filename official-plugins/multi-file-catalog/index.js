@@ -9,15 +9,15 @@ function dayToIso(day) {
 
 function normalizeSymbol(name) {
   const baseName = String(name || "SYMBOL").split(/[\\/]/).pop() || "SYMBOL";
-  const stem = baseName.replace(/\.ctf$/i, "");
-  const stripped = stem.replace(/^sim_ticks_/i, "").replace(/^ticks_/i, "");
-  const idx = stripped.lastIndexOf("_");
-  if (idx > 0) {
-    const base = stripped.slice(0, idx);
-    const suffix = stripped.slice(idx + 1);
-    if (/^\d+$/.test(suffix) || /^part/i.test(suffix)) {
-      return base;
-    }
+  let stripped = baseName
+    .replace(/\.ctf$/i, "")
+    .replace(/^sim_ticks_/i, "")
+    .replace(/^ticks_/i, "");
+  // Strip trailing part/date/numeric suffixes (e.g. _20200101_20241231, _2020-2024, _part1, _2)
+  for (let i = 0; i < 3; i++) {
+    const next = stripped.replace(/_(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{4}|\d+|part\d*)$/i, "");
+    if (next === stripped || !next) break;
+    stripped = next;
   }
   return stripped || "SYMBOL";
 }
@@ -153,11 +153,12 @@ export default function apply(ctx) {
   let lastError = null;
 
   const persistMeta = () => {
-    // Strip transient fileTokens if needed? Keep descriptors for session metadata only.
+    // Keep fileToken (persisted via Rust fs-grants.json) so stitched catalogs survive restarts!
     ctx.storage.set(
       "files",
       files.map((f) => ({
         name: f.name,
+        fileToken: f.fileToken || null,
         symbol: f.symbol,
         startDay: f.startDay,
         endDay: f.endDay,
@@ -204,16 +205,23 @@ export default function apply(ctx) {
       activeDisposer();
       activeDisposer = null;
     }
-    activeDisposer = ctx.kernel.registerDataProvider({
-      symbol: entry.symbol,
-      digits: entry.digits,
-      segments: entry.segments.map((s) => ({
-        fileToken: s.fileToken,
-        fromDay: s.fromDay,
-        toDay: s.toDay,
-        digits: s.digits
-      }))
-    });
+    try {
+      activeDisposer = ctx.kernel.registerDataProvider({
+        symbol: entry.symbol,
+        digits: entry.digits,
+        segments: entry.segments.map((s) => ({
+          fileToken: s.fileToken,
+          fromDay: s.fromDay,
+          toDay: s.toDay,
+          digits: s.digits
+        }))
+      });
+    } catch (err) {
+      lastError = `Failed to register provider for ${entry.symbol}: ${err && err.message ? err.message : err}`;
+      ctx.notice(lastError);
+      pushWidgetState();
+      return false;
+    }
     activeSymbol = entry.symbol;
     lastError = null;
     persistMeta();

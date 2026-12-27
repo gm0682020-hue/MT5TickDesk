@@ -185,11 +185,39 @@ export default function apply(ctx) {
   };
 
   const render = () => {
-    const rows = Object.entries(bindings).map(([k, v]) => ({
-      id: k,
-      cells: [k, selectedAction === k ? `${v} (editing)` : String(v)],
-      action: "select-binding"
-    }));
+    const comboOwners = new Map();
+    for (const [k, v] of Object.entries(bindings)) {
+      const norm = normalizeCombo(v);
+      if (!norm) continue;
+      if (!comboOwners.has(norm)) comboOwners.set(norm, []);
+      comboOwners.get(norm).push(k);
+    }
+
+    const pluginActions =
+      ctx.hotkeys && typeof ctx.hotkeys.list === "function"
+        ? ctx.hotkeys.list().filter((a) => !Object.values(COMMAND_IDS).includes(a.id))
+        : [];
+    for (const a of pluginActions) {
+      const norm = normalizeCombo(a.key || a.defaultKey || "");
+      if (!norm) continue;
+      if (!comboOwners.has(norm)) comboOwners.set(norm, []);
+      comboOwners.get(norm).push(a.label || a.id);
+    }
+
+    const conflicts = [];
+    for (const [combo, owners] of comboOwners.entries()) {
+      if (owners.length > 1) conflicts.push(`${combo}: ${owners.join(", ")}`);
+    }
+
+    const rows = Object.entries(bindings).map(([k, v]) => {
+      const norm = normalizeCombo(v);
+      const dup = norm && (comboOwners.get(norm) || []).length > 1 ? " [CONFLICT]" : "";
+      return {
+        id: k,
+        cells: [k, `${selectedAction === k ? `${v} (editing)` : String(v)}${dup}`],
+        action: "select-binding"
+      };
+    });
     const children = [
       {
         kind: "segmented",
@@ -200,9 +228,32 @@ export default function apply(ctx) {
           { value: "leftHand", label: "One-Handed Left" }
         ],
         action: "switch-profile"
-      },
-      { kind: "row-list", id: "hotkey-list", rows }
+      }
     ];
+    if (conflicts.length > 0) {
+      children.push({
+        kind: "badge",
+        id: "hotkey-conflicts",
+        text: `Conflicts: ${conflicts.slice(0, 3).join(" | ")}`,
+        tone: "warning"
+      });
+    }
+    children.push({ kind: "row-list", id: "hotkey-list", rows });
+    if (pluginActions.length > 0) {
+      children.push({
+        kind: "text",
+        text: "Plugin-registered actions",
+        muted: true
+      });
+      children.push({
+        kind: "row-list",
+        id: "hotkey-plugin-list",
+        rows: pluginActions.map((a) => ({
+          id: `plg:${a.id}`,
+          cells: [`${a.group || a.pluginId || "Plugin"} · ${a.label || a.id}`, String(a.key || a.defaultKey || "-")]
+        }))
+      });
+    }
 
     if (selectedAction && Object.prototype.hasOwnProperty.call(bindings, selectedAction)) {
       children.push({
@@ -260,12 +311,19 @@ export default function apply(ctx) {
       ctx.notice("Enter a valid key combo (e.g. Space, F1, Shift+., Ctrl+Z)");
       return false;
     }
+    const existingOwner = Object.entries(bindings).find(
+      ([k, v]) => k !== targetKey && normalizeCombo(v) === normalized
+    );
     bindings = { ...bindings, [targetKey]: normalized };
     selectedAction = null;
     pendingCombo = "";
     syncHotkeys();
     render();
-    ctx.notice(`Bound ${targetKey} -> ${normalized}`);
+    if (existingOwner) {
+      ctx.notice(`Warning: ${normalized} is also bound to ${existingOwner[0]}`);
+    } else {
+      ctx.notice(`Bound ${targetKey} -> ${normalized}`);
+    }
     return true;
   };
 

@@ -187,51 +187,62 @@ export default function apply(ctx) {
     }
   };
 
-  const saveNow = () => {
+  const saveNow = (opts) => {
+    const silent = Boolean(opts && opts.silent);
     const tok = ensureDirToken();
     if (!tok) return false;
 
-    const cursor = ctx.replay.getCursor();
-    const collected = ctx.applyFilter("session.collect", {
-      schemaVersion: 1,
-      savedAtUtc: Math.floor(Date.now() / 1000),
-      cursor,
-      plugins: {}
-    });
+    try {
+      const cursor = ctx.replay.getCursor();
+      const collected = ctx.applyFilter("session.collect", {
+        schemaVersion: 1,
+        savedAtUtc: Math.floor(Date.now() / 1000),
+        explicit: !silent,
+        cursor,
+        plugins: {}
+      });
 
-    const plugins = collected.plugins || {};
-    const journalData = plugins["quick-journal"] || null;
-    const drawingsData = plugins["drawings-templates"] || null;
-    const sessionMeta = {
-      schemaVersion: 1,
-      savedAtUtc: collected.savedAtUtc,
-      cursor: collected.cursor,
-      plugins
-    };
+      const plugins = collected.plugins || {};
+      const journalData = plugins["quick-journal"] || null;
+      const drawingsData = plugins["drawings-templates"] || null;
+      const sessionMeta = {
+        schemaVersion: 1,
+        savedAtUtc: collected.savedAtUtc,
+        cursor: collected.cursor,
+        plugins
+      };
 
-    rotateExistingPrimaryToBackup(tok);
+      rotateExistingPrimaryToBackup(tok);
 
-    const written = [];
-    const writeJson = (rel, obj) => {
-      const bytes = enc.encode(JSON.stringify(obj, null, 2));
-      ctx.fs.writeAtomicInDir(tok, rel, bytes);
-      written.push({ file: rel, sha256: ctx.crypto.sha256(bytes) });
-    };
+      const written = [];
+      const writeJson = (rel, obj) => {
+        const bytes = enc.encode(JSON.stringify(obj, null, 2));
+        ctx.fs.writeAtomicInDir(tok, rel, bytes);
+        written.push({ file: rel, sha256: ctx.crypto.sha256(bytes) });
+      };
 
-    writeJson("session.json", sessionMeta);
-    if (journalData !== null) writeJson("journal.json", journalData);
-    if (drawingsData !== null) writeJson("drawings.json", drawingsData);
+      writeJson("session.json", sessionMeta);
+      if (journalData !== null) writeJson("journal.json", journalData);
+      if (drawingsData !== null) writeJson("drawings.json", drawingsData);
 
-    const manifestTxt = `${written.map((w) => `${w.sha256}  ${w.file}`).join("\n")}\n`;
-    ctx.fs.writeAtomicInDir(tok, "checksums.sha256", enc.encode(manifestTxt));
+      const manifestTxt = `${written.map((w) => `${w.sha256}  ${w.file}`).join("\n")}\n`;
+      ctx.fs.writeAtomicInDir(tok, "checksums.sha256", enc.encode(manifestTxt));
 
-    dirty = false;
-    lastSavedIso = new Date().toISOString().slice(11, 19);
-    ctx.storage.set("lastSavedIso", lastSavedIso);
-    statusText = "Saved";
-    statusTone = "positive";
-    renderUi();
-    return true;
+      dirty = false;
+      lastSavedIso = new Date().toISOString().slice(11, 19);
+      ctx.storage.set("lastSavedIso", lastSavedIso);
+      statusText = "Saved";
+      statusTone = "positive";
+      renderUi();
+      if (!silent) ctx.notice(`Session saved (${lastSavedIso})`);
+      return true;
+    } catch (err) {
+      statusText = "Save Error";
+      statusTone = "negative";
+      renderUi();
+      ctx.notice(`Session save failed: ${err && err.message ? err.message : err}`);
+      return false;
+    }
   };
 
   const applyLoadedBundle = (files) => {
@@ -295,7 +306,17 @@ export default function apply(ctx) {
     }
     if (intervalSec > 0) {
       autoTimerId = ctx.setInterval(() => {
-        if (dirty && dirToken) saveNow();
+        if (dirty && dirToken) {
+          try {
+            saveNow({ silent: true });
+          } catch (_e) {
+            dirToken = null;
+            ctx.storage.set("dirToken", null);
+            statusText = "Folder Lost";
+            statusTone = "warning";
+            renderUi();
+          }
+        }
       }, intervalSec * 1000);
     }
   };
@@ -317,19 +338,19 @@ export default function apply(ctx) {
 
   ctx.on("journal.changed", () => {
     dirty = true;
-    if (dirToken) saveNow();
+    if (dirToken) saveNow({ silent: true });
     else renderUi();
   });
 
   ctx.on("replay.state", (evt) => {
     if (evt && evt.previous === "Jumping" && evt.current === "Paused") {
       dirty = true;
-      if (dirToken) saveNow();
+      if (dirToken) saveNow({ silent: true });
     }
   });
 
   ctx.on("onBeforeClose", () => {
-    if (dirToken) saveNow();
+    if (dirToken) saveNow({ silent: true });
   });
 
   ctx.ui.onMessage("save-pill", (msg) => {

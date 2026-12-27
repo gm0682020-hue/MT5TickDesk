@@ -1,0 +1,17 @@
+{
+    "schemaVersion":  1,
+    "id":  "journal-addon-trader",
+    "name":  "Journal Add-On: Paper Trader Bridge",
+    "version":  "1.0.0",
+    "apiVersion":  "2.1",
+    "minAppVersion":  "2.1.0",
+    "description":  "Extends quick-journal with paper-trader synchronization, origin tagging (manual / simulated / hybrid), optional on-chart setup tagging toggle, and 3-way export buckets (Manual / Trade / Master).",
+    "license":  "MIT",
+    "repository":  "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/journal-addon-trader",
+    "readme":  "README.md",
+    "icon":  "assets/icon.svg",
+    "pluginPath":  "official-plugins/journal-addon-trader",
+    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.1/journal-addon-trader-1.0.0.mtdplug",
+    "sha256":  "56715c305b241005078f6bf6f419eddb8c4d98694f700f81b983f7ee7899ebcf",
+    "changelog":  "v1.0.0: Fixed export.collect ordering, stable simulated trade IDs, R-multiple computation, interactive export scope selector, and on-chart setup tagging re-sync."
+}

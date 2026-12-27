@@ -40,6 +40,17 @@ pub mod canonical {
     pub const TRADE_CLOSED: &str = "trade.closed";
     // Snapshot contributor socket
     pub const SNAP_CAPTURE_META: &str = "snap.captureMeta";
+    // Lifecycle, i18n, DI, and UI/session events
+    pub const LANGUAGE_CHANGED: &str = "language.changed";
+    pub const SESSION_DIRTY: &str = "session.dirty";
+    pub const JOURNAL_CHANGED: &str = "journal.changed";
+    pub const JOURNAL_COMMIT_TOAST: &str = "journal.commitToast";
+    pub const SERVICE_REGISTERED: &str = "service.registered";
+    pub const SERVICE_REMOVED: &str = "service.removed";
+    pub const CHART_OPENED: &str = "chart.opened";
+    pub const CHART_TF_CHANGED: &str = "chart.tfChanged";
+    pub const SCENE_RESET: &str = "scene.reset";
+    pub const PLUGIN_FAULTED: &str = "plugin.faulted";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,11 +163,14 @@ impl HookRegistry {
     }
 
     pub fn actions_for(&self, event: &str) -> Vec<HookEntry> {
-        self.entries
+        let mut matched: Vec<HookEntry> = self
+            .entries
             .iter()
             .filter(|e| e.kind == HookKind::Action && e.name == event)
             .cloned()
-            .collect()
+            .collect();
+        matched.sort_by_key(|e| (e.priority, e.hook_id));
+        matched
     }
 
     /// Returns filter handlers sorted by ascending priority, then registration order (`hook_id`).

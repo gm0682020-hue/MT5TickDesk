@@ -9,6 +9,7 @@
   "author": "MT5TickDesk Official",
   "license": "MIT",
   "repository": "https://github.com/gm0682020-hue/MT5TickDesk/tree/main/official-plugins/paper-trader",
+  "icon": "assets/icon.svg",
   "permissions": [
     "data:read",
     "time:read",

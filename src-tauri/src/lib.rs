@@ -105,6 +105,11 @@ pub fn run() {
                 "css" => "text/css; charset=utf-8",
                 "svg" => "image/svg+xml",
                 "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "json" => "application/json; charset=utf-8",
+                "wasm" => "application/wasm",
+                "woff2" => "font/woff2",
                 _ => "application/octet-stream",
             };
 
@@ -291,6 +296,10 @@ pub fn run() {
                             api.prevent_close();
                             let app_exit = app_clone.clone();
                             std::thread::spawn(move || {
+                                {
+                                    let st = app_exit.state::<AppState>();
+                                    st.pump_stop.store(true, Ordering::SeqCst);
+                                }
                                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                                 let app_inner = app_exit.clone();
                                 std::thread::spawn(move || {
@@ -298,10 +307,8 @@ pub fn run() {
                                     st.handle_before_close();
                                     let _ = tx.send(());
                                 });
-                                let _ = rx.recv_timeout(std::time::Duration::from_millis(1500));
-                                let st = app_exit.state::<AppState>();
-                                st.pump_stop.store(true, Ordering::SeqCst);
-                                std::thread::sleep(std::time::Duration::from_millis(60));
+                                let _ = rx.recv_timeout(std::time::Duration::from_millis(2500));
+                                std::thread::sleep(std::time::Duration::from_millis(40));
                                 app_exit.exit(0);
                             });
                         }

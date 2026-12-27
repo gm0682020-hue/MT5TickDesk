@@ -9,7 +9,7 @@
 //! - Synchronously tracks main dock drag/resize/collapse/expand/DPI changes with zero drift.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -44,13 +44,13 @@ pub struct ManagedWindowRecord {
 }
 
 pub struct SiblingWindowManager {
-    records: Mutex<HashMap<String, ManagedWindowRecord>>,
+    records: Arc<Mutex<HashMap<String, ManagedWindowRecord>>>,
 }
 
 impl Default for SiblingWindowManager {
     fn default() -> Self {
         Self {
-            records: Mutex::new(HashMap::new()),
+            records: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -61,12 +61,10 @@ impl SiblingWindowManager {
     }
 
     pub fn make_label(plugin_id: &str, win_id: &str) -> String {
-        let sanitize = |s: &str| -> String {
-            s.chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect()
-        };
-        format!("plg_{}_{}", sanitize(plugin_id), sanitize(win_id))
+        let hash = cleanreplay_bridge::tick::crc32_ieee(
+            format!("{plugin_id}\0{win_id}").as_bytes(),
+        );
+        format!("plg_{hash:08x}")
     }
 
     pub fn create_plugin_window(
@@ -85,6 +83,16 @@ impl SiblingWindowManager {
             .get("entry")
             .and_then(|v| v.as_str())
             .unwrap_or("widget.html");
+        if !cleanreplay_plugins::manifest::is_valid_plugin_id(plugin_id) {
+            return Err(format!("invalid plugin id '{plugin_id}'"));
+        }
+        if entry.is_empty()
+            || entry.contains("..")
+            || entry.contains(['?', '#', '\\', ':'])
+            || entry.starts_with('/')
+        {
+            return Err(format!("unsafe plugin window entry '{entry}'"));
+        }
         let kind: SiblingWindowKind = spec
             .get("kind")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -142,6 +150,15 @@ impl SiblingWindowManager {
             let _ = win.set_ignore_cursor_events(true);
             apply_clickthrough_noactivate(&win);
         }
+
+        // Remove closed sibling windows from quota map so users never permanently exhaust MAX_WINDOWS_PER_PLUGIN
+        let recs_clone = self.records.clone();
+        let label_clone = label.clone();
+        win.on_window_event(move |ev| {
+            if matches!(ev, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) {
+                recs_clone.lock().unwrap().remove(&label_clone);
+            }
+        });
 
         self.records.lock().unwrap().insert(
             label.clone(),

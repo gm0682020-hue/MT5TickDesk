@@ -65,8 +65,12 @@ impl ServiceRegistry {
             .cloned()
             .collect();
         next.push(manifest.clone());
+        let was_enabled = self.enabled.contains(&manifest.id);
+        let is_new = !self.manifests.contains_key(&manifest.id);
         let order = resolve_load_order(&next)?;
-        self.enabled.insert(manifest.id.clone());
+        if is_new || was_enabled {
+            self.enabled.insert(manifest.id.clone());
+        }
         self.manifests.insert(manifest.id.clone(), manifest);
         self.load_order = order.clone();
         Ok(order)
@@ -296,10 +300,20 @@ impl ServiceRegistry {
         }
         let all_declared: Vec<&str> = declared_provider.keys().copied().collect();
 
+        // Expand both required `inject` providers AND declared `extends` parent plugins
         while let Some(pid) = queue.pop_front() {
             let Some(m) = self.manifests.get(&pid) else {
                 continue;
             };
+            for parent_id in &m.extends {
+                if self.enabled.contains(parent_id)
+                    && self.manifests.contains_key(parent_id)
+                    && !self.active.contains(parent_id)
+                    && needed.insert(parent_id.clone())
+                {
+                    queue.push_back(parent_id.clone());
+                }
+            }
             for raw in &m.inject {
                 let Ok(spec) = InjectSpec::parse(raw) else {
                     continue;
@@ -341,18 +355,13 @@ impl ServiceRegistry {
                 let Some(m) = self.manifests.get(pid) else {
                     continue;
                 };
-                // Determine services that remain available if `unloading` plugins are gone
+                // Determine services that remain actually provided if `unloading` plugins are gone
+                // (do NOT pretend manifest-declared services exist when never provided!)
                 let remaining_services: Vec<&str> = self
                     .services
                     .iter()
                     .filter(|(_, svc)| !unloading.contains(&svc.plugin_id))
                     .map(|(name, _)| name.as_str())
-                    .chain(
-                        self.manifests
-                            .iter()
-                            .filter(|(id, _)| self.active.contains(*id) && !unloading.contains(*id))
-                            .flat_map(|(_, pm)| pm.provides.iter().map(String::as_str)),
-                    )
                     .collect();
 
                 let broken = m.inject.iter().any(|raw| {

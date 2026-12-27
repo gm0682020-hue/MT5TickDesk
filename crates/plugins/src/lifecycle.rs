@@ -69,6 +69,19 @@ impl EffectStack {
         self.entries.is_empty()
     }
 
+    /// Removes a completed/cancelled timer entry so EffectStack never grows unboundedly.
+    pub fn remove_timer(&mut self, timer_id: u64) {
+        self.entries.retain(|a| !matches!(a, DisposerAction::Timer { timer_id: t } if *t == timer_id));
+    }
+
+    pub fn remove_hook(&mut self, hook_id: u64) {
+        self.entries.retain(|a| !matches!(a, DisposerAction::Hook { hook_id: h } if *h == hook_id));
+    }
+
+    pub fn remove_service(&mut self, service_name: &str) {
+        self.entries.retain(|a| !matches!(a, DisposerAction::Service { service_name: s } if s == service_name));
+    }
+
     /// Pops all disposers in exact LIFO order (last registered runs first).
     pub fn drain_lifo(&mut self) -> Vec<DisposerAction> {
         let mut out = Vec::with_capacity(self.entries.len());

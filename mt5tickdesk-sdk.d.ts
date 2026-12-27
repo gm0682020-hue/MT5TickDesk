@@ -1,8 +1,8 @@
 /**
- * CleanReplay Plugin SDK v2.0 — Ambient TypeScript Declarations
+ * MT5TickDesk Plugin SDK v2.0 / v2.1 (Kernel v4) — Ambient TypeScript Declarations
  *
  * Official and community plugins run inside an isolated QuickJS runtime with
- * deny-by-default capabilities declared in `manifest.json` (`apiVersion: "2.0"`).
+ * deny-by-default capabilities declared in `manifest.json` (`apiVersion: "2.0" | "2.1"`).
  */
 
 declare global {
@@ -23,7 +23,17 @@ declare global {
     | "export:register"
     | "hotkey:register"
     | "storage:own"
-    | "fs:ask";
+    | "fs:ask"
+    | "window:create"
+    | "db:own"
+    | "net:fetch"
+    | "trace:write"
+    | "chart:telemetry"
+    | "scene:render"
+    | "trade:sim"
+    | "symbol:spec"
+    | "account:read"
+    | "service:provide";
 
   export type UiSlot =
     | "bar.left"
@@ -34,7 +44,11 @@ declare global {
     | "journal.actions"
     | "settings.tabs"
     | "status.pills"
-    | "export.sections";
+    | "export.sections"
+    | "dock.edge.right"
+    | "dock.rail"
+    | "dock.tooltip"
+    | "dock.mini";
 
   export type ActivationTrigger =
     | "onStartup"
@@ -62,23 +76,43 @@ declare global {
     maxExecMs?: number;
   }
 
+  export interface ManifestLocaleContribution {
+    code: string;
+    name: string;
+    nativeName: string;
+    dir?: "ltr" | "rtl";
+    file: string;
+  }
+
   export interface ManifestV2 {
     id: string;
     name: string;
     version: string;
-    apiVersion: "2.0";
+    apiVersion: "2.0" | "2.1";
     description?: string;
+    summary?: string;
+    usageGuide?: string;
     author?: string;
+    license?: string;
+    repository?: string;
+    homepage?: string;
+    icon?: string;
+    cover?: string;
+    minAppVersion?: string;
+    variants?: Record<string, string[]>;
+    allowDomains?: string[];
     permissions: PluginPermission[];
     activation?: ActivationTrigger[];
     provides?: string[];
     inject?: string[];
+    extends?: string[];
     main?: string;
     theme?: string;
     limits?: ManifestLimits;
     contributes?: {
       commands?: ManifestCommand[];
       ui?: ManifestUiContribution[];
+      locales?: ManifestLocaleContribution[];
       settingsSchema?: Record<string, unknown>;
     };
   }
@@ -145,6 +179,10 @@ declare global {
     last_chart_ms: number;
     last_bid: number;
     last_ask: number;
+    min_bid?: number;
+    max_bid?: number;
+    min_ask?: number;
+    max_ask?: number;
     state: ReplayPlaybackState;
   }
 
@@ -232,15 +270,15 @@ declare global {
   }
 
   export type DeclarativeNode =
-    | { kind: "badge"; id?: string; text: string; tone?: "neutral" | "positive" | "negative" | "warning" }
-    | { kind: "text"; id?: string; text: string; muted?: boolean; mono?: boolean }
-    | { kind: "button"; id: string; label: string; variant?: "primary" | "secondary" | "ghost"; disabled?: boolean; action?: string }
-    | { kind: "segmented"; id: string; value: string; options: Array<{ value: string; label: string }>; action?: string }
-    | { kind: "checkbox"; id: string; label: string; checked: boolean; action?: string }
-    | { kind: "input"; id: string; label?: string; value: string; placeholder?: string; inputType?: "text" | "number"; action?: string }
-    | { kind: "select"; id: string; label?: string; value: string; options: Array<{ value: string; label: string }>; action?: string }
-    | { kind: "row-list"; id?: string; rows: Array<{ id: string; cells: string[]; action?: string }> }
-    | { kind: "stack"; id?: string; direction?: "row" | "column"; gap?: number; children: DeclarativeNode[] };
+    | { kind: "badge"; id?: string; text: string; title?: string; tone?: "neutral" | "positive" | "negative" | "warning" }
+    | { kind: "text"; id?: string; text: string; title?: string; muted?: boolean; mono?: boolean }
+    | { kind: "button"; id: string; label: string; title?: string; variant?: "primary" | "secondary" | "ghost"; disabled?: boolean; action?: string }
+    | { kind: "segmented"; id: string; title?: string; value: string; options: Array<{ value: string; label: string }>; action?: string }
+    | { kind: "checkbox"; id: string; label: string; title?: string; checked: boolean; action?: string }
+    | { kind: "input"; id: string; label?: string; title?: string; value: string; placeholder?: string; inputType?: "text" | "number"; action?: string }
+    | { kind: "select"; id: string; label?: string; title?: string; value: string; options: Array<{ value: string; label: string }>; action?: string }
+    | { kind: "row-list"; id?: string; title?: string; rows: Array<{ id: string; cells: string[]; action?: string; actionLabel?: string }> }
+    | { kind: "stack"; id?: string; title?: string; direction?: "row" | "column"; gap?: number; children: DeclarativeNode[] };
 
   export interface FileFilter {
     name: string;
@@ -289,20 +327,66 @@ declare global {
     restoreCursor(cursor: ReplayCursor): void;
   }
 
+  export interface ChartViewportPayload {
+    chart_id?: number;
+    symbol?: string;
+    tf?: string;
+    time_left?: number;
+    time_right?: number;
+    price_min?: number;
+    price_max?: number;
+    width_px?: number;
+    height_px?: number;
+    dpi_scale?: number;
+    [key: string]: unknown;
+  }
+
+  export interface SymbolSpecPayload {
+    symbol?: string;
+    digits?: number;
+    point?: number;
+    tick_size?: number;
+    tick_value?: number;
+    contract_size?: number;
+    volume_min?: number;
+    volume_max?: number;
+    volume_step?: number;
+    stops_level?: number;
+    currency_profit?: string;
+    [key: string]: unknown;
+  }
+
+  export interface AccountInfoPayload {
+    trade_mode?: "demo" | "contest" | "real" | string;
+    balance?: number;
+    equity?: number;
+    leverage?: number;
+    currency?: string;
+    [key: string]: unknown;
+  }
+
   export interface ChartApi {
-    /** Requires `chart:draw`. Object is namespaced under `CR_PLG_<namespace>_<id>`. */
+    /** Requires `chart:draw`. Object is namespaced deterministically as `CR_PLG_<CRC32:08X>_<id>` (<= 63 UTF-16 code units). */
     setObject(namespace: string, obj: ChartObjectSpec): void;
     /** Requires `chart:draw`. */
     deleteObject(namespace: string, id: string): void;
     /** Requires `chart:draw`. */
     clearNamespace(namespace: string): void;
+    /** Requires `scene:render` or `chart:draw`. Atomically replaces the plugin's scene graph (<= 256 primitives). */
+    setScene(scene: Record<string, unknown>): void;
+    /** Requires `chart:telemetry`. Latest chart viewport calibration from MT5. */
+    viewport(): ChartViewportPayload | null;
+    /** Requires `symbol:spec`. Latest symbol contract specifications from MT5. */
+    symbolSpec(): SymbolSpecPayload | null;
+    /** Requires `account:read`. Latest MT5 account trade mode and equity metadata. */
+    accountInfo(): AccountInfoPayload | null;
     /** Requires `chart:drawings`. */
     exportDrawings(): ExportedDrawing[];
     /** Requires `chart:drawings`. */
     importDrawings(drawings: ExportedDrawing[], replaceAll?: boolean): void;
     /** Requires `chart:template`. */
     saveTemplate(chartTf: string): Uint8Array;
-    /** Requires `chart:template`. */
+    /** Requires `chart:template`. Sanitized in Rust (`sanitize_mt5_template`). */
     applyTemplate(chartTf: string, bytes: Uint8Array): void;
     /** Requires `chart:snap`. Returns PNG bytes or base64 data URI string. */
     screenshot(chartTf: string, opts?: ScreenshotOptions): string;
@@ -363,8 +447,15 @@ declare global {
   }
 
   export interface CryptoApi {
-    /** Returns lowercase hex SHA-256 digest of `bytes`. */
-    sha256(bytes: Uint8Array): string;
+    /** Returns lowercase hex SHA-256 digest of `bytes` or UTF-8 string. */
+    sha256(bytes: Uint8Array | string): string;
+  }
+
+  export interface I18nApi {
+    /** Returns the translated string for `key` using the active locale with deterministic fallback. */
+    t(key: string, vars?: Record<string, string | number>): string;
+    /** Returns the active locale code (e.g. "en", "fa"). */
+    locale(): string;
   }
 
   export interface TzApi {
@@ -430,6 +521,12 @@ declare global {
     readSaveFile(relPath: string): Uint8Array | null;
     /** Requires `chart:snap`. Writes raw PNG bytes directly into `<active_save>/snapshots/`. */
     saveSnapshotPng(name: string, pngBytes: Uint8Array): string;
+    /** Requires `chart:snap`. Writes immutable ReplayMoment sidecar JSON for a snapshot. */
+    saveSnapshotMeta(id: string, meta: Record<string, unknown>): void;
+    /** Requires `chart:snap`. Reads ReplayMoment sidecar JSON for a snapshot. */
+    readSnapshotMeta(id: string): Record<string, unknown> | null;
+    /** Requires `chart:snap`. Lists snapshot IDs in the active save folder. */
+    listSnapshots(): string[];
   }
 
   export interface DbApi {
@@ -441,6 +538,7 @@ declare global {
   }
 
   export interface TraceApi {
+    /** Low-risk structured event trace telemetry (available without requiring `trace:write`). */
     span(event: string, payload?: unknown): void;
   }
 
@@ -460,25 +558,26 @@ declare global {
   export interface CordisContext {
     readonly pluginId: string;
 
-    /** Registers a versioned service in the Cordis DI registry (auto-removed on unload). */
+    /** Registers a versioned service in the Cordis DI registry (gated on `manifest.provides`; auto-removed on unload). */
     provide<T = unknown>(serviceName: string, api: T): Disposer;
     /** Resolves an injected service declared in `manifest.inject`, or null if optional and absent. */
     inject<T = unknown>(serviceName: string): T | null;
-    /** Checks if a service is currently registered and active. */
+    /** Checks if a service declared in caller's `inject`/`provides` is currently active. */
     has(serviceName: string): boolean;
 
     /** Registers a tracked effect; returned disposer runs strictly in LIFO order on unload/reload. */
     effect(fn: () => void | Disposer): Disposer;
 
-    /** Subscribes to an action event (`tick.batch`, `replay.state`, `session.restore`, `hotkey.pressed`, `onBeforeClose`). */
+    /** Subscribes to an action event (`tick.batch`, `replay.state`, `session.restore`, `hotkey.pressed`, `onBeforeClose`, etc.). */
     on<T = unknown>(event: string, handler: (payload: T) => void): Disposer;
-    /** Emits an event to registered action listeners. */
+    /** Emits a non-reserved event to registered action listeners. */
     emit<T = unknown>(event: string, payload: T): void;
-    /** Registers a priority-ordered waterfall filter (`session.collect`, `export.collect`). */
+    /** Registers a priority-ordered waterfall filter (`session.collect`, `export.collect`, `trade.riskCalc`, `scene.transform`). */
     filter<T = unknown>(hook: string, handler: (value: T) => T, opts?: HookFilterOptions): Disposer;
+    filter<T = unknown>(hook: string, priority: number, handler: (value: T) => T): Disposer;
     /** Invokes a waterfall filter chain across plugins. */
     applyFilter<T = unknown>(hook: string, initialValue: T): T;
-    /** Registers a bail/veto interceptor (e.g. `beforeSeek`). */
+    /** Registers a bail/veto interceptor (e.g. `beforeSeek`, `trade.beforeOpen`). */
     intercept<T = unknown>(guard: string, handler: (ctx: T) => InterceptDecision): Disposer;
 
     /** Registers a command handler for a manifest-contributed command ID. */
@@ -498,6 +597,7 @@ declare global {
     readonly storage: StorageApi;
     readonly fs: FsApi;
     readonly crypto: CryptoApi;
+    readonly i18n: I18nApi;
     readonly tz: TzApi;
     readonly windows: WindowsApi;
     readonly hotkeys: HotkeysApi;

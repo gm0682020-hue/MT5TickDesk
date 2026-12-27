@@ -17,7 +17,7 @@
     "onSlot:export.sections"
   ],
   "inject": [
-    "journal@1"
+    "journal@1?"
   ],
   "main": "index.js",
   "limits": {

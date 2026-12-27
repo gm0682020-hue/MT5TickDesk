@@ -191,16 +191,23 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
 
   const tradeRows = trades
     .map(
-      (t) => `<tr data-res="${escHtml(t.result)}" data-setups="${escHtml((t.setups || []).join("|"))}">
+      (t) => {
+        const resUp = String(t.result || "").toUpperCase();
+        const origin = t.origin || "manual";
+        const netTxt = t.extra && typeof t.extra.netPnl === "number" ? `${t.extra.netPnl >= 0 ? "+" : ""}${t.extra.netPnl}` : "-";
+        return `<tr data-res="${escHtml(resUp)}" data-origin="${escHtml(origin)}" data-setups="${escHtml((t.setups || []).join("|"))}">
         <td class="mono">${escHtml(t.seq)}</td>
         <td class="mono">${escHtml(t.replay_date)}</td>
+        <td>${escHtml(origin)}</td>
         <td>${escHtml(t.symbol)}</td>
         <td>${escHtml(t.direction)}</td>
         <td>${escHtml((t.setups || []).join(", "))}</td>
-        <td class="res-${escHtml(t.result)}">${escHtml(t.result)}</td>
-        <td class="mono">${t.extra && t.extra.r_multiple !== undefined ? escHtml(t.extra.r_multiple) : "-"}</td>
+        <td class="res-${escHtml(resUp)}">${escHtml(resUp)}</td>
+        <td class="mono">${t.extra && t.extra.r_multiple !== null && t.extra.r_multiple !== undefined ? escHtml(t.extra.r_multiple) : "-"}</td>
+        <td class="mono">${escHtml(netTxt)}</td>
         <td>${escHtml((t.extra && t.extra.note) || "")}</td>
-      </tr>`
+      </tr>`;
+      }
     )
     .join("");
 
@@ -269,7 +276,7 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
         <button class="fbtn" data-res="BE" type="button">BE</button>
       </div>
       <table>
-        <thead><tr><th>#</th><th>Replay Date</th><th>Symbol</th><th>Dir</th><th>Setups</th><th>Result</th><th>R</th><th>Note</th></tr></thead>
+        <thead><tr><th>#</th><th>Replay Date</th><th>Origin</th><th>Symbol</th><th>Dir</th><th>Setups</th><th>Result</th><th>R</th><th>Net PnL</th><th>Note</th></tr></thead>
         <tbody id="logBody">${tradeRows}</tbody>
       </table>
     </section>
@@ -292,21 +299,33 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
 }
 
 function renderCsvReport(trades) {
-  const header = ["Seq", "ReplayDate", "Symbol", "Direction", "Setups", "Result", "Missed", "RMultiple", "Note"].join(",");
-  const rows = trades.map((t) =>
-    [
+  const header = ["Seq", "ReplayDate", "Origin", "Symbol", "Direction", "Setups", "Result", "Ticket", "Lots", "OpenPrice", "ClosePrice", "Commission", "NetPnl", "Missed", "RMultiple", "Note"].join(",");
+  const rows = trades.map((t) => {
+    const ex = t.extra || {};
+    return [
       csvCell(t.seq),
       csvCell(t.replay_date),
+      csvCell(t.origin || "manual"),
       csvCell(t.symbol),
       csvCell(t.direction),
       csvCell((t.setups || []).join("; ")),
-      csvCell(t.result),
-      csvCell(Boolean(t.extra && t.extra.missed)),
-      csvCell(t.extra && t.extra.r_multiple !== undefined ? t.extra.r_multiple : ""),
-      csvCell((t.extra && t.extra.note) || "")
-    ].join(",")
-  );
+      csvCell(String(t.result || "").toUpperCase()),
+      csvCell(ex.ticket ?? ""),
+      csvCell(ex.lots ?? ""),
+      csvCell(ex.openPrice ?? ""),
+      csvCell(ex.closePrice ?? ""),
+      csvCell(ex.commission ?? ""),
+      csvCell(ex.netPnl ?? ""),
+      csvCell(Boolean(ex.missed)),
+      csvCell(ex.r_multiple !== null && ex.r_multiple !== undefined ? ex.r_multiple : ""),
+      csvCell(ex.note || "")
+    ].join(",");
+  });
   return `\uFEFF${header}\r\n${rows.join("\r\n")}\r\n`;
+}
+
+function mdEsc(s) {
+  return String(s == null ? "" : s).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
 function renderMarkdownReport(trades, includeStats, setupDefaults) {
@@ -323,10 +342,11 @@ function renderMarkdownReport(trades, includeStats, setupDefaults) {
       ""
     );
   }
-  lines.push("## Trades", "", "| # | Replay Date | Symbol | Direction | Setups | Result | R |", "|---|---|---|---|---|---|---|");
+  lines.push("## Trades", "", "| # | Replay Date | Origin | Symbol | Direction | Setups | Result | R | Net PnL |", "|---|---|---|---|---|---|---|---|---|");
   for (const t of trades) {
     const rv = resolveTradeR(t, setupDefaults);
-    lines.push(`| ${t.seq} | ${t.replay_date} | ${t.symbol} | ${t.direction} | ${(t.setups || []).join(", ")} | ${t.result} | ${rv === null ? "Unknown" : rv} |`);
+    const np = t.extra && typeof t.extra.netPnl === "number" ? t.extra.netPnl : "-";
+    lines.push(`| ${mdEsc(t.seq)} | ${mdEsc(t.replay_date)} | ${mdEsc(t.origin || "manual")} | ${mdEsc(t.symbol)} | ${mdEsc(t.direction)} | ${mdEsc((t.setups || []).join(", "))} | ${mdEsc(String(t.result || "").toUpperCase())} | ${rv === null ? "Unknown" : rv} | ${np} |`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -341,7 +361,7 @@ export default function apply(ctx) {
   let setupDefaultR = ctx.storage.get("setupDefaultR") || {};
 
   const collectExportData = () => {
-    const journal = ctx.has("journal@1") ? ctx.inject("journal@1") : null;
+    const journal = ctx.has("journal@1") ? ctx.inject("journal@1?") : null;
     const baseTrades = journal && typeof journal.getAllTrades === "function" ? journal.getAllTrades() : [];
     const collected = ctx.applyFilter("export.collect", {
       sections: [],
@@ -349,7 +369,14 @@ export default function apply(ctx) {
     });
     const trades = Array.isArray(collected.trades) ? collected.trades : baseTrades;
     const sections = Array.isArray(collected.sections) ? collected.sections : [];
-    return { trades, sections };
+    return {
+      trades,
+      sections,
+      manualTrades: Array.isArray(collected.manualTrades) ? collected.manualTrades : trades,
+      simulatedTrades: Array.isArray(collected.simulatedTrades) ? collected.simulatedTrades : [],
+      masterTrades: Array.isArray(collected.masterTrades) ? collected.masterTrades : trades,
+      exportScope: collected.exportScope || "master"
+    };
   };
 
   const pushState = () => {
@@ -377,7 +404,8 @@ export default function apply(ctx) {
   };
 
   const runExport = (fmt, withStats) => {
-    const { trades, sections } = collectExportData();
+    const collected = collectExportData();
+    const { trades, sections, manualTrades, simulatedTrades, masterTrades, exportScope } = collected;
     const chosenFmt = fmt || format || "html";
     const useStats = withStats !== undefined ? Boolean(withStats) : includeSummaryStats;
     const extMap = { html: "html", csv: "csv", md: "md", json: "json" };
@@ -397,11 +425,15 @@ export default function apply(ctx) {
     } else {
       content = JSON.stringify(
         {
-          schemaVersion: 1,
+          schemaVersion: 2,
+          exportScope,
           exportedAtUtc: Math.floor(Date.now() / 1000),
           summary: useStats ? computeScorecard(trades, setupDefaultR) : null,
           setupDefaultR,
           trades,
+          manualTrades,
+          simulatedTrades,
+          masterTrades,
           sections
         },
         null,

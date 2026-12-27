@@ -153,7 +153,7 @@ function parseFfTimeStr(timeStr) {
     return { hms: "00:00:00", precision: PRECISION.tentative };
   }
   const m = /^(\d{1,2}):(\d{2})\s*(am|pm)?$/i.exec(t);
-  if (!m) return { hms: "00:00:00", precision: PRECISION.exact };
+  if (!m) return { hms: "00:00:00", precision: PRECISION.tentative };
   let h = Number(m[1]);
   const min = Number(m[2]);
   if (m[3] === "pm" && h < 12) h += 12;
@@ -627,6 +627,7 @@ export default function apply(ctx) {
       ];
   let importStatus = { state: "idle", imported: 0, total: index ? index.count : 0, error: null };
   let activeTimer = null;
+  let lastVlineSig = "";
 
   const projectUtc = (utcSec) => {
     const tz = ctx.inject("time.projector?");
@@ -751,26 +752,40 @@ export default function apply(ctx) {
     });
 
     if (filters.drawVlines && replayUtc > 0 && index) {
-      ctx.chart.clearNamespace(ctx.pluginId);
-      let drawn = 0;
+      const toDraw = [];
       for (const ev of events) {
         if (ev.impact_level < IMPACT.medium) continue;
         const p = projectUtc(ev.ts_utc);
-        ctx.chart.setObject(ctx.pluginId, {
-          id: `ev_${ev.ts_utc}_${ev.currency}_${drawn}`,
-          type: "vline",
-          time_chart_sec: p.chart_sec,
-          color: ev.impact === "high" ? "#BE123C" : "#B45309",
-          style: "dot",
-          width: 1,
-          hidden: true,
-          selectable: false,
-          back: true,
+        toDraw.push({
+          id: `ev_${ev.ts_utc}_${ev.currency}_${toDraw.length}`,
+          t: p.chart_sec,
+          high: ev.impact === "high",
           text: `${ev.currency} ${ev.title}`
         });
-        drawn += 1;
-        if (drawn >= 12) break;
+        if (toDraw.length >= 12) break;
       }
+      const sig = JSON.stringify(toDraw);
+      if (sig !== lastVlineSig) {
+        lastVlineSig = sig;
+        ctx.chart.clearNamespace(ctx.pluginId);
+        for (const item of toDraw) {
+          ctx.chart.setObject(ctx.pluginId, {
+            id: item.id,
+            type: "vline",
+            time_chart_sec: item.t,
+            color: item.high ? "#BE123C" : "#B45309",
+            style: "dot",
+            width: 1,
+            hidden: true,
+            selectable: false,
+            back: true,
+            text: item.text
+          });
+        }
+      }
+    } else if (lastVlineSig !== "") {
+      lastVlineSig = "";
+      ctx.chart.clearNamespace(ctx.pluginId);
     }
 
     const payload = {
@@ -788,7 +803,9 @@ export default function apply(ctx) {
   };
 
   const commitCrNewsBytes = (encoded) => {
+    ctx.storage.set("cacheCleared", false);
     ctx.storage.setBytes("news_cache_v1", encoded);
+    lastVlineSig = "";
     index = decodeIndexFromBytes(encoded);
     importStatus = { state: "done", imported: index.count, total: index.count, error: null };
     pushState();
@@ -818,11 +835,20 @@ export default function apply(ctx) {
 
     const step = () => {
       try {
-        const nextSlice = ctx.fs.readSlice(fileToken, fileOffset, CHUNK_BYTES);
-        fileOffset += nextSlice.length;
-        const buf = new Uint8Array(carry.length + nextSlice.length);
-        buf.set(carry, 0);
-        buf.set(nextSlice, carry.length);
+        // Drain existing carry BEFORE reading more bytes to prevent unbounded OOM growth!
+        let buf = carry;
+        let nextSliceLen = 0;
+        if (buf.length < CHUNK_BYTES) {
+          const nextSlice = ctx.fs.readSlice(fileToken, fileOffset, CHUNK_BYTES);
+          nextSliceLen = nextSlice.length;
+          fileOffset += nextSliceLen;
+          if (nextSliceLen > 0) {
+            const combined = new Uint8Array(buf.length + nextSliceLen);
+            combined.set(buf, 0);
+            combined.set(nextSlice, buf.length);
+            buf = combined;
+          }
+        }
 
         let pos = 0;
         let recordsThisTurn = 0;
@@ -876,7 +902,7 @@ export default function apply(ctx) {
         importStatus = { state: "importing", imported: parsedCount, total: totalCount, error: null };
         pushState();
 
-        if (parsedCount >= totalCount || (nextSlice.length === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN)) {
+        if (parsedCount >= totalCount || (buf.length < CHUNK_BYTES && nextSliceLen === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN)) {
           activeTimer = null;
           carry = null;
           commitBuilder(builder);
@@ -1001,11 +1027,20 @@ export default function apply(ctx) {
 
     const step = () => {
       try {
-        const nextSlice = ctx.fs.readSlice(fileToken, fileOffset, CHUNK_BYTES);
-        fileOffset += nextSlice.length;
-        const buf = new Uint8Array(carry.length + nextSlice.length);
-        buf.set(carry, 0);
-        buf.set(nextSlice, carry.length);
+        // Drain existing carry BEFORE reading more bytes to prevent unbounded OOM growth!
+        let buf = carry;
+        let nextSliceLen = 0;
+        if (buf.length < CHUNK_BYTES) {
+          const nextSlice = ctx.fs.readSlice(fileToken, fileOffset, CHUNK_BYTES);
+          nextSliceLen = nextSlice.length;
+          fileOffset += nextSliceLen;
+          if (nextSliceLen > 0) {
+            const combined = new Uint8Array(buf.length + nextSliceLen);
+            combined.set(buf, 0);
+            combined.set(nextSlice, buf.length);
+            buf = combined;
+          }
+        }
 
         let start = 0;
         if (!bomStripped && buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -1035,7 +1070,7 @@ export default function apply(ctx) {
           if (parsedCount > before) recordsThisTurn += 1;
         }
 
-        if (nextSlice.length === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN && pos < buf.length) {
+        if (nextSliceLen === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN && pos < buf.length) {
           const tail = dec.decode(buf.subarray(pos));
           pos = buf.length;
           pushLine(tail);
@@ -1045,7 +1080,7 @@ export default function apply(ctx) {
         importStatus = { state: "importing", imported: parsedCount, total: parsedCount, error: null };
         pushState();
 
-        if (nextSlice.length === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN) {
+        if (buf.length < CHUNK_BYTES && nextSliceLen === 0 && recordsThisTurn < MAX_RECORDS_PER_TURN) {
           activeTimer = null;
           carry = null;
           commitBuilder(builder);
@@ -1322,12 +1357,14 @@ export default function apply(ctx) {
       ctx.storage.set("watchlist", watchlist);
       pushState();
     } else if (msg.type === "addWatch" && msg.item) {
+      const rawColor = String(msg.item.color || "").trim();
+      const safeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : "#DC2626";
       watchlist.push({
         id: `w_${Date.now()}`,
         keyword: String(msg.item.keyword || "").trim(),
         currency: String(msg.item.currency || "ALL").toUpperCase(),
         minImpact: Number(msg.item.minImpact ?? IMPACT.medium),
-        color: String(msg.item.color || "#DC2626")
+        color: safeColor
       });
       ctx.storage.set("watchlist", watchlist);
       pushState();
@@ -1337,6 +1374,8 @@ export default function apply(ctx) {
       pushState();
     } else if (msg.type === "clearCache") {
       index = null;
+      lastVlineSig = "";
+      ctx.storage.set("cacheCleared", true);
       ctx.storage.setBytes("news_cache_v1", new Uint8Array(0));
       ctx.chart.clearNamespace(ctx.pluginId);
       importStatus = { state: "idle", imported: 0, total: 0, error: null };

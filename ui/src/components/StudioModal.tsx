@@ -104,6 +104,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const availableLangs = getAvailableLanguages(plugins);
   const pluginSettingsTabs: TabDef[] = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    const policy = savePluginsCfg?.plugins?.[plugin.id];
+    if (policy && (!policy.enabled || !policy.settings)) return [];
     return plugin.contributes.ui
       .filter((u) => u.slot === 'settings.tabs' && !isExportSettingsWidget(plugin, u))
       .map((u) => ({
@@ -228,7 +230,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           role="tablist"
           aria-orientation="vertical"
           aria-label="Studio sections"
-          className="w-52 shrink-0 border-r border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto p-3 space-y-5"
+          className="w-52 shrink-0 border-e border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto p-3 space-y-5"
         >
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cr-muted)]">
@@ -246,7 +248,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   tabIndex={selected ? 0 : -1}
                   onClick={() => onSelectTab(tab.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  className={`w-full text-left h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
+                  className={`w-full text-start h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
                     selected
                       ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] font-semibold'
                       : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-inset)]'
@@ -280,7 +282,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     tabIndex={selected ? 0 : -1}
                     onClick={() => onSelectTab(tab.id)}
                     onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                    className={`w-full text-left h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
+                    className={`w-full text-start h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors truncate ${
                       selected
                         ? 'bg-[var(--cr-surface-subtle)] text-[var(--cr-ink)] font-semibold'
                         : 'text-[var(--cr-ink-secondary)] hover:text-[var(--cr-ink)] hover:bg-[var(--cr-surface-inset)]'

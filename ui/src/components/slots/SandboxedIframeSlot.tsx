@@ -89,10 +89,19 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     return injectCspAndTheme(rawHtml, readCurrentCrThemeVars());
   }, [useCustomScheme, rawHtml]);
 
-  // Push live --cr-* tokens + active i18n bundle on mount, theme change, or language switch
+  const i18nSig = useMemo(
+    () => `${lang}|${resolveLocaleDir(lang, plugins)}|${JSON.stringify(getPluginStrings(lang, pluginId))}`,
+    [lang, plugins, pluginId]
+  );
+  const lastPushSigRef = useRef<string>('');
+
+  // Push live --cr-* tokens + active i18n bundle ONLY when values actually change (prevents 15Hz postMessage spam!)
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    const sig = `${themeVersion}|${Boolean(srcDoc)}|${i18nSig}|${String(journalCompact)}`;
+    if (lastPushSigRef.current === sig) return;
+    lastPushSigRef.current = sig;
     win.postMessage(
       {
         type: 'cr:theme',
@@ -112,10 +121,9 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     if (journalCompact !== undefined) {
       win.postMessage({ type: 'cr:journalMode', compact: journalCompact }, '*');
     }
-  }, [themeVersion, srcDoc, lang, plugins, pluginId, journalCompact]);
+  }, [themeVersion, srcDoc, i18nSig, lang, plugins, pluginId, journalCompact]);
 
-  // Forward plugin:iframe_msg -> iframe.contentWindow.postMessage,
-  // and request fresh state AFTER listener attaches to avoid mount race!
+  // Forward plugin:iframe_msg -> iframe.contentWindow.postMessage (single `ready` fired inside onLoad!)
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
@@ -133,11 +141,6 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
           return;
         }
         unlisten = fn;
-        void ipc.pluginRpc({
-          pluginId,
-          widgetId,
-          message: { type: 'ready' },
-        });
       });
     return () => {
       cancelled = true;
@@ -145,7 +148,7 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
     };
   }, [pluginId, widgetId]);
 
-  // Forward iframe -> host postMessage straight to plugin_rpc (intercepting focus reports)
+  // Forward iframe -> host postMessage straight to plugin_rpc (intercepting focus & resize reports)
   useEffect(() => {
     let iframeFocused = false;
     const onWindowMessage = (event: MessageEvent) => {
@@ -156,6 +159,13 @@ export const SandboxedIframeSlot: React.FC<SandboxedIframeSlotProps> = ({
       if (typeof event.data === 'object' && (event.data as { type?: string }).type === 'cr:focus') {
         iframeFocused = Boolean((event.data as { focused?: boolean }).focused);
         void ipc.inputFocusSet(iframeFocused);
+        return;
+      }
+      if (typeof event.data === 'object' && (event.data as { type?: string }).type === 'cr:hotkey') {
+        const hk = event.data as { key?: string; ctrl?: boolean; shift?: boolean; alt?: boolean };
+        if (hk.key) {
+          void ipc.hotkeyDispatchLocal(hk.key, Boolean(hk.ctrl), Boolean(hk.shift), Boolean(hk.alt));
+        }
         return;
       }
       void ipc.pluginRpc({

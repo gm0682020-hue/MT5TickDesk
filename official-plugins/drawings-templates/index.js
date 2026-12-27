@@ -170,21 +170,24 @@ export default function apply(ctx) {
         }
       }
     }
-    if (Array.isArray(saved.drawings) && saved.drawings.length > 0) {
-      const converted = saved.drawings.map((d) => {
-        const copy = { ...d };
-        if (typeof d.time_utc_sec === "number" && d.time_utc_sec > 0) {
-          copy.time_chart_sec = utcToChartSec(d.time_utc_sec);
-        }
-        if (typeof d.time2_utc_sec === "number" && d.time2_utc_sec > 0) {
-          copy.time2_chart_sec = utcToChartSec(d.time2_utc_sec);
-        }
-        if (typeof d.time3_utc_sec === "number" && d.time3_utc_sec > 0) {
-          copy.time3_chart_sec = utcToChartSec(d.time3_utc_sec);
-        }
-        return copy;
-      });
-      ctx.chart.importDrawings(converted, Boolean(saved.replaceAll || replaceAll));
+    if (Array.isArray(saved.drawings)) {
+      const shouldReplace = typeof saved.replaceAll === "boolean" ? saved.replaceAll : Boolean(replaceAll);
+      if (saved.drawings.length > 0 || shouldReplace) {
+        const converted = saved.drawings.map((d) => {
+          const copy = { ...d };
+          if (typeof d.time_utc_sec === "number" && d.time_utc_sec > 0) {
+            copy.time_chart_sec = utcToChartSec(d.time_utc_sec);
+          }
+          if (typeof d.time2_utc_sec === "number" && d.time2_utc_sec > 0) {
+            copy.time2_chart_sec = utcToChartSec(d.time2_utc_sec);
+          }
+          if (typeof d.time3_utc_sec === "number" && d.time3_utc_sec > 0) {
+            copy.time3_chart_sec = utcToChartSec(d.time3_utc_sec);
+          }
+          return copy;
+        });
+        ctx.chart.importDrawings(converted, shouldReplace);
+      }
     }
   };
 
@@ -289,9 +292,25 @@ export default function apply(ctx) {
     }
   });
 
+  // Avoid blocking 2000ms MT5 polls during silent autosave; refresh live on explicit saves or when no backup exists yet.
   ctx.filter("session.collect", (snap) => {
-    snap.plugins[ctx.pluginId] = snapshotState();
-    render();
+    if (!snap || typeof snap !== "object") return snap;
+    snap.plugins = snap.plugins || {};
+    const cached = ctx.storage.get("manualBackup");
+    const wantLive = snap.explicit === true || !cached || typeof cached !== "object";
+    if (wantLive) {
+      try {
+        const live = snapshotState();
+        ctx.storage.set("manualBackup", live);
+        snap.plugins[ctx.pluginId] = live;
+        return snap;
+      } catch (_e) {
+        // Fall through to cached backup when MT5 is disconnected
+      }
+    }
+    snap.plugins[ctx.pluginId] = cached && typeof cached === "object"
+      ? cached
+      : { drawings: [], templates: {}, replaceAll };
     return snap;
   });
 

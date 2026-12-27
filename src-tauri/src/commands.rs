@@ -272,6 +272,10 @@ pub async fn replay_start_simulation(
                     let st = ws.status();
                     drop(ws);
                     shared.emit_json("workspace:changed", json!(st));
+                    shared.pending_kernel_events.lock().unwrap().push_back((
+                        "workspace.saveChanged".to_string(),
+                        json!({ "activeSave": summary.name }),
+                    ));
                     shared.logger.log(
                         "INFO",
                         "workspace",
@@ -280,6 +284,9 @@ pub async fn replay_start_simulation(
                     );
                 }
             }
+            shared
+                .pending_on_session_open
+                .store(true, std::sync::atomic::Ordering::Release);
             let tf = timeframe
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "M5".to_string());
@@ -592,6 +599,7 @@ pub fn replay_seek_utc(
         if res.is_rewind {
             state.shared.outbox.lock().unwrap().clear();
             *state.shared.last_outbox_error.lock().unwrap() = None;
+            *state.shared.last_auto_pause_bid.lock().unwrap() = None;
             state
                 .shared
                 .last_dispatched_ms
@@ -605,14 +613,15 @@ pub fn replay_seek_utc(
                     ),
                     None,
                 );
-                let _ = state.shared.send_ipc_command(
+                state.shared.send_ipc_command(
                     cleanreplay_bridge::IpcAction::ResetSymbol,
                     &cleanreplay_bridge::ResetSymbolPayload {
                         symbol: mt5_symbol_name(&sym),
                     },
-                );
+                )?;
             }
         } else {
+            *state.shared.last_auto_pause_bid.lock().unwrap() = None;
             state.shared.logger.log(
                 "INFO",
                 "replay",
@@ -631,6 +640,18 @@ pub fn replay_seek_utc(
         .plugin_sync_dirty
         .store(true, std::sync::atomic::Ordering::Release);
     state.shared.emit_snapshot_if_due(true);
+    state.kernel.emit_action(
+        cleanreplay_plugins::hooks::canonical::AFTER_SEEK,
+        &json!({
+            "from_utc_sec": from_utc_sec,
+            "target_utc_sec": utc_sec,
+            "landed_utc_sec": snap.utc_sec,
+            "opts": {
+                "pauseAfter": seek_opts.pause_after,
+                "bulk": seek_opts.bulk,
+            }
+        }),
+    );
     Ok(snap)
 }
 
@@ -656,16 +677,17 @@ pub fn replay_restore_cursor(
         let (sym_opt, digits) = sym_digits;
         state.shared.outbox.lock().unwrap().clear();
         *state.shared.last_outbox_error.lock().unwrap() = None;
+        *state.shared.last_auto_pause_bid.lock().unwrap() = None;
         if let Some(sym) = sym_opt {
-            let _ = state.shared.notify_mt5_init_symbol(&sym, digits);
+            state.shared.notify_mt5_init_symbol(&sym, digits)?;
         }
         // Re-hydrate warmup bars up to exact restored cursor tick_in_day (zero mid-second shift)
         let reseed = {
             let mut r = state.shared.replay.lock().unwrap();
             r.rehydrate_to_cursor(&cursor, warmup_days)
-                .unwrap_or_default()
+                .map_err(|e| e.to_string())?
         };
-        let _ = state.shared.dispatch_batches(&reseed);
+        state.shared.dispatch_batches(&reseed)?;
         state.shared.replay.lock().unwrap().snapshot()
     };
     state
@@ -673,6 +695,15 @@ pub fn replay_restore_cursor(
         .plugin_sync_dirty
         .store(true, std::sync::atomic::Ordering::Release);
     state.shared.emit_snapshot_if_due(true);
+    state.kernel.emit_action(
+        cleanreplay_plugins::hooks::canonical::AFTER_SEEK,
+        &json!({
+            "from_utc_sec": snap.utc_sec,
+            "target_utc_sec": snap.utc_sec,
+            "landed_utc_sec": snap.utc_sec,
+            "restored": true,
+        }),
+    );
     Ok(snap)
 }
 
@@ -993,13 +1024,27 @@ pub fn plugin_reload(
     state: State<'_, AppState>,
     plugin_id: String,
 ) -> Result<ReloadReport, String> {
-    let report = state
-        .kernel
-        .reload_plugin(&plugin_id)
-        .map_err(|e| e.to_string())?;
+    let res = state.kernel.reload_plugin(&plugin_id);
     let _ = state.scan_and_load_manifests(&state.shared.plugins_dir);
     let _ = state.sync_hotkeys();
     state.emit_plugins_changed();
+    let report = res.map_err(|e| e.to_string())?;
+    // Sync disabled_plugins with kernel state and re-push active telemetry/scenes after reload
+    if report.state == cleanreplay_plugins::lifecycle::PluginState::Active {
+        state.shared.disabled_plugins.lock().unwrap().remove(&plugin_id);
+        state.shared.save_disabled_set();
+        state.shared.plugin_sync_dirty.store(true, std::sync::atomic::Ordering::Release);
+        state.repush_cached_scenes();
+        if let Some(acc) = state.shared.last_account_info.lock().unwrap().clone() {
+            state.kernel.emit_action("account.infoUpdated", &acc);
+        }
+        if let Some(spec) = state.shared.last_symbol_spec.lock().unwrap().clone() {
+            state.kernel.emit_action("symbol.specUpdated", &spec);
+        }
+        if let Some(vp) = state.shared.last_viewport.lock().unwrap().clone() {
+            state.kernel.emit_action("chart.viewportChanged", &vp);
+        }
+    }
     Ok(report)
 }
 
@@ -1032,7 +1077,7 @@ pub fn plugin_install(
             .shared
             .plugins_dir
             .join(".rollback")
-            .join(format!("{}-prev-{}", manifest.id, std::process::id()));
+            .join(format!("{}__prev_{}", manifest.id, std::process::id()));
         if let Some(p) = backup.parent() {
             let _ = fs::create_dir_all(p);
         }
@@ -1096,6 +1141,18 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
         .lock()
         .unwrap()
         .remove(&plugin_id);
+    state
+        .shared
+        .plugin_scene_cache
+        .lock()
+        .unwrap()
+        .remove(&plugin_id);
+    state
+        .shared
+        .widgets
+        .lock()
+        .unwrap()
+        .retain(|(pid, _), _| pid != &plugin_id);
     let _ = state.shared.send_ipc_command(
         cleanreplay_bridge::IpcAction::ClearNamespace,
         &cleanreplay_bridge::ClearNamespacePayload {
@@ -1105,6 +1162,18 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
     let target = state.shared.plugins_dir.join(&plugin_id);
     if target.is_dir() {
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+    }
+    let st_dir = state.shared.storage_dir.join(&plugin_id);
+    if st_dir.is_dir() {
+        let _ = fs::remove_dir_all(&st_dir);
+    }
+    if let Ok(entries) = fs::read_dir(&state.shared.icon_cache_dir) {
+        let prefix = format!("{plugin_id}.");
+        for ent in entries.flatten() {
+            if ent.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
     }
     {
         state
@@ -1242,8 +1311,12 @@ pub fn replay_set_timezone(
 ) -> Result<AppSettings, String> {
     let off = custom_offset_minutes.unwrap_or(0);
     let updated = state.shared.apply_timezone(&mode, off)?;
-    // Sync timezone-presets plugin if active
+    // Sync timezone-presets plugin without feedback-looping back into apply_timezone
     if state.kernel.is_active("timezone-presets") {
+        state
+            .shared
+            .suppress_tz_plugin_feedback
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = state.kernel.dispatch_ui_message(
             "timezone-presets",
             "tz-settings",
@@ -1256,6 +1329,10 @@ pub fn replay_set_timezone(
                 }
             }),
         );
+        state
+            .shared
+            .suppress_tz_plugin_feedback
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
     Ok(updated)
 }
@@ -1634,8 +1711,23 @@ pub fn workspace_restore_backup(
     state: State<'_, AppState>,
     backup_id: String,
 ) -> Result<(), String> {
-    state.shared.workspace.lock().unwrap().restore_backup(&backup_id)?;
-    state.kernel.emit_action("session.restore", &json!({ "backupId": backup_id }));
+    let plugins_map = {
+        let ws = state.shared.workspace.lock().unwrap();
+        ws.restore_backup(&backup_id)?;
+        let _active = ws.status().active_save;
+        let mut map = Value::Object(serde_json::Map::new());
+        if ws.status().active_save.is_some() {
+            if let Ok(Some(bytes)) = ws.read_save_file("session.json") {
+                if let Ok(sess) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(p) = sess.get("plugins").cloned() {
+                        map = p;
+                    }
+                }
+            }
+        }
+        map
+    };
+    state.kernel.emit_action("session.restore", &plugins_map);
     Ok(())
 }
 
@@ -1941,6 +2033,15 @@ pub async fn plugin_install_remote(
                 let _ = cache_plugin_icon(&state.shared.icon_cache_dir, &pdir, &manifest.id, icon_ref);
             }
             commit_update(&plugins_dir, &tx);
+            // If user explicitly updated/reinstalled, clear disabled state only when newly activated
+            if matches!(
+                snap_res.as_ref().map(|s| s.state),
+                Ok(cleanreplay_plugins::lifecycle::PluginState::Active)
+            ) {
+                state.shared.disabled_plugins.lock().unwrap().remove(&manifest.id);
+                state.shared.save_disabled_set();
+            }
+            state.emit_plugins_changed();
             snap_res.map_err(|e| e.to_string())
         }
         Err(err) => {
@@ -1996,6 +2097,7 @@ pub async fn plugin_icon_data_url(
         let mime = match ext.as_str() {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
             _ => "image/svg+xml",
         };
         const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

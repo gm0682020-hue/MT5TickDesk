@@ -53,7 +53,9 @@ mod win_impl {
     use std::sync::{Arc, OnceLock};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_RETURN};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CAPITAL, VK_RETURN,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
         IsIconic, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
@@ -126,8 +128,12 @@ mod win_impl {
                         return 1;
                     }
                 } else if kbd.vkCode == u32::from(VK_RETURN) {
+                    let mod_down = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 // VK_CONTROL
+                        || (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0         // VK_SHIFT
+                        || (GetAsyncKeyState(0x12) as u16 & 0x8000) != 0;        // VK_MENU
                     if is_down {
-                        if ctx.state.journal_ready_for_enter.load(Ordering::Acquire)
+                        if !mod_down
+                            && ctx.state.journal_ready_for_enter.load(Ordering::Acquire)
                             && is_target_window_focused(ctx)
                         {
                             if !ctx.swallowed_enter_down.swap(true, Ordering::AcqRel) {

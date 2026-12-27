@@ -17,7 +17,7 @@ MT5TickDesk separates **core replay fidelity**, **sandboxed plugins**, and **MT5
 | **Filter Hooks (Transform)** | `ctx.filter(hook, priority, fn)` | Deterministic pipeline by ascending priority: `session.collect`, `export.collect`, `trade.riskCalc`, `scene.transform` |
 
 ### Official Service Buses
-- **`snap@1` (`chart-snap`):** `capture`, `registerContributor`, `attachMeta`, `getSnap({ blindMode })`, `queryMatrix`. Separates fast capture (`T0`: raw PNG + immutable JSON sidecar containing `viewport_calibration` & `blind_ctx`) from lazy render (`T1`: vector-crisp matrix, entry/exit comparison, Contact Sheet).
+- **`snap@1` (`chart-snap`):** `capture`, `registerContributor`, `attachMeta`, `getSnap({ blindMode })`, `queryMatrix`. Separates fast capture (`T0`: raw PNG + immutable JSON sidecar containing `viewport_calibration` & `blind_ctx`) from lazy render (`T1`: vector-crisp matrix, entry/exit comparison, Contact Sheet). Also emits `snap.captureMeta` when a snapshot is saved so plugins can attach metadata or react to captures.
 - **`trader@1` (`paper-trader`):** Simulated positions/orders with raw Bid/Ask or custom fixed spread override, zero-spread support, configurable commission, MetaQuotes Demo lock when `accountInfo().trade_mode === "real"`, and **selectable Trade Bar mode** (`canvas` inside MT5 `OBJ_BITMAP_LABEL` vs `webview` floating bar).
 - **`journal@1` (`quick-journal` + `journal-addon-trader`):** Manual keyboard FSM (`1/2`, `Q/W/E/R`, `A/S/D`, `Enter`) + add-on origin tagging (`manual` / `simulated` / `hybrid`), optional chart setup toggle, and 3-way export (`Manual` / `Trade` / `Master`).
 
@@ -28,7 +28,7 @@ MT5TickDesk separates **core replay fidelity**, **sandboxed plugins**, and **MT5
 | JS API | Permission Gate | Purpose |
 |---|---|---|
 | `ctx.chart.setObject` / `deleteObject` / `clearNamespace` | `chart:draw` | Legacy/native MT5 primitives (`CR_PLG_<CRC32:08X>_<id>`, strictly `<= 63` chars) |
-| `ctx.chart.setScene(scene)` | `scene:render` or `chart:draw` | Atomic declarative scene graph per plugin namespace (max `256` primitives, `generation_id`-tracked, `layer_mask`: bit `0` = world overlay, bit `1` = screen-space HUD) |
+| `ctx.chart.setScene(scene)` | `scene:render` or `chart:draw` | Atomic declarative scene graph per plugin namespace (max `256` primitives, accepts `SceneRender` or legacy `ChartDraw`, `generation_id`-tracked, `layer_mask`: bit `0` = world overlay, bit `1` = screen-space HUD) |
 | `ctx.chart.viewport()` | `chart:telemetry` | Latest `ChartViewportPayload` (`time_left/right`, `price_min/max`, `width_px/height_px`, `dpi_scale`) |
 | `ctx.chart.symbolSpec()` | `symbol:spec` | Latest `SymbolSpecPayload` (`contract_size`, `tick_value`, `volume_min/max/step`, `stops_level`) |
 | `ctx.chart.accountInfo()` | `account:read` | Latest `AccountInfoPayload` (`trade_mode`: `demo` / `contest` / `real`, balance, leverage, currency) |
@@ -50,5 +50,6 @@ MT5TickDesk separates **core replay fidelity**, **sandboxed plugins**, and **MT5
 
 ### Reliability & Cleanup Guarantees
 - `CR_PLG_<CRC32:08X>_<id>` naming matches byte-for-byte between Rust (`mt5_plugin_object_name`) and MQL5 (`CrMakePluginObjName`).
-- Disabling/uninstalling a plugin emits `clear_namespace`; EA restart emits `clear_all_plugin_scenes` and re-syncs `init_symbol`.
+- Disabling/uninstalling a plugin emits `clear_namespace`; EA restart emits `clear_all_plugin_scenes`, resets `last_account_info`/`last_viewport`/`last_symbol_spec`, re-sends `init_symbol`/`set_hotkeys`/`query_symbol_spec`, re-pushes cached plugin scenes, and fires `scene.reset`.
 - Session folders are created immediately on `replay_start_simulation` (`create_new_session = true`); deleting a session always prompts whether to delete screenshots or move them to `<workspace>/archived_snapshots/`.
+- Compatibility notes: `ctx.provide` gates on `manifest.provides` (so lightweight providers declaring `provides: ["..."]` without `service:provide` continue working), and `ctx.trace.span` is available as low-risk telemetry without requiring `trace:write`.

@@ -297,7 +297,23 @@ void CrPruneClosedCharts()
       }
    }
    if(writeIdx != n)
+   {
       ArrayResize(g_charts, writeIdx);
+      int kh = 0;
+      for(int hi = 0; hi < ArraySize(g_hitboxes); hi++)
+      {
+         if(StringLen(ChartSymbol(g_hitboxes[hi].chart_id)) > 0)
+            g_hitboxes[kh++] = g_hitboxes[hi];
+      }
+      ArrayResize(g_hitboxes, kh);
+      int ks = 0;
+      for(int si = 0; si < ArraySize(g_scene_cache); si++)
+      {
+         if(StringLen(ChartSymbol(g_scene_cache[si].chart_id)) > 0)
+            g_scene_cache[ks++] = g_scene_cache[si];
+      }
+      ArrayResize(g_scene_cache, ks);
+   }
 }
 
 void CrTrackChart(const long cid, const string sym, const ENUM_TIMEFRAMES tf)
@@ -406,7 +422,12 @@ void CrProcessPendingTemplateAttaches()
          string sym = ChartSymbol(g_pending_tpl[i].chart_id);
          ENUM_TIMEFRAMES tf = ChartPeriod(g_pending_tpl[i].chart_id);
          if(StringLen(sym) > 0)
+         {
             CrEnsureHelperAttached(g_pending_tpl[i].chart_id, sym, tf);
+            string tp = StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"event\":\"template_applied\"}",
+                                     g_pending_tpl[i].chart_id, CrJsonEscape(sym), CrTfToString(tf));
+            CrEmitEvt(-1, "chart_lifecycle", tp);
+         }
       }
       else
       {
@@ -549,6 +570,20 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_SIZE, tickSize);
       CustomSymbolSetInteger(sym, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID);
       CustomSymbolSetInteger(sym, SYMBOL_SPREAD_FLOAT, (spreadMode > 0) ? 1 : 0);
+      double contractSize = 0.0, tickVal = 0.0, volMin = 0.0, volMax = 0.0, volStep = 0.0;
+      long stopsLvl = 0;
+      CrJsonGetDouble(payload, "contract_size", contractSize, 0.0);
+      CrJsonGetDouble(payload, "tick_value", tickVal, 0.0);
+      CrJsonGetDouble(payload, "volume_min", volMin, 0.0);
+      CrJsonGetDouble(payload, "volume_max", volMax, 0.0);
+      CrJsonGetDouble(payload, "volume_step", volStep, 0.0);
+      CrJsonGetLong(payload, "stops_level", stopsLvl, 0);
+      if(contractSize > 0.0) CustomSymbolSetDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE, contractSize);
+      if(tickVal > 0.0)      CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_VALUE, tickVal);
+      if(volMin > 0.0)       CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MIN, volMin);
+      if(volMax > 0.0)       CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MAX, volMax);
+      if(volStep > 0.0)      CustomSymbolSetDouble(sym, SYMBOL_VOLUME_STEP, volStep);
+      if(stopsLvl >= 0)      CustomSymbolSetInteger(sym, SYMBOL_TRADE_STOPS_LEVEL, (int)stopsLvl);
       SymbolSelect(sym, true);
       g_active_symbol = sym;
       g_active_point = point;
@@ -559,6 +594,8 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
                                  CrJsonEscape(sym), created ? "true" : "false", digits);
       CrLogBridge("INFO", StringFormat("init_symbol sym=%s created=%s digits=%I64d point=%.8f", sym, created ? "true" : "false", digits, point));
       CrEmitEvt(cmdSeq, "ack", ackP);
+      CrEmitSymbolSpec(sym);
+      CrEmitAccountInfo();
       CrWriteHeartbeat();
       return;
    }
@@ -728,6 +765,11 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       string ackP = StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"helper_attached\":%s,\"m1_bars\":%d}",
                                  cid, CrJsonEscape(sym), CrTimeframeToStr(tf), helperOk ? "true" : "false", m1Bars);
       CrEmitEvt(cmdSeq, "ack", ackP);
+      CrEmitEvt(-1, "chart_lifecycle", StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"event\":\"opened\"}",
+                                                    cid, CrJsonEscape(sym), CrTimeframeToStr(tf)));
+      CrEmitChartViewport(cid);
+      CrEmitSymbolSpec(sym);
+      CrEmitAccountInfo();
       CrWriteHeartbeat();
       return;
    }
@@ -906,9 +948,19 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
    if(action == "save_template")
    {
       long cid = 0;
+      string targetTf = "";
       string tplFile = StringFormat("templates/tpl_%I64d.tpl", cmdSeq);
       CrJsonGetLong(payload, "chart_id", cid, 0);
+      CrJsonGetString(payload, "chart_tf", targetTf, "");
       CrJsonGetString(payload, "tpl_file", tplFile, tplFile);
+      if(cid <= 0 && StringLen(targetTf) > 0)
+      {
+         ENUM_TIMEFRAMES wantTf = CrParseTimeframe(targetTf);
+         for(int ci = 0; ci < ArraySize(g_charts); ci++)
+         {
+            if(g_charts[ci].tf == wantTf) { cid = g_charts[ci].chart_id; break; }
+         }
+      }
       if(cid <= 0) cid = CrGetDefaultReplayChartId();
       if(cid <= 0)
       {
@@ -944,9 +996,19 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
    if(action == "apply_template")
    {
       long cid = 0;
+      string targetTf = "";
       string tplFile = "";
       CrJsonGetLong(payload, "chart_id", cid, 0);
+      CrJsonGetString(payload, "chart_tf", targetTf, "");
       CrJsonGetString(payload, "tpl_file", tplFile, "");
+      if(cid <= 0 && StringLen(targetTf) > 0)
+      {
+         ENUM_TIMEFRAMES wantTf = CrParseTimeframe(targetTf);
+         for(int ci = 0; ci < ArraySize(g_charts); ci++)
+         {
+            if(g_charts[ci].tf == wantTf) { cid = g_charts[ci].chart_id; break; }
+         }
+      }
       if(cid <= 0) cid = CrGetDefaultReplayChartId();
       if(cid <= 0)
       {
@@ -1099,16 +1161,35 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       CrJsonGetLong(payload, "layer_mask", layerMask, 3);
       CrJsonGetLong(payload, "scene_hash", sceneHash, 0);
       CrJsonGetLong(payload, "generation_id", genId, 0);
-      if(cid <= 0) cid = CrGetDefaultReplayChartId();
-      if(StringLen(ns) == 0 || cid <= 0)
+      CrPruneClosedCharts();
+      if(StringLen(ns) == 0)
       {
-         CrEmitError(cmdSeq, action, -1, "missing namespace or active replay chart");
+         CrEmitError(cmdSeq, action, -1, "missing namespace");
          return;
       }
       string primArr = "[]";
       CrJsonGetArray(payload, "primitives", primArr);
-      CrApplyScene(cid, ns, (uint)layerMask, sceneHash, genId, primArr);
-      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"namespace\":\"%s\",\"chart_id\":%I64d}", CrJsonEscape(ns), cid));
+      int appliedCharts = 0;
+      if(cid > 0)
+      {
+         CrApplyScene(cid, ns, (uint)layerMask, sceneHash, genId, primArr);
+         appliedCharts = 1;
+      }
+      else
+      {
+         for(int ci = 0; ci < ArraySize(g_charts); ci++)
+         {
+            CrApplyScene(g_charts[ci].chart_id, ns, (uint)layerMask, sceneHash, genId, primArr);
+            appliedCharts++;
+         }
+         if(appliedCharts == 0)
+         {
+            CrEmitError(cmdSeq, action, -1, "no active replay chart");
+            return;
+         }
+         cid = g_charts[0].chart_id;
+      }
+      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"namespace\":\"%s\",\"chart_id\":%I64d,\"charts\":%d}", CrJsonEscape(ns), cid, appliedCharts));
       return;
    }
 
@@ -1279,6 +1360,7 @@ struct CrSceneCacheEntry
    string ns;
    long   scene_hash;
    long   gen_id;
+   bool   has_hud;
 };
 
 CrHudHitbox       g_hitboxes[];
@@ -1405,8 +1487,8 @@ void CrClearAllPluginScenes()
          {
             if(StringFind(nm, "CR_HUD_") == 0)
             {
-               string resName = "::" + StringSubstr(nm, 0);
-               StringToLower(resName);
+               // Match exact casing created in CrApplyScene (::cr_hud_<cid>_<UPPER_HEX>)
+               string resName = "::cr_hud_" + StringSubstr(nm, 7);
                ResourceFree(resName);
             }
             ObjectDelete(cid, nm);
@@ -1433,6 +1515,9 @@ void CrDrawFilledRectArgb(uint &buf[], const int bw, const int bh, const int rx,
 
 void CrApplyScene(const long cid, const string ns, const uint layerMask, const long sceneHash, const long genId, const string primArrJson)
 {
+   string nsTag = StringFormat("%08X", CrCrc32String(ns));
+   string hudObj = StringFormat("CR_HUD_%I64d_%s", cid, nsTag);
+   string resName = StringFormat("::cr_hud_%I64d_%s", cid, nsTag);
    int cacheIdx = -1;
    for(int sc = 0; sc < ArraySize(g_scene_cache); sc++)
    {
@@ -1441,7 +1526,8 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
          cacheIdx = sc;
          if(genId > 0 && genId < g_scene_cache[sc].gen_id)
             return; // Ignore out-of-order older generation
-         if(sceneHash != 0 && g_scene_cache[sc].scene_hash == sceneHash)
+         bool hudMissing = g_scene_cache[sc].has_hud && (ObjectFind(cid, hudObj) < 0);
+         if(!hudMissing && sceneHash != 0 && g_scene_cache[sc].scene_hash == sceneHash)
             return;
          break;
       }
@@ -1457,6 +1543,7 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
       ArrayResize(g_scene_cache, cacheIdx + 1);
       g_scene_cache[cacheIdx].chart_id = cid;
       g_scene_cache[cacheIdx].ns = ns;
+      g_scene_cache[cacheIdx].has_hud = false;
    }
    g_scene_cache[cacheIdx].scene_hash = sceneHash;
    g_scene_cache[cacheIdx].gen_id = genId;
@@ -1498,7 +1585,8 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
    uint hudBuf[];
    ArrayResize(hudBuf, hudW * hudH);
    ArrayInitialize(hudBuf, 0x00000000);
-   TextSetFont("Arial", -(int)MathRound(10 * dpi), FW_BOLD);
+   // Positive pixel font height so DPI scaling is applied exactly once (negative = tenths of pt -> -10 was 1pt!)
+   TextSetFont("Arial", (int)MathRound(11 * dpi), FW_BOLD);
 
    string keptNames[];
    for(int i = 0; i < ArraySize(items); i++)
@@ -1590,6 +1678,8 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
       ObjectSetInteger(cid, objName, OBJPROP_COLOR, clr);
       ObjectSetInteger(cid, objName, OBJPROP_WIDTH, (int)MathMax(1, MathMin(5, width)));
       ObjectSetInteger(cid, objName, OBJPROP_SELECTABLE, sel);
+      ObjectSetInteger(cid, objName, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(cid, objName, OBJPROP_BACK, false);
       if(otype == OBJ_TREND)
       {
          ObjectSetInteger(cid, objName, OBJPROP_RAY_LEFT, false);
@@ -1616,20 +1706,25 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
          ObjectDelete(cid, nm);
    }
 
-   string nsTag = StringFormat("%08X", CrCrc32String(ns));
-   string hudObj = StringFormat("CR_HUD_%I64d_%s", cid, nsTag);
-   string resName = StringFormat("::cr_hud_%I64d_%s", cid, nsTag);
+   g_scene_cache[cacheIdx].has_hud = hasHud;
    if(hasHud)
    {
-      ResourceCreate(resName, hudBuf, (uint)hudW, (uint)hudH, 0, 0, (uint)hudW, COLOR_FORMAT_ARGB_NORMALIZE);
+      if(!ResourceCreate(resName, hudBuf, (uint)hudW, (uint)hudH, 0, 0, (uint)hudW, COLOR_FORMAT_ARGB_NORMALIZE))
+         CrLogBridge("ERROR", StringFormat("ResourceCreate failed for %s err=%d", resName, GetLastError()));
       if(ObjectFind(cid, hudObj) < 0)
-         ObjectCreate(cid, hudObj, OBJ_BITMAP_LABEL, 0, 0, 0);
+      {
+         if(!ObjectCreate(cid, hudObj, OBJ_BITMAP_LABEL, 0, 0, 0))
+            CrLogBridge("ERROR", StringFormat("ObjectCreate failed for %s err=%d", hudObj, GetLastError()));
+      }
       ObjectSetInteger(cid, hudObj, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(cid, hudObj, OBJPROP_XDISTANCE, anchorX);
       ObjectSetInteger(cid, hudObj, OBJPROP_YDISTANCE, anchorY);
+      ObjectSetInteger(cid, hudObj, OBJPROP_BACK, false);
+      ObjectSetInteger(cid, hudObj, OBJPROP_ZORDER, 1000);
       ObjectSetInteger(cid, hudObj, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(cid, hudObj, OBJPROP_HIDDEN, true);
-      ObjectSetString(cid, hudObj, OBJPROP_BMPFILE, resName);
+      if(!ObjectSetString(cid, hudObj, OBJPROP_BMPFILE, resName))
+         CrLogBridge("ERROR", StringFormat("OBJPROP_BMPFILE failed for %s err=%d", hudObj, GetLastError()));
    }
    else
    {
@@ -1782,6 +1877,17 @@ void OnChartEvent(const int id,
 
    if(id == CHARTEVENT_CUSTOM + CR_EVT_CHART_VIEWPORT)
    {
+      ENUM_TIMEFRAMES curTf = ChartPeriod(lparam);
+      for(int ci = 0; ci < ArraySize(g_charts); ci++)
+      {
+         if(g_charts[ci].chart_id == lparam && g_charts[ci].tf != curTf)
+         {
+            g_charts[ci].tf = curTf;
+            CrEmitEvt(-1, "chart_lifecycle", StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"event\":\"tf_changed\"}",
+                                                          lparam, CrJsonEscape(g_charts[ci].symbol), CrTfToString(curTf)));
+            break;
+         }
+      }
       CrEmitChartViewport(lparam);
       return;
    }
@@ -1801,8 +1907,8 @@ void OnChartEvent(const int id,
             for(int i = 0; i < ArraySize(g_hitboxes); i++)
             {
                if(g_hitboxes[i].chart_id == srcCid &&
-                  px >= g_hitboxes[i].x && px <= g_hitboxes[i].x + g_hitboxes[i].w &&
-                  py >= g_hitboxes[i].y && py <= g_hitboxes[i].y + g_hitboxes[i].h)
+                  px >= g_hitboxes[i].x && px < g_hitboxes[i].x + g_hitboxes[i].w &&
+                  py >= g_hitboxes[i].y && py < g_hitboxes[i].y + g_hitboxes[i].h)
                {
                   string ap = StringFormat("{\"chart_id\":%I64d,\"element_id\":\"%s\",\"x\":%d,\"y\":%d}",
                                            srcCid, CrJsonEscape(g_hitboxes[i].element_id), px, py);
@@ -1826,17 +1932,21 @@ void OnChartEvent(const int id,
          string kindCh = StringSubstr(sparam, 0, 1);
          string change = (kindCh == "X") ? "deleted" : (kindCh == "E") ? "edited" : "drag_end";
          string objName = CR_PLG_PREFIX + StringSubstr(sparam, 2);
-         long srcCid = CrGetDefaultReplayChartId();
-         for(int ci = 0; ci < ArraySize(g_charts); ci++)
+         long srcCid = (kindCh == "X" && lparam > 0) ? lparam : CrGetDefaultReplayChartId();
+         long timeSec = (kindCh == "X") ? 0 : lparam;
+         if(kindCh != "X")
          {
-            if(ObjectFind(g_charts[ci].chart_id, objName) >= 0)
+            for(int ci = 0; ci < ArraySize(g_charts); ci++)
             {
-               srcCid = g_charts[ci].chart_id;
-               break;
+               if(ObjectFind(g_charts[ci].chart_id, objName) >= 0)
+               {
+                  srcCid = g_charts[ci].chart_id;
+                  break;
+               }
             }
          }
          string op = StringFormat("{\"chart_id\":%I64d,\"object_name\":\"%s\",\"change\":\"%s\",\"time_chart_sec\":%I64d,\"price\":%.8f}",
-                                  srcCid, CrJsonEscape(objName), change, lparam, dparam);
+                                  srcCid, CrJsonEscape(objName), change, timeSec, dparam);
          CrEmitEvt(-1, "object_changed", op);
       }
       return;

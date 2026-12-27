@@ -276,24 +276,27 @@ export function resolveLocaleDir(lang: AppLang, plugins?: PluginSummaryDto[]): '
 
 export function t(lang: AppLang, key: I18nKey): string {
   const code = normLang(lang);
-  const pack = appDictByLang[code];
+  const base = code.split('-')[0];
+  const pack = appDictByLang[code] ?? appDictByLang[base];
   if (pack && typeof pack[key] === 'string' && pack[key].length > 0) {
     return pack[key];
   }
-  if (code === 'fa') return FA[key] ?? EN[key];
+  if (base === 'fa') return FA[key] ?? EN[key];
   return EN[key];
 }
 
 export function getPluginStrings(lang: AppLang, pluginId: string): Record<string, string> {
   const code = normLang(lang);
-  return pluginStringsByLang[code]?.[pluginId] ?? {};
+  const base = code.split('-')[0];
+  return pluginStringsByLang[code]?.[pluginId] ?? pluginStringsByLang[base]?.[pluginId] ?? {};
 }
 
 export function trPlugin(lang: AppLang, pluginId: string, text: string | undefined): string {
   if (!text) return text ?? '';
   const code = normLang(lang);
+  const base = code.split('-')[0];
   if (code === 'en' && !pluginStringsByLang['en']?.[pluginId]) return text;
-  const dict = pluginStringsByLang[code]?.[pluginId];
+  const dict = pluginStringsByLang[code]?.[pluginId] ?? pluginStringsByLang[base]?.[pluginId];
   if (!dict) return text;
   if (Object.prototype.hasOwnProperty.call(dict, text)) return dict[text];
   // Match compact counter labels like "Snap (3)" -> "<Snap> (3)"
@@ -303,6 +306,16 @@ export function trPlugin(lang: AppLang, pluginId: string, text: string | undefin
     if (Object.prototype.hasOwnProperty.call(dict, stem)) {
       return `${dict[stem]} (${countMatch[2]})`;
     }
+  }
+  // Match jump button labels like "Next 12:00" or "Next 12:00+1"
+  const nextMatch = /^Next\s+(\d{1,2}:\d{2}(\+\d+)?)$/.exec(text);
+  if (nextMatch && Object.prototype.hasOwnProperty.call(dict, 'Next')) {
+    return `${dict['Next']} ${nextMatch[1]}`;
+  }
+  // Match "Key: T" style chips
+  const keyMatch = /^Key:\s*(.+)$/.exec(text);
+  if (keyMatch && Object.prototype.hasOwnProperty.call(dict, 'Key')) {
+    return `${dict['Key']}: ${keyMatch[1]}`;
   }
   return text;
 }

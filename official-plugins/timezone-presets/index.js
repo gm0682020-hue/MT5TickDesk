@@ -62,10 +62,7 @@ export default function apply(ctx) {
   };
 
   const installProjector = () => {
-    if (projectorDisposer) {
-      projectorDisposer();
-      projectorDisposer = null;
-    }
+    const prevDisposer = projectorDisposer;
     const preset = findPreset(mode);
     const desc =
       mode === "CUSTOM_OFFSET"
@@ -73,7 +70,11 @@ export default function apply(ctx) {
         : mode === "UTC"
           ? { modeId: "UTC", fixedOffsetMinutes: 0 }
           : { modeId: preset.value, ianaZone: preset.iana, extraOffsetMinutes: preset.extra };
+    // Register NEW projector BEFORE disposing old one to eliminate transient UTC flash!
     projectorDisposer = ctx.kernel.registerTimeProjector(desc);
+    if (prevDisposer) {
+      try { prevDisposer(); } catch (_) {}
+    }
   };
 
   const renderAll = () => {

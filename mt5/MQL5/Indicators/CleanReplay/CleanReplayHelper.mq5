@@ -137,10 +137,20 @@ void OnChartEvent(const int id,
          int sub = 0;
          datetime dt = 0;
          double pr = 0.0;
-         if(!ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr))
-            return;
+         // Do NOT abort when ChartXYToTimePrice fails — screen-space HUD hitboxes still need (cx, cy)!
+         bool ok = ChartXYToTimePrice(ChartID(), cx, cy, sub, dt, pr);
+         if(!ok) { dt = 0; pr = 0.0; }
          string meta = StringFormat("%I64d|click|%d|%d|%I64d", ChartID(), cx, cy, (long)dt);
          EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, pr, meta);
+         return;
+      }
+      if(id == CHARTEVENT_OBJECT_CLICK && StringFind(sparam, "CR_HUD_") == 0)
+      {
+         // OBJ_BITMAP_LABEL clicks fire CHARTEVENT_OBJECT_CLICK and suppress CHARTEVENT_CLICK in MT5
+         int cx = (int)lparam;
+         int cy = (int)dparam;
+         string meta = StringFormat("%I64d|click|%d|%d|0", ChartID(), cx, cy);
+         EventChartCustom(InpBridgeChartId, CR_EVT_POINTER, 0, 0.0, meta);
          return;
       }
       if(id == CHARTEVENT_MOUSE_MOVE)
@@ -171,7 +181,7 @@ void OnChartEvent(const int id,
          // lparam = t1 (epoch sec), dparam = price, sparam = "<D|E|X>|<name without CR_PLG_>"
          string kindCh = (id == CHARTEVENT_OBJECT_DELETE) ? "X"
                        : (id == CHARTEVENT_OBJECT_ENDEDIT) ? "E" : "D";
-         long t1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0 : (long)ObjectGetInteger(ChartID(), sparam, OBJPROP_TIME, 0);
+         long t1 = (id == CHARTEVENT_OBJECT_DELETE) ? ChartID() : (long)ObjectGetInteger(ChartID(), sparam, OBJPROP_TIME, 0);
          double p1 = (id == CHARTEVENT_OBJECT_DELETE) ? 0.0 : ObjectGetDouble(ChartID(), sparam, OBJPROP_PRICE, 0);
          string tail = StringSubstr(sparam, StringLen(CR_PLG_PREFIX)); // <= 56 chars
          EventChartCustom(InpBridgeChartId, CR_EVT_OBJECT_CHANGED, t1, p1, kindCh + "|" + tail);

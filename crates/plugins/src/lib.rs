@@ -833,6 +833,12 @@ impl KernelShared {
         } else {
             None
         };
+        let cur_depth = sandbox::exec_lock_depth();
+        if cur_depth >= 16 {
+            return Err(PluginError::HostError(
+                "service call recursion limit (16) exceeded".to_string(),
+            ));
+        }
         sandbox::enter_exec_lock();
         struct DepthPop;
         impl Drop for DepthPop {
@@ -870,6 +876,12 @@ impl KernelShared {
         } else {
             None
         };
+        let cur_depth = sandbox::exec_lock_depth();
+        if cur_depth >= 16 {
+            return Err(PluginError::HostError(
+                "service call recursion limit (16) exceeded".to_string(),
+            ));
+        }
         sandbox::enter_exec_lock();
         struct DepthPop;
         impl Drop for DepthPop {
@@ -1039,27 +1051,79 @@ impl PluginKernel {
 
         let mut packages = Vec::new();
         for dir in dirs {
-            let manifest_path = dir.join("manifest.json");
-            if !manifest_path.exists() {
-                continue;
-            }
+            // Check symlink BEFORE reading manifest.json so symlinks cannot escape plugins_dir
             if std::fs::symlink_metadata(&dir)
                 .map(|m| m.file_type().is_symlink())
                 .unwrap_or(true)
             {
                 continue;
             }
-            let raw_manifest = read_plugin_file_safe(&dir, "manifest.json")?;
-            let manifest = PluginManifest::from_json_str(&raw_manifest)?;
+            let manifest_path = dir.join("manifest.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let folder_name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let raw_manifest = match read_plugin_file_safe(&dir, "manifest.json") {
+                Ok(r) if r.len() <= 256 * 1024 => r,
+                Ok(_) => {
+                    self.shared.push_log(&folder_name, "error", "manifest.json exceeds 256 KiB cap".into());
+                    continue;
+                }
+                Err(e) => {
+                    self.shared.push_log(&folder_name, "error", format!("failed reading manifest.json: {e}"));
+                    continue;
+                }
+            };
+            let manifest = match PluginManifest::from_json_str(&raw_manifest) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.shared.push_log(&folder_name, "error", format!("invalid manifest.json: {e}"));
+                    continue;
+                }
+            };
+            if manifest.id != folder_name {
+                self.shared.push_log(
+                    &folder_name,
+                    "error",
+                    format!("manifest id '{}' does not match folder name '{folder_name}'", manifest.id),
+                );
+                continue;
+            }
             let main_js = match &manifest.main {
-                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
+                Some(rel) => match read_plugin_file_safe(&dir, rel) {
+                    Ok(js) if js.len() <= 4 * 1024 * 1024 => Some(js),
+                    Ok(_) => {
+                        self.shared.push_log(&manifest.id, "error", "plugin main JS exceeds 4 MiB cap".into());
+                        continue;
+                    }
+                    Err(e) => {
+                        self.shared.push_log(&manifest.id, "error", format!("failed reading main '{rel}': {e}"));
+                        continue;
+                    }
+                },
                 None => None,
             };
             let theme_css = match &manifest.theme {
-                Some(rel) => Some(read_plugin_file_safe(&dir, rel)?),
+                Some(rel) => match read_plugin_file_safe(&dir, rel) {
+                    Ok(css) => Some(css),
+                    Err(e) => {
+                        self.shared.push_log(&manifest.id, "error", format!("failed reading theme '{rel}': {e}"));
+                        continue;
+                    }
+                },
                 None => None,
             };
-            let locales = load_plugin_locales_safe(&dir, &manifest)?;
+            let locales = match load_plugin_locales_safe(&dir, &manifest) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.shared.push_log(&manifest.id, "error", format!("failed loading locales: {e}"));
+                    continue;
+                }
+            };
             packages.push(PluginPackage {
                 manifest,
                 main_js,
@@ -1072,8 +1136,12 @@ impl PluginKernel {
         self.register_packages(packages)
     }
 
-    /// Registers a batch of plugin packages statically (validates DAG, sanitizes CSS, 0 JS executed).
+    /// Registers a batch of plugin packages statically (validates DAG BEFORE unloading live plugins, 0 JS executed).
     pub fn register_packages(&self, packages: Vec<PluginPackage>) -> Result<Vec<String>, PluginError> {
+        let manifests: Vec<PluginManifest> = packages.iter().map(|p| p.manifest.clone()).collect();
+        // Validate DAG up front so invalid candidate sets NEVER tear down currently working plugins!
+        crate::manifest::resolve_load_order(&manifests)?;
+
         // Tear down any existing active plugins first in reverse order
         let existing_active: Vec<String> = {
             let inner = self.shared.inner.lock().unwrap();
@@ -1090,7 +1158,6 @@ impl PluginKernel {
             let _ = self.unload_plugin(&id);
         }
 
-        let manifests: Vec<PluginManifest> = packages.iter().map(|p| p.manifest.clone()).collect();
         let mut inner = self.shared.inner.lock().unwrap();
         let order = inner.registry.register_manifests(manifests)?;
 
@@ -1125,8 +1192,18 @@ impl PluginKernel {
         };
         let mut activated = Vec::with_capacity(plan.len());
         for id in plan {
-            self.activate_plugin(&id)?;
-            activated.push(id);
+            match self.activate_plugin(&id) {
+                Ok(()) => activated.push(id),
+                Err(err) => {
+                    // Isolate activation failure so one broken plugin never stops sibling onStartup plugins!
+                    self.shared.push_log(&id, "error", format!("activation failed: {err}"));
+                    let mut inner = self.shared.inner.lock().unwrap();
+                    if let Some(lc) = inner.lifecycles.get_mut(&id) {
+                        lc.last_error = Some(err.to_string());
+                        lc.transition(PluginState::Faulted);
+                    }
+                }
+            }
         }
         Ok(activated)
     }
@@ -1270,17 +1347,8 @@ impl PluginKernel {
             inner.sources.get(plugin_id).and_then(|p| p.root_dir.clone())
         };
 
-        // Cascade dependents before reloading
-        let dependents = {
-            let inner = self.shared.inner.lock().unwrap();
-            inner.registry.cascade_dependents(plugin_id)
-        };
-        for dep in &dependents {
-            self.teardown_single(dep, PluginState::Registered, None);
-        }
-        self.teardown_single(plugin_id, PluginState::Registered, None);
-
-        // If backed by a directory on disk, re-read manifest + main + theme safely
+        // Validate new candidate package BEFORE tearing down live plugin + dependents!
+        let mut next_pkg: Option<PluginPackage> = None;
         if let Some(dir) = was_faulted_or_registered {
             let raw_manifest = read_plugin_file_safe(&dir, "manifest.json")?;
             let manifest = PluginManifest::from_json_str(&raw_manifest)?;
@@ -1299,10 +1367,34 @@ impl PluginKernel {
                 None => None,
             };
             let locales = load_plugin_locales_safe(&dir, &manifest)?;
+            next_pkg = Some(PluginPackage {
+                manifest,
+                main_js,
+                theme_css,
+                locales,
+                root_dir: Some(dir),
+            });
+        }
+
+        // Preserve enabled flag so reloading a disabled plugin never silently re-enables it
+        let was_enabled = self.shared.inner.lock().unwrap().registry.is_enabled(plugin_id);
+
+        // Cascade dependents before reloading
+        let dependents = {
+            let inner = self.shared.inner.lock().unwrap();
+            inner.registry.cascade_dependents(plugin_id)
+        };
+        for dep in &dependents {
+            self.teardown_single(dep, PluginState::Registered, None);
+        }
+        self.teardown_single(plugin_id, PluginState::Registered, None);
+
+        // Commit validated package
+        if let Some(pkg) = next_pkg {
             let mut inner = self.shared.inner.lock().unwrap();
-            inner.registry.upsert_manifest(manifest.clone())?;
-            if let Some(css) = &theme_css {
-                if manifest.permissions.contains(&Permission::ThemeOverride) {
+            inner.registry.upsert_manifest(pkg.manifest.clone())?;
+            if let Some(css) = &pkg.theme_css {
+                if pkg.manifest.permissions.contains(&Permission::ThemeOverride) {
                     inner.themes.insert(plugin_id.to_string(), sanitize_theme_css(css));
                 } else {
                     inner.themes.remove(plugin_id);
@@ -1310,32 +1402,27 @@ impl PluginKernel {
             } else {
                 inner.themes.remove(plugin_id);
             }
-            inner.sources.insert(
-                plugin_id.to_string(),
-                PluginPackage {
-                    manifest,
-                    main_js,
-                    theme_css,
-                    locales,
-                    root_dir: Some(dir),
-                },
-            );
+            inner.sources.insert(plugin_id.to_string(), pkg);
         }
 
-        self.activate_plugin(plugin_id)?;
-        // Re-activate cascaded dependents in forward load_order
-        let to_reactivate: Vec<String> = {
-            let inner = self.shared.inner.lock().unwrap();
-            inner
-                .registry
-                .load_order()
-                .iter()
-                .filter(|id| dependents.contains(id) && inner.registry.is_enabled(id))
-                .cloned()
-                .collect()
-        };
-        for dep in to_reactivate {
-            self.activate_plugin(&dep)?;
+        if was_enabled {
+            self.activate_plugin(plugin_id)?;
+            // Re-activate cascaded dependents in forward load_order (isolate individual failures)
+            let to_reactivate: Vec<String> = {
+                let inner = self.shared.inner.lock().unwrap();
+                inner
+                    .registry
+                    .load_order()
+                    .iter()
+                    .filter(|id| dependents.contains(id) && inner.registry.is_enabled(id))
+                    .cloned()
+                    .collect()
+            };
+            for dep in to_reactivate {
+                if let Err(err) = self.activate_plugin(&dep) {
+                    self.shared.push_log(&dep, "error", format!("dependent re-activation failed: {err}"));
+                }
+            }
         }
 
         let state = {
@@ -1585,7 +1672,15 @@ impl PluginKernel {
         for cb_ref in cbs {
             if let Err(err) = self.invoke_callback(plugin_id, cb_ref, message.clone()) {
                 self.handle_plugin_fault(plugin_id, &err);
-                return Err(err);
+                self.shared.push_log(
+                    plugin_id,
+                    "error",
+                    format!("onMessage('{widget_id}') handler fault: {err}"),
+                );
+                // Keep notifying remaining handlers only if plugin stayed active; break cleanly if faulted
+                if !self.is_active(plugin_id) {
+                    return Err(err);
+                }
             }
         }
         Ok(())
@@ -1595,6 +1690,11 @@ impl PluginKernel {
     pub fn pump_timers(&self, now_ms: u64) {
         let due = {
             let mut inner = self.shared.inner.lock().unwrap();
+            // Rebase if caller jumps straight to epoch ms before any timer tick
+            if inner.now_ms == 0 && now_ms > 86_400_000 {
+                inner.now_ms = now_ms;
+                return;
+            }
             inner.now_ms = now_ms;
             inner.timers.collect_due(now_ms)
         };
@@ -1603,6 +1703,15 @@ impl PluginKernel {
                 self.invoke_callback(&timer.plugin_id, timer.callback_ref, serde_json::Value::Null)
             {
                 self.handle_plugin_fault(&timer.plugin_id, &err);
+            } else if !timer.interval {
+                // Free fired one-shot setTimeout closure & EffectStack entry to eliminate memory leak!
+                if let Some(sb) = self.shared.get_sandbox(&timer.plugin_id) {
+                    sb.lock().unwrap().remove_callback(timer.callback_ref);
+                }
+                let mut inner = self.shared.inner.lock().unwrap();
+                if let Some(lc) = inner.lifecycles.get_mut(&timer.plugin_id) {
+                    lc.effects.remove_timer(timer.timer_id);
+                }
             }
         }
     }

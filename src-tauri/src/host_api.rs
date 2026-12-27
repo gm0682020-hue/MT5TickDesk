@@ -581,6 +581,16 @@ impl HostApi for AppHostApi {
             namespace: namespace.to_string(),
         };
         self.shared
+            .plugin_scene_generations
+            .lock()
+            .unwrap()
+            .remove(namespace);
+        self.shared
+            .plugin_scene_cache
+            .lock()
+            .unwrap()
+            .remove(namespace);
+        self.shared
             .send_ipc_command(IpcAction::ClearNamespace, &payload)
             .map_err(PluginError::HostError)?;
         Ok(())
@@ -708,24 +718,28 @@ impl HostApi for AppHostApi {
             (cid, mb.root().join(&rel))
         };
 
-        let _ = chart_tf;
         self.shared
             .send_ipc_command(
                 IpcAction::SaveTemplate,
                 &SaveTemplatePayload {
                     chart_id,
                     tpl_file: rel,
+                    chart_tf: if chart_tf.trim().is_empty() { None } else { Some(chart_tf.trim().to_string()) },
                 },
             )
             .map_err(PluginError::HostError)?;
 
-        for _ in 0..20 {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        loop {
             if tpl_path.is_file() {
                 if let Ok(bytes) = std::fs::read(&tpl_path) {
                     return Ok(bytes);
                 }
             }
-            std::thread::sleep(Duration::from_millis(15));
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
 
         Ok(Vec::new())
@@ -747,13 +761,13 @@ impl HostApi for AppHostApi {
                 .and_then(|h| h.chart_ids.first().copied())
                 .unwrap_or(0)
         };
-        let _ = chart_tf;
         self.shared
             .send_ipc_command(
                 IpcAction::ApplyTemplate,
                 &ApplyTemplatePayload {
                     chart_id,
                     tpl_file: rel,
+                    chart_tf: if chart_tf.trim().is_empty() { None } else { Some(chart_tf.trim().to_string()) },
                 },
             )
             .map_err(PluginError::HostError)?;
@@ -803,10 +817,22 @@ impl HostApi for AppHostApi {
                     if bytes.starts_with(PNG_MAGIC) {
                         let _ = std::fs::remove_file(&out_path);
                         let final_bytes = if blind_mask {
+                            let dpi = self
+                                .shared
+                                .last_viewport
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .and_then(|v| v.get("dpi_scale"))
+                                .and_then(|x| x.as_f64())
+                                .filter(|d| d.is_finite() && *d >= 1.0 && *d <= 4.0)
+                                .unwrap_or(1.0);
+                            let mw = (360.0 * dpi).round() as u32;
+                            let mh = (36.0 * dpi).round() as u32;
                             crate::chart_graphics::mask_png_top_left_header(
                                 &bytes,
-                                360,
-                                34,
+                                mw,
+                                mh,
                                 [0x11, 0x18, 0x27],
                             )
                             .unwrap_or(bytes)
@@ -956,6 +982,10 @@ impl HostApi for AppHostApi {
             ),
         };
 
+        if !self.shared.suppress_tz_plugin_feedback.load(Ordering::SeqCst) {
+            let _ = self.shared.apply_timezone(mode_id, fixed_mins);
+        }
+        // Always ensure exact requested projector (e.g. custom IANA zone / extra_mins) is active
         {
             let mut r = self.shared.replay.lock().unwrap();
             r.set_time_projector(projector);
@@ -990,10 +1020,10 @@ impl HostApi for AppHostApi {
         let mut guard = self.shared.active_projector_handle.lock().unwrap();
         if *guard == Some(handle) {
             *guard = None;
-            let mut r = self.shared.replay.lock().unwrap();
-            r.set_time_projector(Arc::new(UtcTimeProjector));
-            drop(r);
-            self.shared.emit_snapshot_if_due(true);
+            drop(guard);
+            if !self.shared.suppress_tz_plugin_feedback.load(Ordering::SeqCst) {
+                let _ = self.shared.apply_timezone("UTC", 0);
+            }
         }
         Ok(())
     }
@@ -1247,7 +1277,7 @@ impl HostApi for AppHostApi {
 
     fn fs_write_atomic(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         file_token: &str,
         bytes: &[u8],
     ) -> Result<(), PluginError> {
@@ -1255,19 +1285,21 @@ impl HostApi for AppHostApi {
             .fs_tokens
             .write_atomic(file_token, bytes)
             .map_err(|e| PluginError::HostError(e.to_string()))?;
-        self.shared.emit_json(
-            "session:saved",
-            json!({
-                "ts_utc_ms": now_utc_ms(),
-                "ok": true,
-            }),
-        );
+        if plugin_id == "session-persistence" {
+            self.shared.emit_json(
+                "session:saved",
+                json!({
+                    "ts_utc_ms": now_utc_ms(),
+                    "ok": true,
+                }),
+            );
+        }
         Ok(())
     }
 
     fn fs_write_atomic_in_dir(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         dir_token: &str,
         rel_path: &str,
         bytes: &[u8],
@@ -1276,13 +1308,15 @@ impl HostApi for AppHostApi {
             .fs_tokens
             .write_atomic_in_dir(dir_token, rel_path, bytes)
             .map_err(|e| PluginError::HostError(e.to_string()))?;
-        self.shared.emit_json(
-            "session:saved",
-            json!({
-                "ts_utc_ms": now_utc_ms(),
-                "ok": true,
-            }),
-        );
+        if plugin_id == "session-persistence" && rel_path.ends_with("session.json") {
+            self.shared.emit_json(
+                "session:saved",
+                json!({
+                    "ts_utc_ms": now_utc_ms(),
+                    "ok": true,
+                }),
+            );
+        }
         Ok(())
     }
 
@@ -1570,11 +1604,6 @@ impl HostApi for AppHostApi {
     // Kernel v4: Bidirectional Scene, Telemetry & ReplayMoment Sidecar Sockets
     fn chart_set_scene(&self, namespace: &str, scene: Value) -> Result<(), PluginError> {
         let gen = self.shared.next_scene_generation.fetch_add(1, Ordering::Relaxed);
-        self.shared
-            .plugin_scene_generations
-            .lock()
-            .unwrap()
-            .insert(namespace.to_string(), gen);
 
         let chart_id = scene.get("chart_id").and_then(|v| v.as_i64());
         let chart_tf = scene
@@ -1622,14 +1651,27 @@ impl HostApi for AppHostApi {
         payload
             .validate()
             .map_err(|e| PluginError::HostError(e.to_string()))?;
+        let cache_val = serde_json::to_value(&payload).unwrap_or(Value::Null);
         self.shared
             .send_ipc_command(IpcAction::SetScene, &payload)
             .map_err(PluginError::HostError)?;
+        // Update generation & replay cache ONLY after IPC command succeeds
+        self.shared
+            .plugin_scene_generations
+            .lock()
+            .unwrap()
+            .insert(namespace.to_string(), gen);
+        self.shared
+            .plugin_scene_cache
+            .lock()
+            .unwrap()
+            .insert(namespace.to_string(), cache_val);
         Ok(())
     }
 
     fn chart_clear_all_plugin_scenes(&self) -> Result<(), PluginError> {
         self.shared.plugin_scene_generations.lock().unwrap().clear();
+        self.shared.plugin_scene_cache.lock().unwrap().clear();
         self.shared
             .send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}))
             .map_err(PluginError::HostError)?;

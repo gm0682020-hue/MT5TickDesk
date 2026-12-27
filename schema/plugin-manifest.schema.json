@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://cleanreplay.local/schema/plugin-manifest.v2.json",
-  "title": "CleanReplay Plugin Manifest v2.0",
+  "$id": "https://mt5tickdesk.local/schema/plugin-manifest.v2.json",
+  "title": "MT5TickDesk Plugin Manifest v2.0 / v2.1",
   "type": "object",
   "required": ["id", "name", "version", "apiVersion", "permissions"],
   "additionalProperties": false,
@@ -9,9 +9,29 @@
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
     "name": { "type": "string", "minLength": 1, "maxLength": 64 },
     "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$" },
-    "apiVersion": { "const": "2.0" },
-    "description": { "type": "string", "maxLength": 240 },
+    "apiVersion": { "enum": ["2.0", "2.1"] },
+    "description": { "type": "string", "maxLength": 480 },
+    "summary": { "type": "string", "maxLength": 240 },
+    "usageGuide": { "type": "string", "maxLength": 1024 },
     "author": { "type": "string", "maxLength": 64 },
+    "license": { "type": "string", "maxLength": 64 },
+    "repository": { "type": "string", "format": "uri" },
+    "homepage": { "type": "string", "format": "uri" },
+    "icon": { "type": "string", "minLength": 1 },
+    "cover": { "type": "string", "minLength": 1 },
+    "minAppVersion": { "type": "string", "minLength": 1 },
+    "variants": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    },
+    "allowDomains": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
     "permissions": {
       "type": "array",
       "uniqueItems": true,
@@ -33,7 +53,17 @@
           "export:register",
           "hotkey:register",
           "storage:own",
-          "fs:ask"
+          "fs:ask",
+          "window:create",
+          "db:own",
+          "net:fetch",
+          "trace:write",
+          "chart:telemetry",
+          "scene:render",
+          "trade:sim",
+          "symbol:spec",
+          "account:read",
+          "service:provide"
         ]
       }
     },
@@ -42,7 +72,7 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^(onStartup|onSessionOpen|onCommand:[a-z0-9][a-z0-9._-]*|onSlot:(bar\\.left|bar\\.center|bar\\.right|drawer\\.tabs|journal\\.fields|journal\\.actions|settings\\.tabs|status\\.pills|export\\.sections)|onEvent:[a-z0-9][a-z0-9._-]*)$"
+        "pattern": "^(onStartup|onSessionOpen|onCommand:[a-z0-9][a-z0-9._-]*|onSlot:(bar\\.left|bar\\.center|bar\\.right|drawer\\.tabs|journal\\.fields|journal\\.actions|settings\\.tabs|status\\.pills|export\\.sections|dock\\.edge\\.right|dock\\.rail|dock\\.tooltip|dock\\.mini)|onEvent:[a-z0-9][a-z0-9._-]*)$"
       }
     },
     "provides": {
@@ -61,10 +91,18 @@
         "pattern": "^[a-z0-9][a-z0-9.-]*(@\\d+)?\\??$"
       }
     },
+    "extends": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+      }
+    },
     "main": {
       "type": "string",
       "minLength": 1,
-      "description": "QuickJS entry script relative to plugin folder (e.g. index.js). Optional for CSS-only theme plugins."
+      "description": "QuickJS entry script relative to plugin folder (e.g. index.js). Optional for CSS-only theme and locale-pack plugins."
     },
     "theme": {
       "type": "string",
@@ -75,8 +113,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "maxMemoryMb": { "type": "integer", "minimum": 1, "maximum": 32, "default": 8 },
-        "maxExecMs": { "type": "integer", "minimum": 10, "maximum": 5000, "default": 250 }
+        "maxMemoryMb": { "type": "integer", "minimum": 1, "maximum": 512, "default": 32 },
+        "maxExecMs": { "type": "integer", "minimum": 10, "maximum": 10000, "default": 250 }
       }
     },
     "contributes": {
@@ -100,7 +138,7 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "slot", "mode"],
+            "required": ["id", "slot", "mode", "title"],
             "additionalProperties": false,
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
@@ -114,12 +152,16 @@
                   "journal.actions",
                   "settings.tabs",
                   "status.pills",
-                  "export.sections"
+                  "export.sections",
+                  "dock.edge.right",
+                  "dock.rail",
+                  "dock.tooltip",
+                  "dock.mini"
                 ]
               },
               "mode": { "enum": ["declarative", "iframe"] },
               "entry": { "type": "string", "minLength": 1 },
-              "title": { "type": "string", "maxLength": 64 }
+              "title": { "type": "string", "minLength": 1, "maxLength": 64 }
             },
             "if": {
               "properties": { "mode": { "const": "iframe" } },
@@ -127,6 +169,21 @@
             },
             "then": {
               "required": ["entry"]
+            }
+          }
+        },
+        "locales": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "name", "nativeName", "file"],
+            "additionalProperties": false,
+            "properties": {
+              "code": { "type": "string", "minLength": 2, "maxLength": 16 },
+              "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "nativeName": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "dir": { "enum": ["ltr", "rtl"], "default": "ltr" },
+              "file": { "type": "string", "pattern": "\\.json$" }
             }
           }
         },

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { DeclarativeNode } from '../../types';
 import { t, trPlugin } from '../../i18n';
 import { ipc } from '../../ipc';
@@ -19,13 +19,29 @@ const DeclarativeInput: React.FC<DeclarativeInputProps> = ({
   onInteract,
 }) => {
   const [draft, setDraft] = useState(node.value);
+  const focusedRef = useRef(false);
+  const isLtr =
+    node.inputType === 'number' ||
+    /^[#0-9:+\-.,\sA-Za-z_]*$/.test(node.value);
 
   useEffect(() => {
-    setDraft(node.value);
+    // Do NOT overwrite the user's in-progress typing (e.g. "0.", "-", "M5, ") while focused!
+    if (!focusedRef.current) {
+      setDraft(node.value);
+    }
   }, [node.value]);
 
+  const commit = (val: string) => {
+    onInteract({
+      kind: 'input',
+      id: node.id,
+      action: node.action ?? node.id,
+      value: val,
+    });
+  };
+
   return (
-    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cr-ink-secondary)]">
+    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cr-ink-secondary)] min-w-0">
       {node.label && (
         <span className="font-medium whitespace-nowrap">
           {trPlugin(lang, pluginId, node.label)}
@@ -33,20 +49,36 @@ const DeclarativeInput: React.FC<DeclarativeInputProps> = ({
       )}
       <input
         type={node.inputType === 'number' ? 'number' : 'text'}
+        step={node.inputType === 'number' ? 'any' : undefined}
+        dir={isLtr ? 'ltr' : undefined}
         value={draft}
         placeholder={node.placeholder ? trPlugin(lang, pluginId, node.placeholder) : undefined}
+        onFocus={() => {
+          focusedRef.current = true;
+        }}
         onChange={(e) => {
-          const val = e.target.value;
-          setDraft(val);
-          onInteract({
-            kind: 'input',
-            id: node.id,
-            action: node.action ?? node.id,
-            value: val,
-          });
+          setDraft(e.target.value);
+        }}
+        onBlur={(e) => {
+          focusedRef.current = false;
+          if (e.target.value !== node.value) {
+            commit(e.target.value);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit(draft);
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setDraft(node.value);
+            focusedRef.current = false;
+            (e.currentTarget as HTMLInputElement).blur();
+          }
         }}
         className={`${
-          compact ? 'h-7 px-2 text-xs' : 'h-8 px-2.5 text-xs'
+          compact ? 'h-7 px-2 text-xs w-24' : 'h-8 px-2.5 text-xs min-w-[84px]'
         } rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-ink)] font-mono tabular-nums focus-visible:outline-none focus-visible:border-[var(--cr-ink)]`}
       />
     </label>
@@ -68,16 +100,27 @@ export const DeclarativeSlot: React.FC<DeclarativeSlotProps> = ({
   lang = 'en',
   compact = false,
 }) => {
+  const [rpcError, setRpcError] = useState<string | null>(null);
   const sendInteraction = (payload: Record<string, unknown>) => {
-    void ipc.pluginRpc({
-      pluginId,
-      widgetId,
-      message: payload,
-    });
+    setRpcError(null);
+    void ipc
+      .pluginRpc({
+        pluginId,
+        widgetId,
+        message: payload,
+      })
+      .catch((err) => {
+        setRpcError(err instanceof Error ? err.message : String(err));
+      });
   };
 
+  // Collapse empty stacks so plugins returning { kind: "stack", children: [] } leave zero phantom gaps
+  if (node.kind === 'stack' && node.children.length === 0) {
+    return null;
+  }
+
   return (
-    <div className="cr-declarative-widget flex items-center gap-1.5 min-w-0">
+    <div className={`cr-declarative-widget flex ${compact ? 'items-center' : 'flex-col items-stretch w-full'} gap-1.5 min-w-0`}>
       <RenderNode
         pluginId={pluginId}
         lang={lang}
@@ -85,6 +128,11 @@ export const DeclarativeSlot: React.FC<DeclarativeSlotProps> = ({
         compact={compact}
         onInteract={sendInteraction}
       />
+      {rpcError && (
+        <span className="text-[10px] text-[var(--cr-sl)] truncate max-w-[260px]" title={rpcError}>
+          {rpcError}
+        </span>
+      )}
     </div>
   );
 };
@@ -124,7 +172,7 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
         <span
           title={node.title ? tr(node.title) : undefined}
           className={`text-[11px] ${
-            compact ? 'whitespace-nowrap' : 'break-words min-w-0 leading-relaxed'
+            compact ? 'whitespace-nowrap truncate max-w-[200px]' : 'break-words min-w-0 leading-relaxed'
           } ${
             node.muted ? 'text-[var(--cr-muted)]' : 'text-[var(--cr-ink)]'
           } ${node.mono ? 'font-mono tabular-nums' : ''}`}
@@ -261,6 +309,9 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
     }
 
     case 'row-list': {
+      if (node.rows.length === 0) {
+        return null;
+      }
       return (
         <div className="w-full divide-y divide-[var(--cr-border-soft)] border border-[var(--cr-border)] rounded-xl bg-[var(--cr-surface)] overflow-hidden">
           {node.rows.map((row) => (
@@ -316,6 +367,9 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
     }
 
     case 'stack': {
+      if (node.children.length === 0) {
+        return null;
+      }
       const isCol = node.direction === 'column';
       const gapPx = typeof node.gap === 'number' ? node.gap : 6;
       return (
@@ -335,6 +389,10 @@ const RenderNode: React.FC<RenderNodeProps> = ({ pluginId, lang, node, compact, 
           ))}
         </div>
       );
+    }
+
+    default: {
+      return null;
     }
   }
 };

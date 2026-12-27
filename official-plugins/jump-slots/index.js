@@ -65,17 +65,32 @@ export default function apply(ctx) {
     return ctx.tz.convert(utcSec, "NY_CLOSE_EET");
   };
 
+  const getCurrentBaseUtc = (snap) => {
+    if (snap && snap.utc_sec > 0) return snap.utc_sec;
+    if (snap && snap.chart_ms > 0) return Math.floor(snap.chart_ms / 1000);
+    if (snap && snap.start_day > 0) return Math.floor(snap.start_day * 86400);
+    return 0;
+  };
+
   const persist = () => {
     ctx.storage.set("slots", slots);
     ctx.storage.set("autoPauseOnJump", autoPauseOnJump);
     ctx.storage.set("nextDayFallbackWhenEmpty", nextDayFallbackWhenEmpty);
   };
 
+  let registeredHotkeyIds = [];
+
   const registerSlotHotkeys = () => {
     for (const d of cmdDisposers) {
       try { d(); } catch (_e) { /* ignore */ }
     }
     cmdDisposers = [];
+    if (ctx.hotkeys && typeof ctx.hotkeys.unregister === "function") {
+      for (const oldId of registeredHotkeyIds) {
+        try { ctx.hotkeys.unregister(oldId); } catch (_e) { /* ignore */ }
+      }
+    }
+    registeredHotkeyIds = [];
     slots.forEach((s, idx) => {
       const cmdId = `jump.slot-${idx + 1}`;
       cmdDisposers.push(ctx.command(cmdId, () => jumpToSlot(slots[idx])));
@@ -87,6 +102,7 @@ export default function apply(ctx) {
           defaultKey: idx < 9 ? `F${idx + 1}` : "",
           allowInCollapsed: true
         });
+        registeredHotkeyIds.push(cmdId);
       }
     });
     if (ctx.hotkeys && typeof ctx.hotkeys.register === "function") {
@@ -97,12 +113,18 @@ export default function apply(ctx) {
         defaultKey: "N",
         allowInCollapsed: true
       });
+      registeredHotkeyIds.push("jump.next");
     }
   };
 
   const jumpToTargetUtc = (targetUtc, targetDateIso, label) => {
     ctx.emit("before.jump", { targetUtc, targetDateIso, label });
-    ctx.replay.seekUtc(targetUtc, { pauseAfter: autoPauseOnJump, bulk: true });
+    try {
+      ctx.replay.seekUtc(targetUtc, { pauseAfter: autoPauseOnJump, bulk: true });
+    } catch (err) {
+      ctx.notice(`Jump blocked: ${err && err.message ? err.message : err}`);
+      return;
+    }
     const after = ctx.replay.state();
     ctx.emit("after.jump", { targetUtc, landedUtc: after ? after.utc_sec : 0, label });
 
@@ -125,7 +147,7 @@ export default function apply(ctx) {
       ctx.notice("Open a .ctf archive before jumping");
       return;
     }
-    const baseUtc = snap.utc_sec > 0 ? snap.utc_sec : Math.floor(snap.start_day * 86400);
+    const baseUtc = getCurrentBaseUtc(snap);
     const cur = convertNow(baseUtc);
     const curTodSec = hmsToSec(cur.time_hms);
     const slotTodSec = parseTimeToSec(slot.time);
@@ -178,7 +200,7 @@ export default function apply(ctx) {
     const sorted = [...slots]
       .map((s) => ({ slot: s, sec: parseTimeToSec(s.time) ?? 0 }))
       .sort((a, b) => a.sec - b.sec);
-    const later = curTodSec >= 0 ? sorted.find((item) => item.sec > curTodSec + 10) : sorted[0];
+    const later = curTodSec >= 0 ? sorted.find((item) => item.sec > curTodSec) : sorted[0];
     return later ? `Next ${later.slot.time}` : `Next ${sorted[0].slot.time}+1`;
   };
 

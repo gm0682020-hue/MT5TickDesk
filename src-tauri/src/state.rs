@@ -478,6 +478,23 @@ pub struct OutboxEntry {
     pub halted: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingTickExtremes {
+    pub symbol: String,
+    pub digits: u8,
+    pub count: usize,
+    pub first_utc_sec: i64,
+    pub last_utc_sec: i64,
+    pub last_chart_ms: i64,
+    pub last_bid: f64,
+    pub last_ask: f64,
+    pub min_bid: f64,
+    pub max_bid: f64,
+    pub min_ask: f64,
+    pub max_ask: f64,
+    pub state: ReplayState,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboxFailureInfo {
@@ -537,6 +554,11 @@ pub struct AppShared {
     pub last_symbol_spec: Mutex<Option<Value>>,
     pub last_account_info: Mutex<Option<Value>>,
     pub plugin_scene_generations: Mutex<HashMap<String, u64>>,
+    pub plugin_scene_cache: Mutex<HashMap<String, Value>>,
+    pub pending_tick_extremes: Mutex<Option<PendingTickExtremes>>,
+    pub pending_kernel_events: Mutex<VecDeque<(String, Value)>>,
+    pub pending_on_session_open: AtomicBool,
+    pub suppress_tz_plugin_feedback: AtomicBool,
     pub next_scene_generation: AtomicU64,
 }
 
@@ -637,6 +659,11 @@ impl AppShared {
             last_symbol_spec: Mutex::new(None),
             last_account_info: Mutex::new(None),
             plugin_scene_generations: Mutex::new(HashMap::new()),
+            plugin_scene_cache: Mutex::new(HashMap::new()),
+            pending_tick_extremes: Mutex::new(None),
+            pending_kernel_events: Mutex::new(VecDeque::new()),
+            pending_on_session_open: AtomicBool::new(false),
+            suppress_tz_plugin_feedback: AtomicBool::new(false),
             next_scene_generation: AtomicU64::new(1),
         }
     }
@@ -743,6 +770,13 @@ impl AppShared {
         };
         self.save_app_settings();
         self.plugin_sync_dirty.store(true, Ordering::Release);
+        self.pending_kernel_events.lock().unwrap().push_back((
+            "timezone.changed".to_string(),
+            json!({
+                "mode": updated.tz_mode,
+                "customOffsetMinutes": updated.custom_tz_offset_minutes,
+            }),
+        ));
         self.logger.log(
             "INFO",
             "tz",
@@ -1208,19 +1242,24 @@ impl AppShared {
         }
         drop(manifests);
 
-        // 2. Overlay dynamic plugin-registered hotkeys (`ctx.hotkeys.register`)
+        // 2. Overlay dynamic plugin-registered hotkeys (`ctx.hotkeys.register`); empty key explicitly clears manifest default!
         {
             let dyn_hk = self.dynamic_hotkeys.lock().unwrap();
             let mut dyn_entries: Vec<&DynamicHotkeyEntry> = dyn_hk.values().collect();
             dyn_entries.sort_by(|a, b| a.action_id.cmp(&b.action_id));
             for entry in dyn_entries {
-                if active_ids.contains(&entry.plugin_id) && !entry.key.trim().is_empty() {
-                    if let Some(binding) = parse_hotkey_combo(&entry.key, &entry.action_id) {
-                        if !by_command.contains_key(&binding.command_id) {
-                            ordered_ids.push(binding.command_id.clone());
-                        }
-                        by_command.insert(binding.command_id.clone(), binding);
+                if !active_ids.contains(&entry.plugin_id) {
+                    continue;
+                }
+                if entry.key.trim().is_empty() {
+                    by_command.remove(&entry.action_id);
+                    continue;
+                }
+                if let Some(binding) = parse_hotkey_combo(&entry.key, &entry.action_id) {
+                    if !by_command.contains_key(&binding.command_id) {
+                        ordered_ids.push(binding.command_id.clone());
                     }
+                    by_command.insert(binding.command_id.clone(), binding);
                 }
             }
         }
@@ -1402,6 +1441,15 @@ impl AppState {
         else {
             return;
         };
+        // Respect explicit user Clear action in news-calendar
+        if self
+            .shared
+            .read_plugin_storage_json("news-calendar", "cacheCleared")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            return;
+        }
         let marker = self
             .shared
             .storage_dir
@@ -1572,7 +1620,7 @@ impl AppState {
         let disabled = self.shared.disabled_plugins.lock().unwrap();
         let active_ids: Vec<String> = snapshots
             .iter()
-            .filter(|s| format!("{:?}", s.state) == "Active")
+            .filter(|s| s.state == cleanreplay_plugins::lifecycle::PluginState::Active)
             .map(|s| s.id.clone())
             .collect();
         let mut themes = Vec::new();
@@ -1654,6 +1702,43 @@ impl AppState {
     }
 
     /// Ensures a lazy plugin (`onSlot:*` / `onCommand:*`) is activated if enabled.
+    pub fn repush_cached_scenes(&self) {
+        let cached: Vec<(String, Value)> = self
+            .shared
+            .plugin_scene_cache
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (ns, scene) in cached {
+            if !self.kernel.is_active(&ns) {
+                continue;
+            }
+            let gen = self
+                .shared
+                .next_scene_generation
+                .fetch_add(1, Ordering::Relaxed);
+            let mut payload = scene;
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("generation_id".to_string(), json!(gen));
+            }
+            if let Ok(parsed) = serde_json::from_value::<cleanreplay_bridge::SetScenePayload>(payload) {
+                if self
+                    .shared
+                    .send_ipc_command(IpcAction::SetScene, &parsed)
+                    .is_ok()
+                {
+                    self.shared
+                        .plugin_scene_generations
+                        .lock()
+                        .unwrap()
+                        .insert(ns, gen);
+                }
+            }
+        }
+    }
+
     pub fn ensure_plugin_active(&self, plugin_id: &str) -> Result<(), String> {
         if self
             .shared
@@ -1737,10 +1822,11 @@ impl AppState {
                                     .get("kind")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("click");
-                                let hook = if kind == "hover" {
-                                    "chart.pointerHover"
-                                } else {
-                                    "chart.pointerClick"
+                                let hook = match kind {
+                                    "hover" => "chart.pointerHover",
+                                    "mouse_down" => "chart.pointerDown",
+                                    "mouse_up" => "chart.pointerUp",
+                                    _ => "chart.pointerClick",
                                 };
                                 telemetry_hooks.push((hook, evt.payload));
                             }
@@ -1763,10 +1849,12 @@ impl AppState {
                                     .get("event")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("");
-                                if ev_name == "closed" {
-                                    telemetry_hooks.push(("chart.closed", evt.payload));
-                                } else if ev_name == "template_applied" {
-                                    telemetry_hooks.push(("chart.templateApplied", evt.payload));
+                                match ev_name {
+                                    "opened" => telemetry_hooks.push(("chart.opened", evt.payload)),
+                                    "tf_changed" => telemetry_hooks.push(("chart.tfChanged", evt.payload)),
+                                    "closed" => telemetry_hooks.push(("chart.closed", evt.payload)),
+                                    "template_applied" => telemetry_hooks.push(("chart.templateApplied", evt.payload)),
+                                    _ => {}
                                 }
                             }
                             IpcEventKind::SymbolSpec => {
@@ -1795,6 +1883,20 @@ impl AppState {
 
         if let Some(st) = status_changed {
             self.shared.logger.info("bridge", format!("Bridge status -> {st:?}"));
+            if st != BridgeStatus::Connected {
+                // Fail-closed: clear stale demo/viewport/spec caches on disconnect so demo->real swap can never bypass lock
+                *self.shared.last_account_info.lock().unwrap() = None;
+                *self.shared.last_viewport.lock().unwrap() = None;
+                *self.shared.last_symbol_spec.lock().unwrap() = None;
+                telemetry_hooks.push(("account.infoUpdated", Value::Null));
+            } else {
+                let sym_opt = self.shared.replay.lock().unwrap().snapshot().symbol;
+                let mt5_sym = sym_opt.map(|s| mt5_symbol_name(&s)).unwrap_or_default();
+                let _ = self.shared.send_ipc_command(
+                    IpcAction::QuerySymbolSpec,
+                    &json!({ "symbol": mt5_sym }),
+                );
+            }
             self.replay_handle_bridge_status(st);
             self.shared
                 .emit_json("bridge:status", json!(self.shared.bridge_status_dto()));
@@ -1802,9 +1904,15 @@ impl AppState {
 
         if ea_restarted {
             self.shared.logger.warn("bridge", "MT5 EA restart detected; cleared in-flight queue and re-syncing symbol");
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
             self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
             self.shared.outbox.lock().unwrap().clear();
             *self.shared.last_outbox_error.lock().unwrap() = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
+            // Fail-closed: wipe stale account/viewport/spec telemetry across EA restart
+            *self.shared.last_account_info.lock().unwrap() = None;
+            *self.shared.last_viewport.lock().unwrap() = None;
+            *self.shared.last_symbol_spec.lock().unwrap() = None;
             // Reconcile orphan plugin chart visuals on EA reconnect
             self.shared.plugin_scene_generations.lock().unwrap().clear();
             let _ = self.shared.send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}));
@@ -1814,13 +1922,17 @@ impl AppState {
                 let snap = r.snapshot();
                 snap.symbol.map(|s| (s, snap.digits))
             };
+            let mt5_sym = active_sym_digits
+                .as_ref()
+                .map(|(s, _)| mt5_symbol_name(s))
+                .unwrap_or_default();
             if let Some((sym, digits)) = active_sym_digits {
-                let mt5_sym = mt5_symbol_name(&sym);
+                let target_sym = mt5_symbol_name(&sym);
                 let point = 10f64.powi(-(digits as i32));
                 let _ = self.shared.send_ipc_command(
                     IpcAction::InitSymbol,
                     &InitSymbolPayload {
-                        symbol: mt5_sym,
+                        symbol: target_sym,
                         digits: u32::from(digits),
                         point,
                         tick_size: point,
@@ -1829,6 +1941,16 @@ impl AppState {
                     },
                 );
             }
+            let _ = self.shared.sync_hotkeys_from_active_set();
+            let _ = self.shared.send_ipc_command(
+                IpcAction::QuerySymbolSpec,
+                &json!({ "symbol": mt5_sym }),
+            );
+            drop(_io_guard);
+            // Re-push cached scenes and notify plugins to re-sync
+            self.repush_cached_scenes();
+            telemetry_hooks.push(("account.infoUpdated", Value::Null));
+            telemetry_hooks.push(("scene.reset", json!({ "reason": "ea_restarted" })));
         }
 
         // Reconcile acks against outbox expected counts (slices remaining ticks on partial add instead of duplicating!)
@@ -1898,7 +2020,27 @@ impl AppState {
         }
 
         for (hook_name, payload) in telemetry_hooks {
+            if hook_name == "chart.opened" || hook_name == "chart.templateApplied" {
+                self.repush_cached_scenes();
+            }
             self.kernel.emit_action(hook_name, &payload);
+        }
+
+        if self.shared.pending_on_session_open.swap(false, Ordering::AcqRel) {
+            let _ = self
+                .kernel
+                .trigger_activation(&cleanreplay_plugins::manifest::ActivationTrigger::OnSessionOpen);
+        }
+
+        let queued_events: Vec<(String, Value)> = self
+            .shared
+            .pending_kernel_events
+            .lock()
+            .unwrap()
+            .drain(..)
+            .collect();
+        for (ev_name, payload) in queued_events {
+            self.kernel.emit_action(&ev_name, &payload);
         }
 
         for err in errors {
@@ -1916,6 +2058,9 @@ impl AppState {
                     None => ob.front_mut(),
                 };
                 if let Some(entry) = target_entry {
+                    if entry.halted {
+                        continue;
+                    }
                     if entry.attempts < OUTBOX_MAX_RETRIES {
                         entry.attempts += 1;
                         entry.sent_at_ms = self.shared.elapsed_ms();
@@ -2120,30 +2265,100 @@ impl AppState {
             .plugin_sync_dirty
             .swap(false, Ordering::AcqRel);
 
-        if let Some(last_batch) = batches.last() {
-            if let (Some(first), Some(last)) = (last_batch.ticks.first(), last_batch.ticks.last()) {
-                let total_count: usize = batches.iter().map(|b| b.ticks.len()).sum();
-                // Throttle plugin tick.batch emission alongside 15Hz snapshot cadence
-                if self.shared.emit_snapshot_if_due(state_changed || force_plugin_sync) {
+        if !batches.is_empty() {
+            let mut batch_count = 0usize;
+            let mut first_utc = 0i64;
+            let mut last_tick_utc = 0i64;
+            let mut last_tick_chart_ms = 0i64;
+            let mut last_tick_bid = 0.0f64;
+            let mut last_tick_ask = 0.0f64;
+            let mut min_bid = f64::INFINITY;
+            let mut max_bid = f64::NEG_INFINITY;
+            let mut min_ask = f64::INFINITY;
+            let mut max_ask = f64::NEG_INFINITY;
+            for b in &batches {
+                for t in &b.ticks {
+                    if batch_count == 0 {
+                        first_utc = i64::from(t.utc_sec);
+                    }
+                    last_tick_utc = i64::from(t.utc_sec);
+                    last_tick_chart_ms = t.chart_ms;
+                    last_tick_bid = t.bid;
+                    last_tick_ask = if t.ask >= t.bid { t.ask } else { t.bid };
+                    if t.bid < min_bid { min_bid = t.bid; }
+                    if t.bid > max_bid { max_bid = t.bid; }
+                    if last_tick_ask < min_ask { min_ask = last_tick_ask; }
+                    if last_tick_ask > max_ask { max_ask = last_tick_ask; }
+                    batch_count += 1;
+                }
+            }
+            if batch_count > 0 {
+                let sym_now = snapshot_after.symbol.clone().unwrap_or_default();
+                let mut pend = self.shared.pending_tick_extremes.lock().unwrap();
+                match pend.as_mut() {
+                    Some(acc) if acc.symbol == sym_now => {
+                        acc.count += batch_count;
+                        acc.last_utc_sec = last_tick_utc;
+                        acc.last_chart_ms = last_tick_chart_ms;
+                        acc.last_bid = last_tick_bid;
+                        acc.last_ask = last_tick_ask;
+                        if min_bid < acc.min_bid { acc.min_bid = min_bid; }
+                        if max_bid > acc.max_bid { acc.max_bid = max_bid; }
+                        if min_ask < acc.min_ask { acc.min_ask = min_ask; }
+                        if max_ask > acc.max_ask { acc.max_ask = max_ask; }
+                        acc.state = snapshot_after.state;
+                    }
+                    _ => {
+                        *pend = Some(PendingTickExtremes {
+                            symbol: sym_now,
+                            digits: snapshot_after.digits,
+                            count: batch_count,
+                            first_utc_sec: first_utc,
+                            last_utc_sec: last_tick_utc,
+                            last_chart_ms: last_tick_chart_ms,
+                            last_bid: last_tick_bid,
+                            last_ask: last_tick_ask,
+                            min_bid,
+                            max_bid,
+                            min_ask,
+                            max_ask,
+                            state: snapshot_after.state,
+                        });
+                    }
+                }
+            }
+        }
+
+        let has_pending_ticks = self.shared.pending_tick_extremes.lock().unwrap().is_some();
+        if has_pending_ticks {
+            // Emit accumulated tick extremes whenever 15Hz gate allows — NEVER drop intra-window min/max spikes!
+            if self.shared.emit_snapshot_if_due(state_changed || force_plugin_sync) {
+                if let Some(acc) = self.shared.pending_tick_extremes.lock().unwrap().take() {
                     self.kernel.emit_action(
                         "tick.batch",
                         &json!({
-                            "symbol": snapshot_after.symbol.clone().unwrap_or_default(),
-                            "digits": snapshot_after.digits,
-                            "count": total_count,
-                            "first_utc_sec": first.utc_sec,
-                            "last_utc_sec": last.utc_sec,
-                            "last_chart_ms": last.chart_ms,
-                            "last_bid": last.bid,
-                            "last_ask": last.ask,
-                            "state": snapshot_after.state,
+                            "symbol": acc.symbol,
+                            "digits": acc.digits,
+                            "count": acc.count,
+                            "first_utc_sec": acc.first_utc_sec,
+                            "last_utc_sec": acc.last_utc_sec,
+                            "last_chart_ms": acc.last_chart_ms,
+                            "last_bid": acc.last_bid,
+                            "last_ask": acc.last_ask,
+                            "min_bid": acc.min_bid,
+                            "max_bid": acc.max_bid,
+                            "min_ask": acc.min_ask,
+                            "max_ask": acc.max_ask,
+                            "state": acc.state,
                         }),
                     );
                 }
             }
         } else if force_plugin_sync {
-            // Non-play seek / jump / step / warm-up: notify plugins immediately (no re-entrancy!)
+            // Non-play seek / jump / step / warm-up: notify plugins immediately (count = 0 so SL/TP guards ignore it)
             self.shared.emit_snapshot_if_due(true);
+            let cur_bid = snapshot_after.bid.unwrap_or(0.0);
+            let cur_ask = snapshot_after.ask.unwrap_or(cur_bid);
             self.kernel.emit_action(
                 "tick.batch",
                 &json!({
@@ -2153,8 +2368,12 @@ impl AppState {
                     "first_utc_sec": snapshot_after.utc_sec,
                     "last_utc_sec": snapshot_after.utc_sec,
                     "last_chart_ms": snapshot_after.chart_ms,
-                    "last_bid": snapshot_after.bid.unwrap_or(0.0),
-                    "last_ask": snapshot_after.ask.unwrap_or(0.0),
+                    "last_bid": cur_bid,
+                    "last_ask": cur_ask,
+                    "min_bid": cur_bid,
+                    "max_bid": cur_bid,
+                    "min_ask": cur_ask,
+                    "max_ask": cur_ask,
                     "state": snapshot_after.state,
                 }),
             );

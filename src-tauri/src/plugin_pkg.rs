@@ -144,6 +144,7 @@ pub fn is_high_risk_permission(perm: &str) -> bool {
             | "net:fetch"
             | "window:create"
             | "replay:control"
+            | "chart:drawings"
             | "kernel:data-provider"
             | "kernel:time-projector"
             | "theme:override"
@@ -474,7 +475,14 @@ pub fn inspect_mtdplug_manifest(
         }
     }
 
-    let probe_dir = staging_dir.join(format!("inspect-{}", std::process::id()));
+    let probe_dir = staging_dir.join(format!(
+        "inspect-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
     let manifest = extract_mtdplug_zip(zip_path, &probe_dir)?;
     let _ = fs::remove_dir_all(&probe_dir);
     if let Some(exp_id) = expected_id {

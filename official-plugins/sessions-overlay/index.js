@@ -28,9 +28,25 @@ export default function apply(ctx) {
 
   const updateAt = (utcSec) => {
     if (!utcSec || utcSec <= 0) {
+      ctx.ui.render("sessions-pill", { kind: "stack", id: "sess-empty", children: [] });
       return;
     }
     const cur = projectUtc(utcSec);
+    const curMin = hmsToMin(cur.time_hms);
+    const tokyoMin = hmsToMin(ctx.tz.convert(utcSec, "Asia/Tokyo").time_hms);
+    const ldnMin = hmsToMin(ctx.tz.convert(utcSec, "Europe/London").time_hms);
+    const nyMin = hmsToMin(ctx.tz.convert(utcSec, "America/New_York").time_hms);
+    const activeNames = [];
+    if (tokyoMin >= 9 * 60 && tokyoMin < 18 * 60) activeNames.push("Asia");
+    if (ldnMin >= 8 * 60 && ldnMin < 17 * 60) activeNames.push("London");
+    if (nyMin >= 8 * 60 && nyMin < 17 * 60) activeNames.push("NY");
+    ctx.ui.render("sessions-pill", {
+      kind: "badge",
+      id: "sess-active",
+      text: activeNames.length > 0 ? activeNames.join(" · ") : "Off-Hours",
+      tone: activeNames.length > 0 ? "neutral" : "warning"
+    });
+    void curMin;
     if (drawLines && cur.date_iso !== lastDayKey) {
       lastDayKey = cur.date_iso;
       const markers = [

@@ -756,9 +756,9 @@ export const FocusBar: React.FC<FocusBarProps> = ({
             </div>
           </div>
 
-          {/* Row 2: Ultra-clean Action Strip (only active backtest actions: Next / Save / Snap / News + optional toggles) */}
+          {/* Row 2: Action Strip — wraps cleanly on narrow dock widths so WebView trade/plugin buttons are NEVER clipped */}
           {(hasBarPluginWidgets || toastText || outboxError || appSettings?.showBarModeToggle || appSettings?.autoPauseEnabled) && (
-            <div className="h-9 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex items-center justify-between gap-2 overflow-hidden">
+            <div className="min-h-9 py-1 px-2.5 border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] flex flex-wrap items-center justify-between gap-1.5 overflow-x-auto">
               <div className="flex items-center gap-1.5 min-w-0 shrink-0">
                 <SlotHost slot="bar.left" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />
                 <SlotHost slot="bar.center" plugins={plugins} themeVersion={themeVersion} lang={appSettings?.language} compact surface="expanded" savePluginsCfg={savePluginsCfg} />

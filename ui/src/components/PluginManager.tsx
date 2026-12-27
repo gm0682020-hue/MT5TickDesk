@@ -390,7 +390,13 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       </div>
 
       {statusMsg && (
-        <div className="px-3 py-1.5 rounded-lg bg-[var(--cr-tp-bg)] text-[var(--cr-tp)] text-xs font-medium shrink-0">
+        <div
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
+            /fail|error|invalid|denied|blocked/i.test(statusMsg)
+              ? 'bg-[var(--cr-sl-bg)] text-[var(--cr-sl)]'
+              : 'bg-[var(--cr-tp-bg)] text-[var(--cr-tp)]'
+          }`}
+        >
           {statusMsg}
         </div>
       )}
@@ -787,10 +793,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                       type="button"
                       onClick={() => {
                         const maxTs =
-                          selectedInspector?.logs.reduce(
-                            (acc, l) => Math.max(acc, l.ts_ms),
-                            0
-                          ) ?? Date.now();
+                          selectedInspector?.logs.length
+                            ? selectedInspector.logs.reduce(
+                                (acc, l) => Math.max(acc, l.ts_ms),
+                                0
+                              )
+                            : 0;
                         setClearedLogTs((prev) => ({
                           ...prev,
                           [selectedPlugin.id]: maxTs,
@@ -846,14 +854,22 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
             <input
               type="url"
               value={remoteUrl}
-              onChange={(e) => setRemoteUrl(e.target.value)}
+              onChange={(e) => {
+                setRemoteUrl(e.target.value);
+                setRemotePreview(null);
+                setRemoteErr(null);
+              }}
               placeholder="https://github.com/owner/repo/tree/main/plugin"
               className="w-full h-8 px-3 rounded-lg border border-[var(--cr-border)] text-xs font-mono"
             />
             <input
               type="password"
               value={remotePat}
-              onChange={(e) => setRemotePat(e.target.value)}
+              onChange={(e) => {
+                setRemotePat(e.target.value);
+                setRemotePreview(null);
+                setRemoteErr(null);
+              }}
               placeholder="Optional PAT (private testing only — never saved)"
               className="w-full h-8 px-3 rounded-lg border border-[var(--cr-border)] text-xs"
             />

@@ -88,7 +88,7 @@
           <div class="kpi"><div class="muted">Trades</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalTrades)}</div></div>
           <div class="kpi"><div class="muted">Win Rate</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.winRate)}%</div></div>
           <div class="kpi"><div class="muted">TP / SL / BE</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.tpCount)}/${esc(s.slCount)}/${esc(s.beCount)}</div></div>
-          <div class="kpi"><div class="muted">Net Score</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalR)}</div></div>
+          <div class="kpi"><div class="muted">Net Score</div><div class="mono" style="font-size:16px;font-weight:600;">${esc(s.totalR === null || s.totalR === undefined ? "N/A" : s.totalR)}</div></div>
         `;
       }
     }

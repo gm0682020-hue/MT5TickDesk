@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://cleanreplay.local/schema/ipc-message.v1.json",
-  "title": "CleanReplay Cross-Platform File Mailbox IPC v1.0",
+  "$id": "https://mt5tickdesk.local/schema/ipc-message.v1.json",
+  "title": "MT5TickDesk Cross-Platform File Mailbox IPC v1.0 (Kernel v4)",
   "type": "object",
   "required": ["protocol", "seq", "ts_utc_ms", "action"],
   "additionalProperties": false,
@@ -25,6 +25,11 @@
         "save_template",
         "apply_template",
         "capture_screenshot",
+        "set_scene",
+        "clear_all_plugin_scenes",
+        "query_chart_state",
+        "query_symbol_spec",
+        "upload_sprite",
         "shutdown"
       ]
     },

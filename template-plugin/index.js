@@ -1,11 +1,14 @@
 /** @type {import('../mt5tickdesk-sdk').PluginApply} */
 export default function apply(ctx) {
   let count = Number(ctx.storage.get("count") || 0);
-  const tz = ctx.inject("time.projector?");
+  const getTz = () => ctx.inject("time.projector?");
 
   ctx.provide("example.counter@1", {
     getCount: () => count,
-    zone: () => (tz ? tz.getMode() : "UTC")
+    zone: () => {
+      const tz = getTz();
+      return tz && typeof tz.getMode === "function" ? tz.getMode() : "UTC";
+    }
   });
 
   const render = () => {
