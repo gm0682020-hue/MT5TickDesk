@@ -479,9 +479,13 @@ export default function apply(ctx) {
         ? explicitFillPrice
         : q.closePx;
 
+    let activeSpec = null;
+    try {
+      activeSpec = ctx.chart.symbolSpec ? ctx.chart.symbolSpec() : null;
+    } catch (_) {}
     const closeLots =
       typeof explicitLots === "number" && explicitLots > 0 && explicitLots < pos.lots
-        ? Math.max(0.01, Math.round(explicitLots * 10000) / 10000)
+        ? Math.min(pos.lots, clampLotsToSpec(explicitLots, activeSpec))
         : pos.lots;
     const isPartial = closeLots < pos.lots - 1e-6;
     const closeComm = isPartial

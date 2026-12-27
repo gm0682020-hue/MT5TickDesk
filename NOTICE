@@ -20,7 +20,7 @@
 | `schema/` | **MIT License** | Yes | JSON Schemas for manifests, IPC messages, profiles, packages |
 | `official-plugins/` (all 15 plugins) | **MIT License** | Yes | Every official standalone plugin includes its own `LICENSE` (MIT) |
 | `template-plugin/` | **MIT License** | Yes | Starter template for community plugin developers |
-| `scripts/pack-plugins.ps1`, `scripts/pack-plugins.sh` | **MIT License** | Yes | `.mtdplug` packaging helper scripts |
+| `scripts/pack-plugins.ps1`, `scripts/release-artifacts.mjs` | **MIT License** | Yes | `.mtdplug` packaging & release artifact scripts |
 | `docs/plugins/` & plugin guides | **MIT License** | Yes | Plugin SDK & per-plugin micro-architecture documentation |
 
 ## Summary of Terms

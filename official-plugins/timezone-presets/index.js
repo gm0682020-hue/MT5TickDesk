@@ -107,12 +107,18 @@ export default function apply(ctx) {
 
   const renderAll = () => {
     // Timezone selector lives in Home & Settings -> Timezones (removed from Focus Bar dock).
+    const st = ctx.replay && typeof ctx.replay.state === "function" ? ctx.replay.state() : null;
+    const previewUtc = st && Number(st.utc_sec) > 0 ? Number(st.utc_sec) : Math.floor(Date.now() / 1000);
+    const conv = convertUtc(previewUtc);
+    const utcConv = ctx.tz.convert(previewUtc, "UTC");
+    const previewLine = `UTC ${utcConv.time_hms}  ->  Chart ${conv.time_hms} (${conv.offset_minutes >= 0 ? "+" : ""}${conv.offset_minutes}m)`;
     ctx.ui.render("tz-settings", {
       kind: "stack",
       direction: "column",
       gap: 10,
       children: [
         { kind: "text", text: "Chart Timezone Projection (Core 5310 Monotonic Guard active)", muted: true },
+        { kind: "text", text: previewLine, mono: true },
         {
           kind: "select",
           id: "tz-mode-select",
@@ -161,7 +167,9 @@ export default function apply(ctx) {
     if (msg.action === "set-mode" && msg.value) {
       setMode(String(msg.value));
     } else if (msg.action === "set-offset" && msg.value !== undefined) {
-      setMode("CUSTOM_OFFSET", msg.value);
+      const raw = String(msg.value).trim();
+      if (raw === "" || !Number.isFinite(Number(raw))) return;
+      setMode("CUSTOM_OFFSET", Number(raw));
     }
   });
 

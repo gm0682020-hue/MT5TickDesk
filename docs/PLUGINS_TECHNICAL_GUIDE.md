@@ -1,26 +1,26 @@
-# CleanReplay Official Plugins — Technical Guide & Build-From-Scratch Handbook
+# MT5TickDesk Official Plugins — Technical Guide & Build-From-Scratch Handbook
 
-> **SDK Contract:** Plugin SDK v2 (`apiVersion: "2.0"`) — see [PLUGIN_SDK_V2.md](./architecture/PLUGIN_SDK_V2.md) and [mt5tickdesk-sdk.d.ts](../mt5tickdesk-sdk.d.ts).  
-> **Zero Private APIs:** Every single one of the **15 official plugins** in `official-plugins/` runs exclusively through the public `ctx` API inside the `rquickjs` sandbox (or pure `--cr-*` CSS for `theme-calm-dark`). See also [`docs/SOCKETS.md`](./SOCKETS.md) for the v2.2 / Kernel v4 bidirectional sockets used by `paper-trader`, `journal-addon-trader`, and `chart-snap` (`snap@1` v2).  
+> **SDK Contract:** Plugin SDK v2.1 (`apiVersion: "2.1"` / Kernel v4) — see [PLUGIN_SDK_V2.md](./architecture/PLUGIN_SDK_V2.md) and [mt5tickdesk-sdk.d.ts](../mt5tickdesk-sdk.d.ts).  
+> **Zero Private APIs:** Every single one of the **15 official plugins** in `official-plugins/` runs exclusively through the public `ctx` API inside the `rquickjs` sandbox (or pure `--cr-*` CSS for `theme-calm-dark`). See also [`docs/SOCKETS.md`](./SOCKETS.md) for the v3.0.0 / Kernel v4 bidirectional sockets used by `paper-trader`, `journal-addon-trader`, and `chart-snap` (`snap@1` v2).  
 > **Purpose:** Deep technical reference showing **how each official plugin works internally** and **how any developer can build the exact same plugin (or a better one) from scratch**.
 
 ---
 
 ## 1. Architecture Recap (The 6 Core SDK Mechanics)
 
-Every CleanReplay plugin is just a folder (`<AppData>/CleanReplay/plugins/<id>/`) containing `manifest.json` + optional `index.js` + optional `widget.html` / `style.css` — **no compiler, no npm, no bundler required**.
+Every MT5TickDesk plugin is just a folder (`<AppData>/CleanReplay/plugins/<id>/`) containing `manifest.json` + optional `index.js` + optional `widget.html` / `style.css` — **no compiler, no npm, no bundler required**.
 
-1. **Static `manifest.json` (VS Code model):** Parsed before executing any JS. Declares `id`, `apiVersion: "2.0"`, `permissions[]`, `provides[]`, `inject[]`, `activation[]`, `limits`, and `contributes` (`commands`, `ui`, `settingsSchema`).
+1. **Static `manifest.json` (VS Code model):** Parsed before executing any JS. Declares `id`, `apiVersion: "2.1"`, `permissions[]`, `provides[]`, `inject[]`, `activation[]`, `limits`, and `contributes` (`commands`, `ui`, `locales`, `settingsSchema`).
 2. **Spatial DI (`Cordis` model):** Plugins expose services via `ctx.provide("name@1", api)` and consume them via `ctx.inject("name")` (optional trailing `?`). The kernel builds a topological DAG and rejects cycles.
-3. **Temporal Cleanup (`ctx.effect`):** Registrations, timers, listeners, and MT5 chart objects (`CR_PLG_<id>_*`) tear down **LIFO** when disabled or hot-reloaded.
+3. **Temporal Cleanup (`ctx.effect`):** Registrations, timers, listeners, and MT5 chart objects (`CR_PLG_<CRC32:08X>_<id>`, `<= 63` chars) tear down **LIFO** when disabled or hot-reloaded.
 4. **3 Hook Primitives:**
    - `ctx.on(event, fn)` — **Action** (react to `tick.batch`, `replay.state`, `hotkey.pressed`, `timezone.changed`, `journal.changed`, `session.restore`, `onBeforeClose`).
-   - `ctx.filter(hook, fn, { priority })` — **Waterfall** (`session.collect`, `export.collect`).
-   - `ctx.intercept(guard, fn)` — **Bail/Veto**.
-5. **Two UI Modes across 9 Slots** (`bar.left`, `bar.center`, `bar.right`, `drawer.tabs`, `journal.fields`, `journal.actions`, `settings.tabs`, `status.pills`, `export.sections`):
+   - `ctx.filter(hook, fn, { priority })` — **Waterfall** (`session.collect`, `export.collect`, `trade.riskCalc`, `scene.transform`).
+   - `ctx.intercept(guard, fn)` — **Bail/Veto** (`beforeSeek`, `trade.beforeOpen`, `trade.beforeModify`, `trade.beforeClose`).
+5. **Two UI Modes across 13 Slots** (`bar.left`, `bar.center`, `bar.right`, `drawer.tabs`, `journal.fields`, `journal.actions`, `settings.tabs`, `status.pills`, `export.sections`, `dock.edge.right`, `dock.rail`, `dock.tooltip`, `dock.mini`):
    - `declarative` — JSON UI tree rendered natively with TradeMetrix tokens (`< 50 KB` RAM).
    - `iframe` — CSP-isolated `<iframe sandbox="allow-scripts">` communicating via typed `postMessage` RPC.
-6. **Deny-by-Default Security:** QuickJS enforces `maxMemoryMb` (`8 MB` default, up to `32 MB` for `news-calendar`) and `maxExecMs` (`250–5000 ms`). Zero `fetch`, `require`, raw `fs`, or `OrderSend`. File I/O uses user-consented `fs:ask` opaque tokens.
+6. **Deny-by-Default Security:** QuickJS enforces `maxMemoryMb` (`32 MB` default, `1..=512 MB` max under the `1,024 MB` adaptive Memory Governor) and `maxExecMs` (`10..=10000 ms`). Zero `fetch`, `require`, raw `fs`, or `OrderSend`. File I/O uses user-consented `fs:ask` opaque tokens.
 
 ---
 

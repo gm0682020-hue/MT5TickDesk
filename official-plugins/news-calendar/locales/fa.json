@@ -36,6 +36,14 @@
     "Add": "افزودن",
     "No watched events configured.": "هیچ رویدادی در لیست پیگیری نیست.",
     "No events in current replay window.": "خبری در بازه فعلی ری‌پلی وجود ندارد.",
-    "No news events for this day.": "خبری برای این روز ثبت نشده است."
+    "No news events for this day.": "خبری برای این روز ثبت نشده است.",
+    "0 events": "۰ رویداد",
+    "Time": "زمان",
+    "CCY": "ارز",
+    "Imp": "اهمیت",
+    "Event": "رویداد",
+    "Act": "واقعی",
+    "Fcst": "پیش‌بینی",
+    "Prev": "قبلی"
   }
 }

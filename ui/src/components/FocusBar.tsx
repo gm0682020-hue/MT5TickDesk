@@ -306,7 +306,7 @@ export const FocusBar: React.FC<FocusBarProps> = ({
             <Plus size={10} />
           </button>
 
-          <span className="min-w-[56px] text-right font-mono text-[11px] font-semibold tabular-nums text-[var(--cr-ink)] shrink-0">
+          <span dir="ltr" className="min-w-[56px] text-end font-mono text-[11px] font-semibold tabular-nums text-[var(--cr-ink)] shrink-0">
             {formatSpeed(speedValue, speedMode)}
           </span>
         </div>
@@ -347,16 +347,16 @@ export const FocusBar: React.FC<FocusBarProps> = ({
       >
         <div className="font-semibold text-[var(--cr-ink)] mb-0.5">{t(uiLang, 'helpControls')}</div>
         <div className="font-semibold text-[var(--cr-ink)] mb-0.5">{t(uiLang, 'helpPluginKeys')}</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Play / .</span> — Play/Pause (Space) &amp; step (.)</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">12:00 / Next</span> — Jump to session time</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Speed</span> — Drag slider (Time vs Ticks/s)</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Mark 14:30</span> — Auto-hiding vertical line</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Journal icon</span> — Detachable corner logger</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Save</span> — Checkpoint session folder</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Pin icon</span> — Attach over MT5 (r-click: top)</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">TZ / News</span> — Switch timezone / open news</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Sliders</span> — Settings, Timezone, Plugins, Logs</div>
-        <div className="text-[var(--cr-ink-secondary)]"><span className="font-mono text-[var(--cr-ink)]">Home / Folder</span> — Switch pair, date, or .ctf</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Play / .</span> — {t(uiLang, 'helpPlayStep')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">12:00 / Next</span> — {t(uiLang, 'helpJumpSlot')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Speed</span> — {t(uiLang, 'helpSpeedSlider')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Mark 14:30</span> — {t(uiLang, 'helpMarkLine')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Journal</span> — {t(uiLang, 'helpJournalBtn')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Save</span> — {t(uiLang, 'helpSaveBtn')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Pin</span> — {t(uiLang, 'helpPinBtn')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">TZ / News</span> — {t(uiLang, 'helpTzNews')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Sliders</span> — {t(uiLang, 'helpSlidersBtn')}</div>
+        <div className="text-[var(--cr-ink-secondary)]"><span dir="ltr" className="font-mono text-[var(--cr-ink)]">Home / Folder</span> — {t(uiLang, 'helpHomeFolder')}</div>
       </div>
     );
   };

@@ -221,7 +221,9 @@ export default function apply(ctx) {
           gap: 6,
           children: [
             { kind: "input", id: "mk-time", label: "Selected Time (HH:MM)", value: primary.time, action: "set-time" },
+            { kind: "input", id: "mk-label", label: "Label", value: primary.label || primary.time, action: "set-label" },
             { kind: "input", id: "mk-hide", label: "Hide Min Before", value: String(primary.hideMinutesBefore), inputType: "number", action: "set-hide" },
+            { kind: "input", id: "mk-color", label: "Color (#RRGGBB)", value: primary.color || "#D97706", action: "set-color" },
             ...(markers.length > 1
               ? [{ kind: "button", id: "mk-del", label: "Delete Selected", variant: "ghost", action: "delete-marker" }]
               : [])
@@ -276,12 +278,14 @@ export default function apply(ctx) {
       }
       const clean = tRaw.slice(0, 5);
       markerSeq += 1;
+      const rawHide = Number(msg.hideMinutesBefore ?? newHideDraft);
+      const hideMin = Number.isFinite(rawHide) && rawHide >= 0 ? Math.min(240, Math.trunc(rawHide)) : 5;
       markers.push({
         ...DEFAULT_MARKER,
         id: `mk-${Date.now()}-${markerSeq}`,
         label: clean,
         time: clean,
-        hideMinutesBefore: Math.max(0, Math.min(240, Math.trunc(Number(msg.hideMinutesBefore ?? newHideDraft) || 5))),
+        hideMinutesBefore: hideMin,
         style: ["badge", "vline", "both"].includes(msg.style || newStyleDraft) ? (msg.style || newStyleDraft) : "both",
         pauseOnHide: false
       });
@@ -302,10 +306,24 @@ export default function apply(ctx) {
       }
     } else if (primary) {
       if (msg.action === "set-time" && parseTodSec(msg.value) !== null) {
+        const prevTime = primary.time;
         primary.time = String(msg.value).trim().slice(0, 5);
-        primary.label = primary.time;
+        if (!primary.label || primary.label === prevTime) {
+          primary.label = primary.time;
+        }
+      } else if (msg.action === "set-label") {
+        const lbl = String(msg.value || "").trim().slice(0, 32);
+        primary.label = lbl || primary.time;
+      } else if (msg.action === "set-color") {
+        const col = String(msg.value || "").trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(col)) {
+          primary.color = col;
+        } else {
+          ctx.notice("Use #RRGGBB hex color");
+        }
       } else if (msg.action === "set-hide") {
-        const mins = Math.max(0, Math.min(240, Math.trunc(Number(msg.value) || 0)));
+        const rawHide = Number(msg.value);
+        const mins = Number.isFinite(rawHide) && rawHide >= 0 ? Math.min(240, Math.trunc(rawHide)) : 0;
         primary.hideMinutesBefore = mins;
       } else if (msg.action === "set-style" && ["badge", "vline", "both"].includes(msg.value)) {
         primary.style = msg.value;

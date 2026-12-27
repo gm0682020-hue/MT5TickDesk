@@ -330,12 +330,12 @@ impl AppHostApi {
 
 impl HostApi for AppHostApi {
     fn replay_state(&self) -> Result<Value, PluginError> {
-        let snap = self.shared.replay.lock().unwrap().snapshot();
+        let snap = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
         serde_json::to_value(snap).map_err(|e| PluginError::HostError(e.to_string()))
     }
 
     fn replay_get_cursor(&self) -> Result<Option<Value>, PluginError> {
-        let cur = self.shared.replay.lock().unwrap().get_cursor();
+        let cur = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).get_cursor();
         cur.map(|c| serde_json::to_value(c).map_err(|e| PluginError::HostError(e.to_string())))
             .transpose()
     }
@@ -347,7 +347,7 @@ impl HostApi for AppHostApi {
             ));
         }
         {
-            let mut r = self.shared.replay.lock().unwrap();
+            let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.play().map_err(|e| PluginError::HostError(e.to_string()))?;
         }
         self.shared.emit_snapshot_if_due(true);
@@ -356,7 +356,7 @@ impl HostApi for AppHostApi {
 
     fn replay_pause(&self) -> Result<(), PluginError> {
         {
-            let mut r = self.shared.replay.lock().unwrap();
+            let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.pause();
         }
         self.shared.emit_snapshot_if_due(true);
@@ -365,7 +365,7 @@ impl HostApi for AppHostApi {
 
     fn replay_set_speed(&self, speed: f64) -> Result<(), PluginError> {
         {
-            let mut r = self.shared.replay.lock().unwrap();
+            let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.set_speed(speed)
                 .map_err(|e| PluginError::HostError(e.to_string()))?;
         }
@@ -380,9 +380,9 @@ impl HostApi for AppHostApi {
             ));
         }
         {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (batches, snap) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let bs = r
                     .step_ticks(ticks)
                     .map_err(|e| PluginError::HostError(e.to_string()))?;
@@ -407,9 +407,9 @@ impl HostApi for AppHostApi {
             ));
         }
         {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (batches, snap) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let bs = r
                     .step_bars(bars, tf_seconds)
                     .map_err(|e| PluginError::HostError(e.to_string()))?;
@@ -438,28 +438,28 @@ impl HostApi for AppHostApi {
             pause_after,
             bulk: true_if_seek_bulk(bulk),
         };
-        let warmup_days = self.shared.settings.lock().unwrap().last_warmup_days.min(60);
+        let warmup_days = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
 
         {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (from_utc_sec, symbol) = {
-                let r = self.shared.replay.lock().unwrap();
+                let r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let snap = r.snapshot();
                 (snap.utc_sec, snap.symbol)
             };
             let (res, epoch) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let res = r
                     .seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
                     .map_err(|e| PluginError::HostError(e.to_string()))?;
                 (res, r.symbol_epoch())
             };
-            *self.shared.pending_tick_extremes.lock().unwrap() = None;
-            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
+            *self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if res.requires_mt5_reset {
-                self.shared.outbox.lock().unwrap().clear();
+                self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.shared.outbox_halted.store(false, Ordering::Release);
-                *self.shared.last_outbox_error.lock().unwrap() = None;
+                *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
                 if let Some(sym) = symbol {
                     self.shared.logger.log(
@@ -500,26 +500,26 @@ impl HostApi for AppHostApi {
     fn replay_restore_cursor(&self, cursor_val: Value) -> Result<(), PluginError> {
         let cursor: TickCursor = serde_json::from_value(cursor_val)
             .map_err(|e| PluginError::HostError(format!("invalid TickCursor: {e}")))?;
-        let warmup_days = self.shared.settings.lock().unwrap().last_warmup_days.min(60);
+        let warmup_days = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
         {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (sym_opt, digits) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 r.restore_cursor(cursor.clone())
                     .map_err(|e| PluginError::HostError(e.to_string()))?;
                 let s = r.snapshot();
                 (s.symbol, s.digits)
             };
             let reseed = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 r.rehydrate_to_cursor(&cursor, warmup_days)
                     .map_err(|e| PluginError::HostError(e.to_string()))?
             };
-            self.shared.outbox.lock().unwrap().clear();
+            self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.shared.outbox_halted.store(false, Ordering::Release);
-            *self.shared.last_outbox_error.lock().unwrap() = None;
-            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
-            *self.shared.pending_tick_extremes.lock().unwrap() = None;
+            *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(sym) = sym_opt {
                 self.shared
                     .notify_mt5_init_symbol(&sym, digits)
@@ -621,13 +621,11 @@ impl HostApi for AppHostApi {
         };
         self.shared
             .plugin_scene_generations
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(namespace);
         self.shared
             .plugin_scene_cache
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(namespace);
         self.shared
             .send_ipc_command(IpcAction::ClearNamespace, &payload)
@@ -639,7 +637,7 @@ impl HostApi for AppHostApi {
         let seq = self.next_handle();
         let rel = format!("drawings/dump_{seq}.json");
         let dump_path = {
-            let guard = self.shared.mailbox.lock().unwrap();
+            let guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             let Some(mb) = guard.as_ref() else {
                 return Ok(json!([]));
             };
@@ -676,6 +674,7 @@ impl HostApi for AppHostApi {
                             .into_iter()
                             .map(normalize_drawing_object)
                             .collect();
+                        let _ = std::fs::remove_file(&dump_path);
                         return Ok(Value::Array(normalized));
                     }
                 }
@@ -686,6 +685,7 @@ impl HostApi for AppHostApi {
             std::thread::sleep(Duration::from_millis(20));
         }
 
+        let _ = std::fs::remove_file(&dump_path);
         Ok(json!([]))
     }
 
@@ -719,7 +719,7 @@ impl HostApi for AppHostApi {
         let seq = self.next_handle();
         let rel = format!("drawings/import_{seq}.json");
         {
-            let guard = self.shared.mailbox.lock().unwrap();
+            let guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             let Some(mb) = guard.as_ref() else {
                 return Ok(());
             };
@@ -746,7 +746,7 @@ impl HostApi for AppHostApi {
         let seq = self.next_handle();
         let rel = format!("templates/save_{seq}.tpl");
         let (chart_id, tpl_path) = {
-            let guard = self.shared.mailbox.lock().unwrap();
+            let guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             let Some(mb) = guard.as_ref() else {
                 return Ok(Vec::new());
             };
@@ -772,6 +772,7 @@ impl HostApi for AppHostApi {
         loop {
             if tpl_path.is_file() {
                 if let Ok(bytes) = std::fs::read(&tpl_path) {
+                    let _ = std::fs::remove_file(&tpl_path);
                     return Ok(bytes);
                 }
             }
@@ -781,6 +782,7 @@ impl HostApi for AppHostApi {
             std::thread::sleep(Duration::from_millis(20));
         }
 
+        let _ = std::fs::remove_file(&tpl_path);
         Ok(Vec::new())
     }
 
@@ -789,7 +791,7 @@ impl HostApi for AppHostApi {
         let seq = self.next_handle();
         let rel = format!("templates/apply_{seq}.tpl");
         let chart_id = {
-            let guard = self.shared.mailbox.lock().unwrap();
+            let guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             let Some(mb) = guard.as_ref() else {
                 return Ok(());
             };
@@ -817,7 +819,7 @@ impl HostApi for AppHostApi {
         let seq = self.next_handle();
         let rel = format!("screenshots/shot_{seq}.png");
         let (chart_id, out_path) = {
-            let guard = self.shared.mailbox.lock().unwrap();
+            let guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             let Some(mb) = guard.as_ref() else {
                 return Err(PluginError::HostError(
                     "MT5 bridge mailbox is not connected".into(),
@@ -863,8 +865,7 @@ impl HostApi for AppHostApi {
                                 let dpi = self
                                     .shared
                                     .last_viewport
-                                    .lock()
-                                    .unwrap()
+                                    .lock().unwrap_or_else(|e| e.into_inner())
                                     .as_ref()
                                     .and_then(|v| v.get("dpi_scale"))
                                     .and_then(|x| x.as_f64())
@@ -943,17 +944,17 @@ impl HostApi for AppHostApi {
         let provider_arc: Arc<dyn DataProvider> = Arc::new(stitched);
 
         let handle = {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
-            let has_mailbox = self.shared.mailbox.lock().unwrap().is_some();
-            let bridge_connected = *self.shared.last_bridge_status.lock().unwrap()
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let has_mailbox = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            let bridge_connected = *self.shared.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner())
                 == cleanreplay_bridge::BridgeStatus::Connected;
-            self.shared.outbox.lock().unwrap().clear();
+            self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.shared.outbox_halted.store(false, Ordering::Release);
-            *self.shared.last_outbox_error.lock().unwrap() = None;
-            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
-            *self.shared.pending_tick_extremes.lock().unwrap() = None;
+            *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
             {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 r.open_source(provider_arc)
                     .map_err(|e| PluginError::HostError(e.to_string()))?;
                 if has_mailbox && !bridge_connected {
@@ -961,7 +962,7 @@ impl HostApi for AppHostApi {
                 }
             }
             let h = self.next_handle();
-            *self.shared.active_provider_handle.lock().unwrap() = Some(h);
+            *self.shared.active_provider_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
             self.shared
                 .notify_mt5_init_symbol(&sym, digits)
                 .map_err(PluginError::HostError)?;
@@ -979,14 +980,14 @@ impl HostApi for AppHostApi {
         _plugin_id: &str,
         handle: u64,
     ) -> Result<(), PluginError> {
-        let mut guard = self.shared.active_provider_handle.lock().unwrap();
+        let mut guard = self.shared.active_provider_handle.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == Some(handle) {
             *guard = None;
             drop(guard);
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
-            self.shared.outbox.lock().unwrap().clear();
-            *self.shared.last_outbox_error.lock().unwrap() = None;
-            self.shared.replay.lock().unwrap().close_source();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).close_source();
             self.shared.emit_snapshot_if_due(true);
         }
         Ok(())
@@ -1006,11 +1007,13 @@ impl HostApi for AppHostApi {
         let extra_mins = proj
             .get("extraOffsetMinutes")
             .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .unwrap_or(0)
+            .clamp(-840, 840) as i32;
         let fixed_mins = proj
             .get("fixedOffsetMinutes")
             .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i16;
+            .unwrap_or(0)
+            .clamp(-720, 840) as i16;
 
         let projector: Arc<dyn TimeProjector> = match mode_id {
             "NY_CLOSE_EET" => Arc::new(
@@ -1047,11 +1050,11 @@ impl HostApi for AppHostApi {
                 .map_err(PluginError::HostError)?;
             self.shared.emit_json("settings:changed", json!(updated_settings));
         } else {
-            let mut r = self.shared.replay.lock().unwrap();
+            let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.set_time_projector(projector)
                 .map_err(|e| PluginError::HostError(e.to_string()))?;
             let updated_settings = {
-                let mut s = self.shared.settings.lock().unwrap();
+                let mut s = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.tz_mode = mode_id.to_string();
                 if mode_id == "CUSTOM_OFFSET" {
                     s.custom_tz_offset_minutes = fixed_mins;
@@ -1068,7 +1071,7 @@ impl HostApi for AppHostApi {
             None,
         );
         let handle = self.next_handle();
-        *self.shared.active_projector_handle.lock().unwrap() = Some(handle);
+        *self.shared.active_projector_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         self.shared.emit_snapshot_if_due(true);
         Ok(handle)
     }
@@ -1078,7 +1081,7 @@ impl HostApi for AppHostApi {
         _plugin_id: &str,
         handle: u64,
     ) -> Result<(), PluginError> {
-        let mut guard = self.shared.active_projector_handle.lock().unwrap();
+        let mut guard = self.shared.active_projector_handle.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == Some(handle) {
             *guard = None;
             drop(guard);
@@ -1104,8 +1107,7 @@ impl HostApi for AppHostApi {
         }
         self.shared
             .widgets
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert((plugin_id.to_string(), widget_id.to_string()), spec.clone());
         let slot = self.shared.find_widget_slot(plugin_id, widget_id);
 
@@ -1130,8 +1132,7 @@ impl HostApi for AppHostApi {
         }
         self.shared
             .widgets
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(&(plugin_id.to_string(), widget_id.to_string()));
         let slot = self.shared.find_widget_slot(plugin_id, widget_id);
         self.shared.emit_json(
@@ -1173,14 +1174,13 @@ impl HostApi for AppHostApi {
     fn register_command(&self, plugin_id: &str, command_id: &str) -> Result<(), PluginError> {
         self.shared
             .registered_commands
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(command_id.to_string(), plugin_id.to_string());
         Ok(())
     }
 
     fn unregister_command(&self, plugin_id: &str, command_id: &str) -> Result<(), PluginError> {
-        let mut cmds = self.shared.registered_commands.lock().unwrap();
+        let mut cmds = self.shared.registered_commands.lock().unwrap_or_else(|e| e.into_inner());
         if cmds.get(command_id).is_some_and(|p| p == plugin_id) {
             cmds.remove(command_id);
         }
@@ -1217,14 +1217,12 @@ impl HostApi for AppHostApi {
             let disabled = self
                 .shared
                 .disabled_plugins
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(|e| e.into_inner())
                 .contains(plugin_id);
             if !disabled {
                 self.shared
                     .active_plugins
-                    .lock()
-                    .unwrap()
+                    .lock().unwrap_or_else(|e| e.into_inner())
                     .insert(plugin_id.to_string());
                 let _ = self.shared.sync_hotkeys_from_active_set();
             }
@@ -1248,7 +1246,7 @@ impl HostApi for AppHostApi {
 
     fn fs_pick_open(&self, plugin_id: &str, filters: Value) -> Result<Option<String>, PluginError> {
         let parsed: Vec<FileFilterSpec> = serde_json::from_value(filters).unwrap_or_default();
-        let dialog = self.shared.dialog.lock().unwrap().clone();
+        let dialog = self.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(path) = dialog.pick_open(None, &parsed) else {
             return Ok(None);
         };
@@ -1265,7 +1263,7 @@ impl HostApi for AppHostApi {
         filters: Value,
     ) -> Result<Option<String>, PluginError> {
         let parsed: Vec<FileFilterSpec> = serde_json::from_value(filters).unwrap_or_default();
-        let dialog = self.shared.dialog.lock().unwrap().clone();
+        let dialog = self.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let def = if default_name.is_empty() {
             None
         } else {
@@ -1281,7 +1279,7 @@ impl HostApi for AppHostApi {
     }
 
     fn fs_pick_folder(&self, plugin_id: &str) -> Result<Option<String>, PluginError> {
-        let dialog = self.shared.dialog.lock().unwrap().clone();
+        let dialog = self.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(path) = dialog.pick_folder(None) else {
             return Ok(None);
         };
@@ -1446,8 +1444,7 @@ impl HostApi for AppHostApi {
         let app = self
             .shared
             .app_handle
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| PluginError::HostError("app handle unavailable".into()))?;
         self.shared
@@ -1457,7 +1454,7 @@ impl HostApi for AppHostApi {
     }
 
     fn window_update(&self, plugin_id: &str, win_id: &str, patch: Value) -> Result<(), PluginError> {
-        if let Some(app) = self.shared.app_handle.lock().unwrap().clone() {
+        if let Some(app) = self.shared.app_handle.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             let _ = self
                 .shared
                 .windows_mgr
@@ -1467,7 +1464,7 @@ impl HostApi for AppHostApi {
     }
 
     fn window_post(&self, plugin_id: &str, win_id: &str, message: Value) -> Result<(), PluginError> {
-        if let Some(app) = self.shared.app_handle.lock().unwrap().clone() {
+        if let Some(app) = self.shared.app_handle.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             self.shared
                 .windows_mgr
                 .post_to_window(&app, plugin_id, win_id, message);
@@ -1476,7 +1473,7 @@ impl HostApi for AppHostApi {
     }
 
     fn window_close(&self, plugin_id: &str, win_id: &str) -> Result<(), PluginError> {
-        if let Some(app) = self.shared.app_handle.lock().unwrap().clone() {
+        if let Some(app) = self.shared.app_handle.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             self.shared
                 .windows_mgr
                 .close_plugin_window(&app, plugin_id, win_id);
@@ -1485,7 +1482,7 @@ impl HostApi for AppHostApi {
     }
 
     fn window_close_all_for_plugin(&self, plugin_id: &str) {
-        if let Some(app) = self.shared.app_handle.lock().unwrap().clone() {
+        if let Some(app) = self.shared.app_handle.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             self.shared.windows_mgr.close_all_for_plugin(&app, plugin_id);
         }
     }
@@ -1523,8 +1520,7 @@ impl HostApi for AppHostApi {
         };
         self.shared
             .dynamic_hotkeys
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(action_id, entry);
         if !self.shared.suppress_hotkey_sync.load(Ordering::SeqCst) {
             let _ = self.shared.sync_hotkeys_from_active_set();
@@ -1534,7 +1530,7 @@ impl HostApi for AppHostApi {
     }
 
     fn hotkey_unregister(&self, plugin_id: &str, action_id: &str) -> Result<(), PluginError> {
-        let mut hk = self.shared.dynamic_hotkeys.lock().unwrap();
+        let mut hk = self.shared.dynamic_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
         if hk
             .get(action_id)
             .is_some_and(|e| e.plugin_id == plugin_id)
@@ -1550,7 +1546,7 @@ impl HostApi for AppHostApi {
     }
 
     fn hotkey_list(&self) -> Result<Value, PluginError> {
-        let hk = self.shared.dynamic_hotkeys.lock().unwrap();
+        let hk = self.shared.dynamic_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
         let mut list: Vec<&crate::state::DynamicHotkeyEntry> = hk.values().collect();
         list.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.action_id.cmp(&b.action_id)));
         serde_json::to_value(list).map_err(|e| PluginError::HostError(e.to_string()))
@@ -1559,8 +1555,7 @@ impl HostApi for AppHostApi {
     fn hotkey_unregister_all_for_plugin(&self, plugin_id: &str) {
         self.shared
             .dynamic_hotkeys
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .retain(|_, v| v.plugin_id != plugin_id);
         if !self.shared.suppress_hotkey_sync.load(Ordering::SeqCst) {
             let _ = self.shared.sync_hotkeys_from_active_set();
@@ -1569,7 +1564,7 @@ impl HostApi for AppHostApi {
 
     // Kernel v3: Save-Centric Workspace
     fn workspace_info(&self) -> Result<Value, PluginError> {
-        let status = self.shared.workspace.lock().unwrap().status();
+        let status = self.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
         serde_json::to_value(status).map_err(|e| PluginError::HostError(e.to_string()))
     }
 
@@ -1581,8 +1576,7 @@ impl HostApi for AppHostApi {
     ) -> Result<(), PluginError> {
         self.shared
             .workspace
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .write_save_file(rel_path, bytes)
             .map(|_| ())
             .map_err(PluginError::HostError)
@@ -1595,8 +1589,7 @@ impl HostApi for AppHostApi {
     ) -> Result<Option<Vec<u8>>, PluginError> {
         self.shared
             .workspace
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .read_save_file(rel_path)
             .map_err(PluginError::HostError)
     }
@@ -1608,7 +1601,7 @@ impl HostApi for AppHostApi {
         bytes: &[u8],
     ) -> Result<String, PluginError> {
         let (path, status_opt) = {
-            let mut ws = self.shared.workspace.lock().unwrap();
+            let mut ws = self.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
             let had_active = ws.active_save.is_some();
             let p = ws
                 .save_snapshot_png(name, bytes)
@@ -1680,8 +1673,7 @@ impl HostApi for AppHostApi {
         let allow_domains: Vec<String> = self
             .shared
             .manifests
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .get(plugin_id)
             .map(|m| m.allow_domains.clone())
             .unwrap_or_default();
@@ -1754,20 +1746,18 @@ impl HostApi for AppHostApi {
         // Update generation & replay cache ONLY after IPC command succeeds
         self.shared
             .plugin_scene_generations
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(namespace.to_string(), gen);
         self.shared
             .plugin_scene_cache
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(namespace.to_string(), cache_val);
         Ok(())
     }
 
     fn chart_clear_all_plugin_scenes(&self) -> Result<(), PluginError> {
-        self.shared.plugin_scene_generations.lock().unwrap().clear();
-        self.shared.plugin_scene_cache.lock().unwrap().clear();
+        self.shared.plugin_scene_generations.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.shared.plugin_scene_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.shared
             .send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}))
             .map_err(PluginError::HostError)?;
@@ -1775,15 +1765,15 @@ impl HostApi for AppHostApi {
     }
 
     fn chart_viewport(&self) -> Result<Option<Value>, PluginError> {
-        Ok(self.shared.last_viewport.lock().unwrap().clone())
+        Ok(self.shared.last_viewport.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     fn symbol_spec(&self) -> Result<Option<Value>, PluginError> {
-        Ok(self.shared.last_symbol_spec.lock().unwrap().clone())
+        Ok(self.shared.last_symbol_spec.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     fn account_info(&self) -> Result<Option<Value>, PluginError> {
-        Ok(self.shared.last_account_info.lock().unwrap().clone())
+        Ok(self.shared.last_account_info.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     fn workspace_save_snapshot_meta(
@@ -1794,8 +1784,7 @@ impl HostApi for AppHostApi {
     ) -> Result<(), PluginError> {
         self.shared
             .workspace
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .save_snapshot_meta(snap_id, &meta)
             .map_err(PluginError::HostError)?;
         Ok(())
@@ -1804,8 +1793,7 @@ impl HostApi for AppHostApi {
     fn workspace_read_snapshot_meta(&self, snap_id: &str) -> Result<Option<Value>, PluginError> {
         self.shared
             .workspace
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .read_snapshot_meta(snap_id)
             .map_err(PluginError::HostError)
     }
@@ -1813,8 +1801,7 @@ impl HostApi for AppHostApi {
     fn workspace_list_snapshots(&self) -> Result<Vec<String>, PluginError> {
         self.shared
             .workspace
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .list_snapshots(None)
             .map_err(PluginError::HostError)
     }

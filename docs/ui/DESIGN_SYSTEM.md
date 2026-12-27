@@ -1,10 +1,10 @@
-# CleanReplay Design System & UI Architecture
+# MT5TickDesk Design System & UI Architecture
 
-> **Source Audit Basis:** Direct inspection of `gm0682020-hue/TRADEMETRIX` (`src/index.css`, `src/dashboard/LandingScreen.tsx`, `src/dashboard/Dashboard.tsx`, `src/dashboard/ExportCenterModal.tsx`, `index.html`) and live screenshot `final_step_49.png`.  
-> **UI Language:** English (calm, concise, distraction-free).  
-> **Themes:** **Crisp Light** built into Core (`~96%` neutral TradeMetrix-authentic) + **`theme-calm-dark`** shipped as an official 1-file `--cr-*` CSS plugin!  
-> **Microkernel Note (`v2.0`):** With **0 plugins**, CleanReplay renders a tiny barebones Focus Bar (`Play/Pause`, `Speed`, `Step`, `Clock`, `Open .ctf`, `Focus`, `Plugins`). Jump Slots, Marker countdown, Save dot, Journal Drawer, Export Center, News pill, and Calm Dark all mount cleanly via the 9 public UI slots!  
-> **Status:** Design Specification Only (no UI code started).
+> **Source Audit Basis:** Direct inspection of `gm0682020-hue/TRADEMETRIX` (`src/index.css`, `src/dashboard/LandingScreen.tsx`, `src/dashboard/Dashboard.tsx`, `src/dashboard/ExportCenterModal.tsx`, `index.html`).  
+> **UI Language:** Bilingual **English & Persian (`fa` RTL)** built into Core, extensible via language-pack plugins (`contributes.locales`).  
+> **Themes:** **Crisp Light** built into Core (`~96%` neutral TradeMetrix-authentic) + **`theme-calm-dark`** shipped as an official 1-file `--cr-*` CSS plugin.  
+> **Microkernel Note (`v3.0.0`):** With **0 plugins**, MT5TickDesk renders a minimal Focus Bar (`Play/Pause`, `Speed`, `Step`, `Clock`, `Settings`). Jump Slots, Marker countdown, Save dot, Journal Drawer, Export Center, News pill, Paper Trader, and Calm Dark all mount cleanly via the **13 public UI slots**.  
+> **Status:** Active Production Reference (`v3.0.0`).
 
 ---
 

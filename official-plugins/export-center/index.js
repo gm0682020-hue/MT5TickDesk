@@ -285,7 +285,7 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
   const kpiHtml = stats
     ? `<section class="grid">
         <div class="kpi"><div class="k-lbl">Total Trades</div><div class="k-val">${stats.totalTrades}</div></div>
-        <div class="kpi"><div class="k-lbl">Win Rate</div><div class="k-val">${stats.winRate}%</div></div>
+        <div class="kpi"><div class="k-lbl">Win Rate (ex-BE)</div><div class="k-val">${stats.winRate}%</div></div>
         <div class="kpi"><div class="k-lbl">TP / SL / BE</div><div class="k-val">${stats.tpCount} / ${stats.slCount} / ${stats.beCount}</div></div>
         <div class="kpi"><div class="k-lbl">Net R / Expectancy</div><div class="k-val" style="font-size:${stats.hasR ? "18px" : "13px"}">${escHtml(rLabel)}${stats.hasR ? ` · ${escHtml(expLabel)}` : ""}</div></div>
         <div class="kpi"><div class="k-lbl">Profit Factor</div><div class="k-val">${stats.profitFactor !== null ? escHtml(stats.profitFactor) : "-"}</div></div>
@@ -384,6 +384,10 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
         <button class="fbtn" data-res="TP" type="button">TP</button>
         <button class="fbtn" data-res="SL" type="button">SL</button>
         <button class="fbtn" data-res="BE" type="button">BE</button>
+        <span style="width:1px;background:#E5E7EB;margin:0 4px;"></span>
+        <button class="fbtn active" data-origin="ALL" type="button">All Origins</button>
+        <button class="fbtn" data-origin="manual" type="button">Manual</button>
+        <button class="fbtn" data-origin="simulated" type="button">Simulated</button>
       </div>
       <table>
         <thead><tr><th>#</th><th>Replay Date</th><th>Origin</th><th>Symbol</th><th>Dir</th><th>Setups</th><th>Result</th><th>R</th><th>Net PnL</th><th>Note</th></tr></thead>
@@ -393,14 +397,29 @@ function renderHtmlReport(trades, sections, includeStats, setupDefaults) {
     ${extraSectionsHtml}
   </main>
   <script>
-    document.querySelectorAll("#fltBar .fbtn").forEach((btn) => {
+    let activeRes = "ALL";
+    let activeOrigin = "ALL";
+    const applyFilters = () => {
+      document.querySelectorAll("#logBody tr").forEach((tr) => {
+        const okRes = activeRes === "ALL" || tr.getAttribute("data-res") === activeRes;
+        const okOrig = activeOrigin === "ALL" || tr.getAttribute("data-origin") === activeOrigin;
+        tr.style.display = okRes && okOrig ? "" : "none";
+      });
+    };
+    document.querySelectorAll("#fltBar .fbtn[data-res]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("#fltBar .fbtn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll("#fltBar .fbtn[data-res]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
-        const target = btn.getAttribute("data-res");
-        document.querySelectorAll("#logBody tr").forEach((tr) => {
-          tr.style.display = target === "ALL" || tr.getAttribute("data-res") === target ? "" : "none";
-        });
+        activeRes = btn.getAttribute("data-res") || "ALL";
+        applyFilters();
+      });
+    });
+    document.querySelectorAll("#fltBar .fbtn[data-origin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#fltBar .fbtn[data-origin]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeOrigin = btn.getAttribute("data-origin") || "ALL";
+        applyFilters();
       });
     });
   </script>
@@ -472,13 +491,13 @@ function mdEsc(s) {
   return String(s == null ? "" : s).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
-function renderMarkdownReport(trades, includeStats, setupDefaults) {
+function renderMarkdownReport(trades, sections, includeStats, setupDefaults) {
   const lines = ["# MT5TickDesk Export Report", ""];
   if (includeStats) {
     const s = computeScorecard(trades, setupDefaults);
     lines.push("## Summary", "");
     lines.push(`- Total Trades: **${s.totalTrades}**`);
-    lines.push(`- Win Rate: **${s.winRate}%** (${s.tpCount} TP / ${s.slCount} SL / ${s.beCount} BE)`);
+    lines.push(`- Win Rate (ex-BE): **${s.winRate}%** (${s.tpCount} TP / ${s.slCount} SL / ${s.beCount} BE)`);
     lines.push(
       s.hasR
         ? `- Net R: **${s.totalR}R** (Expectancy: **${s.expectancyR}R**)`
@@ -491,6 +510,23 @@ function renderMarkdownReport(trades, includeStats, setupDefaults) {
     const rv = resolveTradeR(t, setupDefaults);
     const np = t.extra && typeof t.extra.netPnl === "number" ? t.extra.netPnl : "-";
     lines.push(`| ${mdEsc(t.seq)} | ${mdEsc(t.replay_date)} | ${mdEsc(t.origin || "manual")} | ${mdEsc(t.symbol)} | ${mdEsc(t.direction)} | ${mdEsc((t.setups || []).join(", "))} | ${mdEsc(String(t.result || "").toUpperCase())} | ${rv === null ? "Unknown" : rv} | ${np} |`);
+  }
+  const extraSecs = (sections || []).filter((sec) => sec && sec.pluginId !== "quick-journal");
+  for (const sec of extraSecs) {
+    lines.push("", `## ${mdEsc(sec.title || sec.pluginId)}`, "");
+    if (Array.isArray(sec.data) && sec.data.length > 0 && typeof sec.data[0] === "object") {
+      const cols = Object.keys(sec.data[0]).filter((c) => c !== "dataUri");
+      if (cols.length > 0) {
+        lines.push(`| ${cols.map(mdEsc).join(" | ")} |`, `|${cols.map(() => "---").join("|")}|`);
+        for (const row of sec.data) {
+          lines.push(`| ${cols.map((c) => mdEsc(row && row[c] !== undefined ? row[c] : "")).join(" | ")} |`);
+        }
+      }
+    } else if (typeof sec.data === "string") {
+      lines.push(sec.data);
+    } else if (sec.data !== undefined) {
+      lines.push("```json", JSON.stringify(sec.data, null, 2), "```");
+    }
   }
   return `${lines.join("\n")}\n`;
 }
@@ -585,7 +621,7 @@ export default function apply(ctx) {
     } else if (ext === "csv") {
       content = renderCsvReport(trades, sections, useStats, setupDefaultR);
     } else if (ext === "md") {
-      content = renderMarkdownReport(trades, useStats, setupDefaultR);
+      content = renderMarkdownReport(trades, sections, useStats, setupDefaultR);
     } else {
       content = JSON.stringify(
         {

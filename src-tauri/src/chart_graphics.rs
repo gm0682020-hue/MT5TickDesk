@@ -10,12 +10,12 @@ pub const CRSP_MAGIC: &[u8; 4] = b"CRSP";
 /// Parses `#RRGGBB` or `#AARRGGBB` into `(a, r, g, b)`.
 pub fn parse_argb_hex(hex: &str) -> [u8; 4] {
     let s = hex.trim().trim_start_matches('#');
-    if s.len() == 6 {
+    if s.is_ascii() && s.len() == 6 {
         let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(0x18);
         let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(0x18);
         let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(0x1B);
         [0xFF, r, g, b]
-    } else if s.len() == 8 {
+    } else if s.is_ascii() && s.len() == 8 {
         let a = u8::from_str_radix(&s[0..2], 16).unwrap_or(0xFF);
         let r = u8::from_str_radix(&s[2..4], 16).unwrap_or(0x18);
         let g = u8::from_str_radix(&s[4..6], 16).unwrap_or(0x18);

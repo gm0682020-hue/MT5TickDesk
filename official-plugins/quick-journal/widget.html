@@ -257,9 +257,13 @@
       }
     }
 
+    let confirmDeletePending = false;
     function openEdit(id) {
       const tr = (view.recent_trades || []).find((t) => t.id === id);
       if (!tr) return;
+      confirmDeletePending = false;
+      const delBtn = document.getElementById("btnEditDel");
+      if (delBtn) delBtn.textContent = t("Delete");
       editDraft = { ...tr, setups: [...(tr.setups || [])], extra: { ...(tr.extra || {}) } };
       renderEditDialog();
       document.getElementById("editDlg").showModal();
@@ -273,13 +277,26 @@
       renderSeg(document.getElementById("editDirSeg"), sc.directions, editDraft.direction, (v) => { editDraft.direction = v; renderEditDialog(); });
       renderSeg(document.getElementById("editResSeg"), sc.outcomes, editDraft.result, (v) => { editDraft.result = v; renderEditDialog(); });
 
-      const allItems = sc.setupGroups.flatMap((g) => g.items);
       const esEl = document.getElementById("editSetups");
-      esEl.innerHTML = allItems.map((item) => `<label class="chk-row"><input type="checkbox" value="${esc(item)}" ${editDraft.setups.includes(item) ? "checked" : ""} /><span>${esc(item)}</span></label>`).join("");
+      esEl.innerHTML = sc.setupGroups.map((g, gi) =>
+        g.items.map((item) =>
+          `<label class="chk-row"><input type="checkbox" data-gi="${gi}" data-multi="${g.multi ? "1" : "0"}" value="${esc(item)}" ${editDraft.setups.includes(item) ? "checked" : ""} /><span>${esc(item)}</span></label>`
+        ).join("")
+      ).join("");
       esEl.querySelectorAll("input").forEach((inp) => {
         inp.addEventListener("change", () => {
-          if (inp.checked && !editDraft.setups.includes(inp.value)) editDraft.setups.push(inp.value);
-          if (!inp.checked) editDraft.setups = editDraft.setups.filter((x) => x !== inp.value);
+          const gi = Number(inp.getAttribute("data-gi"));
+          const isMulti = inp.getAttribute("data-multi") === "1";
+          const grpItems = (sc.setupGroups[gi] && sc.setupGroups[gi].items) || [];
+          if (inp.checked) {
+            if (!isMulti) {
+              editDraft.setups = editDraft.setups.filter((x) => !grpItems.includes(x));
+            }
+            if (!editDraft.setups.includes(inp.value)) editDraft.setups.push(inp.value);
+            if (!isMulti) renderEditDialog();
+          } else {
+            editDraft.setups = editDraft.setups.filter((x) => x !== inp.value);
+          }
         });
       });
 
@@ -294,7 +311,14 @@
       const en = document.getElementById("editNote");
       if (en) en.addEventListener("input", () => { editDraft.extra.note = en.value; });
       const er = document.getElementById("editR");
-      if (er) er.addEventListener("input", () => { editDraft.extra.r_multiple = er.value === "" ? undefined : Number(er.value); });
+      if (er) er.addEventListener("input", () => {
+        if (er.value === "") {
+          editDraft.extra.r_multiple = undefined;
+        } else {
+          const n = Number(er.value);
+          if (Number.isFinite(n)) editDraft.extra.r_multiple = n;
+        }
+      });
     }
 
     function submitDraft() {
@@ -303,13 +327,24 @@
 
     document.getElementById("btnSave").addEventListener("click", submitDraft);
     document.getElementById("btnUndo").addEventListener("click", () => post({ type: "undo" }));
-    document.getElementById("btnEditCancel").addEventListener("click", () => document.getElementById("editDlg").close());
+    document.getElementById("btnEditCancel").addEventListener("click", () => {
+      confirmDeletePending = false;
+      document.getElementById("editDlg").close();
+    });
     document.getElementById("btnEditSave").addEventListener("click", () => {
+      confirmDeletePending = false;
       if (editDraft) post({ type: "editTrade", payload: editDraft });
       document.getElementById("editDlg").close();
     });
     document.getElementById("btnEditDel").addEventListener("click", () => {
-      if (editDraft) post({ type: "deleteTrade", id: editDraft.id });
+      if (!editDraft) return;
+      if (!confirmDeletePending) {
+        confirmDeletePending = true;
+        document.getElementById("btnEditDel").textContent = `${t("Delete")}?`;
+        return;
+      }
+      confirmDeletePending = false;
+      post({ type: "deleteTrade", id: editDraft.id });
       document.getElementById("editDlg").close();
     });
 

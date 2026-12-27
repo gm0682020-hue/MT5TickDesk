@@ -32,6 +32,8 @@ const EN = {
   browseFile: 'Browse .ctf File',
   rescan: 'Rescan',
   noFilesFound: 'No .ctf files found yet. Choose the folder where you saved your downloaded .ctf files.',
+  downloadDataCtf: 'Download Data (.ctf)',
+  downloadDataCtfHint: 'Download free historical .ctf tick files from Telegram (@Soft4fxData)',
   availableData: 'Available data',
   activeDays: 'active days',
   digitsLabel: 'Digits',
@@ -200,6 +202,16 @@ const EN = {
   showFullJournalForm: 'Show full journal form',
   tradesOnlyCompact: 'Trades only (hide new-entry form & shrink)',
   enableJournalHint: 'Enable the Blind Quick-Journal plugin in Settings -> Plugins to log trades here.',
+  helpPlayStep: 'Play/Pause (Space) & step (.)',
+  helpJumpSlot: 'Jump to session time',
+  helpSpeedSlider: 'Drag slider (Time vs Ticks/s)',
+  helpMarkLine: 'Auto-hiding vertical line',
+  helpJournalBtn: 'Detachable corner logger',
+  helpSaveBtn: 'Checkpoint session folder',
+  helpPinBtn: 'Attach over MT5 (r-click: top)',
+  helpTzNews: 'Switch timezone / open news',
+  helpSlidersBtn: 'Settings, Timezone, Plugins, Logs',
+  helpHomeFolder: 'Switch pair, date, or .ctf',
 };
 
 const FA: Record<keyof typeof EN, string> = {
@@ -224,6 +236,8 @@ const FA: Record<keyof typeof EN, string> = {
   browseFile: 'انتخاب فایل .ctf',
   rescan: 'اسکن دوباره',
   noFilesFound: 'هنوز فایل .ctf پیدا نشد. پوشه‌ای را که فایل‌های دانلودشده را گذاشته‌اید انتخاب کنید.',
+  downloadDataCtf: 'دانلود دیتا (.ctf)',
+  downloadDataCtfHint: 'دریافت فایل‌های تاریخی .ctf از کانال تلگرام (@Soft4fxData)',
   availableData: 'بازه‌ی موجود',
   activeDays: 'روز فعال',
   digitsLabel: 'اعشار قیمت',
@@ -392,6 +406,16 @@ const FA: Record<keyof typeof EN, string> = {
   showFullJournalForm: 'نمایش فرم کامل ثبت معامله',
   tradesOnlyCompact: 'فقط لیست معاملات ثبت‌شده (اندازه کوچک)',
   enableJournalHint: 'برای ثبت معامله، پلاگین Blind Quick-Journal را از تنظیمات -> پلاگین‌ها فعال کنید.',
+  helpPlayStep: 'پخش/توقف (Space) و گام بعدی (.)',
+  helpJumpSlot: 'پرش به ساعت سشن',
+  helpSpeedSlider: 'اسلایدر سرعت (زمان در برابر تیک/ثانیه)',
+  helpMarkLine: 'خط عمودی با مخفی‌سازی خودکار',
+  helpJournalBtn: 'پنجره مستقل ثبت سریع معامله',
+  helpSaveBtn: 'ثبت نقطه ذخیره پوشه سشن',
+  helpPinBtn: 'چسباندن روی MT5 (کلیک‌راست: همیشه رو)',
+  helpTzNews: 'تغییر منطقه زمانی / باز کردن اخبار',
+  helpSlidersBtn: 'تنظیمات، منطقه زمانی، پلاگین‌ها، لاگ‌ها',
+  helpHomeFolder: 'تغییر نماد، تاریخ یا فایل .ctf',
 };
 
 export type I18nKey = keyof typeof EN;

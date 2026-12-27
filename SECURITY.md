@@ -7,7 +7,7 @@
 - **`.mtdplug` & remote update integrity:**
   - Remote GitHub PAT tokens are passed via `curl --config -` (never on the command line), reject `\r`/`\n`/`"`/`\`, and are sent **only** when the parsed HTTPS host is exactly `github.com`, `api.github.com`, or `raw.githubusercontent.com`.
   - Plugin IDs are validated before constructing staging paths.
-  - Remote installs require a 64-hex `SHA-256` digest, inspect the real archive `manifest.json` before swapping, and require explicit user approval for any newly requested permissions. Note: a SHA-256 digest fetched from the same URL verifies file integrity only, **not** publisher identity.
+  - Official app releases and all 15 official `.mtdplug` bundles are signed with **Ed25519** (`registry.json.sig`, `<plugin>.mtdplug.sig`, verified against the embedded public key in `src-tauri/tauri.conf.json`). Third-party remote URL installs require a 64-hex `SHA-256` digest, inspect the real archive `manifest.json` before swapping, and require explicit user approval for any newly requested permissions. Note: for third-party URLs without Ed25519 signatures, a SHA-256 digest fetched from the same URL verifies file integrity only, **not** publisher identity.
   - ZIP extraction enforces entry count (`1024`), symlink rejection, real copied-byte accounting (`20 MiB`), and staging cleanup on error.
   - Startup recovery preserves `.rollback` if the target directory is incomplete (missing `manifest.json`).
   - Cached remote icons validate image magic bytes and track a `.url` sidecar for cache invalidation.

@@ -38,6 +38,9 @@ jobs:
           sh -n packaging/linux/install-mt5.sh
           sh -n packaging/linux/cleanreplay-wrapper.sh
           bash packaging/linux/install-mt5.sh --dry-run
+
+      - name: Self-test & pack official plugins
+        run: |
           node scripts/release-artifacts.mjs self-test
           node scripts/release-artifacts.mjs pack-plugins /tmp/cr-plugins-test
 

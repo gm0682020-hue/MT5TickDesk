@@ -123,6 +123,7 @@ function extractChangelogNotes(version) {
   return `MT5TickDesk v${version}`;
 }
 
+// Canonical release notes template shared identically by every release (v3.0.0+).
 function buildReleaseNotesMarkdown(tag, stagingFiles, changelogNotes) {
   const repo = process.env.GITHUB_REPOSITORY || 'gm0682020-hue/MT5TickDesk';
   const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
@@ -137,21 +138,26 @@ function buildReleaseNotesMarkdown(tag, stagingFiles, changelogNotes) {
   const bridgeCell = [eaEx5, helperEx5].filter(Boolean).map((f) => `[${f}](${baseUrl}/${f})`).join(' · ') || '—';
 
   return [
-    `## Quick Download / دانلود سریع (${tag})`,
+    '<div dir="rtl" align="right">',
     '',
-    '| Platform / بخش | File / فایل | Description / توضیحات |',
-    '|---|---|---|',
-    `| Windows 10/11 (x64) | ${linkCell(winExe)} | Windows installer (NSIS) / نصاب ویندوز |`,
-    `| Linux AppImage (x64) | ${linkCell(appImage)} | Portable Linux binary / نسخه قابل‌حمل لینوکس |`,
-    `| Linux Debian / Ubuntu | ${linkCell(deb)} | \`.deb\` package / بسته دبیان و اوبونتو |`,
-    `| Official Plugins Pack (15) | ${linkCell(pluginsZip)} | Offline bundle of all 15 MIT plugins / بسته آفلاین ۱۵ پلاگین رسمی |`,
-    `| MT5 Bridge (\`.ex5\`) | ${bridgeCell} | Manual MT5 bridge files (\`OrderSend = 0\`) / فایل‌های دستی بریج متاتریدر |`,
-    `| Update Metadata & Checksums | [latest.json](${baseUrl}/latest.json) · [registry.json](${baseUrl}/registry.json) · [SHA256SUMS.txt](${baseUrl}/SHA256SUMS.txt) | Signed update manifests & SHA-256 verification / متادیتای آپدیت و چکسام |`,
+    `## راهنمای سریع دانلود و نصب (MT5TickDesk ${tag})`,
     '',
-    '> **Note / توجه:** Individual `*.mtdplug` and `*.sig` files attached below are Ed25519-signed bundles consumed automatically by the in-app updater — manual download is only needed for offline installation.',
-    '> فایل‌های تکی `*.mtdplug` و `*.sig` در لیست پایین، بسته‌های امضاشده با Ed25519 برای آپدیتر داخلی برنامه هستند و نیازی به دانلود دستی ندارند.',
+    '| پلتفرم / فایل | دانلود مستقیم | توضیح |',
+    '|:---|:---|:---|',
+    `| **ویندوز ۱۰ و ۱۱ (نصاب پیشنهادی)** | ${linkCell(winExe)} | تشخیص خودکار متاتریدر ۵، نصب اکسپرت و ۱۵ پلاگین رسمی |`,
+    `| **لینوکس (AppImage)** | ${linkCell(appImage)} | اجرای مستقیم در لینوکس (به‌همراه [install-mt5.sh](${baseUrl}/install-mt5.sh)) |`,
+    `| **لینوکس (Debian / Ubuntu)** | ${linkCell(deb)} | بسته نصبی \`.deb\` |`,
+    `| **بسته یکجای ۱۵ پلاگین رسمی (MIT)** | ${linkCell(pluginsZip)} | شامل تمام ۱۵ پلاگین رسمی + \`PLUGIN-SHA256SUMS.txt\` |`,
+    `| **اکسپرت و هلپر متاتریدر ۵** | ${bridgeCell} | \`OrderSend = 0\` (همراه نصاب نیز نصب می‌شوند) |`,
+    `| **فهرست آپدیت و امضاها** | [latest.json](${baseUrl}/latest.json) · [registry.json](${baseUrl}/registry.json) · [SHA256SUMS.txt](${baseUrl}/SHA256SUMS.txt) | فایل‌های \`.sig\` امضای \`Ed25519\` برای آپدیتر داخل برنامه هستند و برای نصب عادی نیاز به دانلود دستی ندارند |`,
+    '',
+    '> **نکته:** تمام فایل‌های `.mtdplug` و `.sig` پایین این صفحه برای **آپدیت خودکار داخل برنامه** هستند؛ کاربران عادی فقط کافی است فایل نصبی سیستم‌عامل خود را دانلود کنند.',
+    '',
+    '</div>',
     '',
     '---',
+    '',
+    `### Changes (${tag})`,
     '',
     changelogNotes,
   ].join('\n');
@@ -245,7 +251,7 @@ if (cmd === 'pack-plugins') {
       name: manifest.name || id,
       version: manifest.version,
       apiVersion: manifest.apiVersion || '2.1',
-      minAppVersion: desc.minAppVersion || '2.1.4',
+      minAppVersion: desc.minAppVersion || ver,
       description: manifest.description || null,
       repository: `https://github.com/${repo}/tree/main/official-plugins/${manifest.id}`,
       packageUrl: `https://github.com/${repo}/releases/download/${tag}/${pkgName}`,
@@ -310,10 +316,10 @@ if (cmd === 'pack-plugins') {
     'MT5TickDesk.ex5',
     'CleanReplayHelper.ex5',
   ], sample);
-  if (!md.includes('Quick Download / دانلود سریع') || !md.includes('*.mtdplug') || !md.includes('Rebuilt Zero-Race')) {
+  if (!md.includes('راهنمای سریع دانلود و نصب (MT5TickDesk v3.0.0)') || !md.includes('.mtdplug') || !md.includes('Rebuilt Zero-Race')) {
     throw new Error('buildReleaseNotesMarkdown self-test failed');
   }
-  console.log('release-artifacts.mjs self-test passed (full v3.0.0 changelog & bilingual download table verified).');
+  console.log('release-artifacts.mjs self-test passed (full v3.0.0 changelog & canonical RTL download table verified).');
 } else {
   console.error('Usage: node scripts/release-artifacts.mjs <pack-plugins|sign-and-manifest|self-test> ...');
   process.exit(1);

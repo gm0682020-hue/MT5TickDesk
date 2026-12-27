@@ -833,6 +833,8 @@ impl WorkspaceManager {
         if !self.verify_checksums(&snap_dir) {
             return Err(format!("backup '{slug}' failed SHA-256 verification — refusing to restore"));
         }
+        let pending_marker = dir.join(".checksum.pending");
+        let _ = atomic_write_path(&pending_marker, b"restore_backup");
         for f in ["session.json", "journal.json", "drawings.json", "plugins.json"] {
             let src = snap_dir.join(f);
             if src.is_file() {
@@ -857,6 +859,7 @@ impl WorkspaceManager {
             }
         }
         self.write_checksums(&dir)?;
+        let _ = fs::remove_file(&pending_marker);
         Ok(())
     }
 
@@ -885,17 +888,26 @@ impl WorkspaceManager {
         let Ok(content) = fs::read_to_string(&ck_path) else {
             return false;
         };
+        let mut verified = std::collections::HashSet::<String>::new();
         for line in content.lines().filter(|l| !l.trim().is_empty()) {
             let Some((expected, name)) = line.split_once("  ") else {
                 return false;
             };
-            let Ok(target) = safe_join_relative(dir, name.trim()) else {
+            let trimmed_name = name.trim();
+            let Ok(target) = safe_join_relative(dir, trimmed_name) else {
                 return false;
             };
             let Ok(bytes) = fs::read(&target) else {
                 return false;
             };
             if sha256_hex(&bytes) != expected.trim() {
+                return false;
+            }
+            verified.insert(trimmed_name.to_string());
+        }
+        // Reject empty/partial manifests whenever core save files exist on disk.
+        for core_file in ["session.json", "journal.json", "drawings.json", "plugins.json"] {
+            if dir.join(core_file).is_file() && !verified.contains(core_file) {
                 return false;
             }
         }

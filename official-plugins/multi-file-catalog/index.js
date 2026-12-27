@@ -203,12 +203,9 @@ export default function apply(ctx) {
       pushWidgetState();
       return false;
     }
-    if (activeDisposer) {
-      activeDisposer();
-      activeDisposer = null;
-    }
+    let nextDisposer = null;
     try {
-      activeDisposer = ctx.kernel.registerDataProvider({
+      nextDisposer = ctx.kernel.registerDataProvider({
         symbol: entry.symbol,
         digits: entry.digits,
         segments: entry.segments.map((s) => ({
@@ -223,6 +220,11 @@ export default function apply(ctx) {
       ctx.notice(lastError);
       pushWidgetState();
       return false;
+    }
+    const prevDisposer = activeDisposer;
+    activeDisposer = nextDisposer;
+    if (prevDisposer) {
+      try { prevDisposer(); } catch (_) {}
     }
     activeSymbol = entry.symbol;
     lastError = null;

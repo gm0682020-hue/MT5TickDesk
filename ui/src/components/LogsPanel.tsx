@@ -272,10 +272,10 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ lang = 'en', dir: dirProp 
         </span>
       </div>
 
-      {/* Waterfall / Tree View */}
-      <div dir={dir} className="flex-1 min-h-0 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto font-mono text-[11px] divide-y divide-[var(--cr-border-soft)]">
+      {/* Waterfall / Tree View — technical logs always flow LTR to preserve timestamps, paths, and JSON */}
+      <div dir="ltr" className="flex-1 min-h-0 rounded-xl border border-[var(--cr-border)] bg-[var(--cr-surface)] overflow-y-auto font-mono text-[11px] divide-y divide-[var(--cr-border-soft)] text-start">
         {spans.length === 0 ? (
-          <div className="p-8 text-center font-sans text-xs text-[var(--cr-muted)]">
+          <div dir={dir} className="p-8 text-center font-sans text-xs text-[var(--cr-muted)]">
             {t(lang, 'noTraceMatch')}
           </div>
         ) : viewMode === 'tree' ? (
@@ -288,7 +288,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ lang = 'en', dir: dirProp 
                   onClick={() =>
                     setExpandedTraces((prev) => ({ ...prev, [g.traceId]: !isOpen }))
                   }
-                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--cr-surface-inset)] text-left cursor-pointer"
+                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--cr-surface-inset)] text-start cursor-pointer"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -317,7 +317,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ lang = 'en', dir: dirProp 
                 {isOpen && (
                   <div className="border-t border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] divide-y divide-[var(--cr-border-soft)]">
                     {g.items.map((s) => (
-                      <div key={s.spanId} className="pl-8 pr-3 py-1 flex items-start gap-2">
+                      <div key={s.spanId} className="ps-8 pe-3 py-1 flex items-start gap-2">
                         <span
                           className={`px-1 rounded text-[10px] font-semibold uppercase shrink-0 ${levelTone(
                             s.level

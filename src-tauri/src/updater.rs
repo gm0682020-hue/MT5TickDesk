@@ -341,7 +341,9 @@ pub fn create_pre_update_backup(state: &AppState) -> Result<BackupSummary, Strin
     for file_name in ["settings.json", "disabled-plugins.json", "fs-grants.json"] {
         let sp = state.shared.config_dir.join(file_name);
         if sp.is_file() {
-            let _ = fs::copy(&sp, bdir.join(file_name));
+            let bytes = fs::read(&sp).map_err(|e| format!("backup read {file_name} failed: {e}"))?;
+            cleanreplay_core::seams::atomic_write_path(&bdir.join(file_name), &bytes)
+                .map_err(|e| format!("backup write {file_name} failed: {e}"))?;
         }
     }
 
@@ -432,13 +434,7 @@ pub fn rollback_last_update(state: &AppState) -> Result<BackupSummary, String> {
         .ok_or_else(|| "no pre-update backup found".to_string())?;
     let bdir = PathBuf::from(&backup.backup_dir);
 
-    for file_name in ["settings.json", "disabled-plugins.json", "fs-grants.json"] {
-        let sp = bdir.join(file_name);
-        if sp.is_file() {
-            let _ = fs::copy(&sp, state.shared.config_dir.join(file_name));
-        }
-    }
-
+    // Restore plugins first so a failed plugin swap never leaves config files half-rolled-back.
     let plugins_bak = bdir.join("plugins");
     if plugins_bak.is_dir() {
         let tmp_prev = state.shared.plugins_dir.with_extension("rollback-prev");
@@ -454,6 +450,27 @@ pub fn rollback_last_update(state: &AppState) -> Result<BackupSummary, String> {
             return Err(format!("rollback plugin restore failed: {e}"));
         }
         let _ = fs::remove_dir_all(&tmp_prev);
+    }
+
+    for file_name in ["settings.json", "disabled-plugins.json", "fs-grants.json"] {
+        let sp = bdir.join(file_name);
+        if sp.is_file() {
+            let bytes = fs::read(&sp).map_err(|e| format!("rollback read {file_name} failed: {e}"))?;
+            cleanreplay_core::seams::atomic_write_path(&state.shared.config_dir.join(file_name), &bytes)
+                .map_err(|e| format!("rollback write {file_name} failed: {e}"))?;
+        }
+    }
+
+    // Reload rolled-back settings and disabled-plugins into in-memory state so subsequent saves don't clobber them.
+    if let Ok(raw) = fs::read_to_string(state.shared.config_dir.join("settings.json")) {
+        if let Ok(parsed) = serde_json::from_str(&raw) {
+            *state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()) = parsed;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(state.shared.config_dir.join("disabled-plugins.json")) {
+        if let Ok(parsed) = serde_json::from_str(&raw) {
+            *state.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner()) = parsed;
+        }
     }
 
     let mt5_bak = bdir.join("mt5");
@@ -480,8 +497,7 @@ pub fn update_status(state: &AppState) -> UpdateStatusDto {
     let ea_ver = state
         .shared
         .mailbox
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|mb| mb.last_heartbeat())
         .and_then(|hb| hb.ea_version.clone());
@@ -502,10 +518,16 @@ pub fn fetch_official_registry(config_dir: &Path) -> Result<OfficialPluginRegist
     let ts = now_utc_ms();
     let tmp_json = config_dir.join(".staging").join(format!("registry-{ts}.json"));
     let tmp_sig = config_dir.join(".staging").join(format!("registry-{ts}.json.sig"));
-    download_https_to_file(OFFICIAL_REGISTRY_URL, &tmp_json, 1024 * 1024, None)?;
-    download_https_to_file(OFFICIAL_REGISTRY_SIG_URL, &tmp_sig, 16 * 1024, None)?;
-    let raw_bytes = fs::read(&tmp_json).map_err(|e| e.to_string())?;
-    let sig_text = fs::read_to_string(&tmp_sig).map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(Vec<u8>, String), String> {
+        download_https_to_file(OFFICIAL_REGISTRY_URL, &tmp_json, 1024 * 1024, None)?;
+        download_https_to_file(OFFICIAL_REGISTRY_SIG_URL, &tmp_sig, 16 * 1024, None)?;
+        let raw_bytes = fs::read(&tmp_json).map_err(|e| e.to_string())?;
+        let sig_text = fs::read_to_string(&tmp_sig).map_err(|e| e.to_string())?;
+        Ok((raw_bytes, sig_text))
+    })();
+    let _ = fs::remove_file(&tmp_json);
+    let _ = fs::remove_file(&tmp_sig);
+    let (raw_bytes, sig_text) = res?;
     let _ = fs::remove_file(&tmp_json);
     let _ = fs::remove_file(&tmp_sig);
 
@@ -536,12 +558,11 @@ pub fn fetch_official_registry(config_dir: &Path) -> Result<OfficialPluginRegist
 
 pub fn check_official_plugin_updates(state: &AppState) -> Result<Vec<OfficialPluginUpdateItem>, String> {
     let reg = fetch_official_registry(&state.shared.config_dir)?;
-    let manifests = state.shared.manifests.lock().unwrap().clone();
+    let manifests = state.shared.manifests.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let pinned: HashSet<String> = state
         .shared
         .settings
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .pinned_plugins
         .iter()
         .cloned()
@@ -608,7 +629,7 @@ pub fn update_official_plugins_detailed(
     plugin_ids: Option<Vec<String>>,
     approved_new_perms_ids: Option<Vec<String>>,
 ) -> Result<OfficialPluginUpdateResult, String> {
-    if state.shared.replay.lock().unwrap().state() == ReplayState::Playing {
+    if state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).state() == ReplayState::Playing {
         return Err("Pause replay before updating plugins.".to_string());
     }
 
@@ -669,8 +690,7 @@ pub fn update_official_plugins_detailed(
     let manifests_before: HashMap<String, String> = state
         .shared
         .manifests
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .iter()
         .map(|(k, v)| (k.clone(), v.version.clone()))
         .collect();
@@ -713,8 +733,7 @@ pub fn update_official_plugins_detailed(
             let existing_perms: HashSet<String> = state
                 .shared
                 .manifests
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(|e| e.into_inner())
                 .get(&u.id)
                 .map(|m| m.permissions.iter().map(|p| p.as_str().to_string()).collect())
                 .unwrap_or_default();
@@ -731,7 +750,7 @@ pub fn update_official_plugins_detailed(
                 ));
             }
             // Re-check replay state right before swap to eliminate TOCTOU mid-playback swap
-            if state.shared.replay.lock().unwrap().state() == ReplayState::Playing {
+            if state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).state() == ReplayState::Playing {
                 return Err("Replay resumed during download; retry update after pausing.".to_string());
             }
             let (new_manifest, tx) = stage_and_swap_mtdplug_ex(
@@ -812,7 +831,7 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, String> {
 
 pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if state.shared.replay.lock().unwrap().state() == ReplayState::Playing {
+    if state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).state() == ReplayState::Playing {
         return Err("Pause replay before updating MT5TickDesk.".to_string());
     }
 
@@ -820,6 +839,10 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
     let Some(update) = updater.check().await.map_err(|e| format!("update check failed: {e}"))? else {
         return Err("Already on the latest version.".to_string());
     };
+    // Re-check replay state after the network await to prevent TOCTOU mid-playback install.
+    if state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).state() == ReplayState::Playing {
+        return Err("Pause replay before updating MT5TickDesk.".to_string());
+    }
     let backup = create_pre_update_backup(&state)?;
 
     let target_ver = update.version.clone();

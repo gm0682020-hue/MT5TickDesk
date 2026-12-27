@@ -1,4 +1,4 @@
-# MT5TickDesk Bidirectional Socket Architecture (v2.2 / Kernel v4)
+# MT5TickDesk Bidirectional Socket Architecture (v3.0.0 / Kernel v4)
 
 MT5TickDesk separates **core replay fidelity**, **sandboxed plugins**, and **MT5 chart rendering** using neutral, capability-gated **sockets**. Plugins never patch the Rust core or `.ex5` binaries; they attach to declared sockets and are cleaned up automatically via `generation_id` when disabled, reloaded, uninstalled, or disconnected.
 

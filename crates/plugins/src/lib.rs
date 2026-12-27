@@ -529,8 +529,7 @@ impl HostApi for NullHostApi {
     ) -> Result<Option<serde_json::Value>, PluginError> {
         Ok(self
             .storage_json
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .get(&(plugin_id.to_string(), key.to_string()))
             .cloned())
     }
@@ -542,8 +541,7 @@ impl HostApi for NullHostApi {
         value: serde_json::Value,
     ) -> Result<(), PluginError> {
         self.storage_json
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert((plugin_id.to_string(), key.to_string()), value);
         Ok(())
     }
@@ -551,8 +549,7 @@ impl HostApi for NullHostApi {
     fn storage_get_bytes(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
         Ok(self
             .storage_bytes
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .get(&(plugin_id.to_string(), key.to_string()))
             .cloned())
     }
@@ -564,8 +561,7 @@ impl HostApi for NullHostApi {
         bytes: &[u8],
     ) -> Result<(), PluginError> {
         self.storage_bytes
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert((plugin_id.to_string(), key.to_string()), bytes.to_vec());
         Ok(())
     }
@@ -711,10 +707,27 @@ pub fn tz_convert(
         .or_else(|| iana_zone.strip_prefix("UTC-"))
     {
         let sign = if iana_zone.starts_with("UTC-") { -1 } else { 1 };
-        let hours: i32 = rest
-            .parse()
-            .map_err(|_| PluginError::HostError(format!("invalid UTC offset zone: {iana_zone}")))?;
-        sign * hours * 3600
+        let (hours, mins): (i32, i32) = if let Some((h_str, m_str)) = rest.split_once(':') {
+            let h: i32 = h_str
+                .parse()
+                .map_err(|_| PluginError::HostError(format!("invalid UTC offset zone: {iana_zone}")))?;
+            let m: i32 = m_str
+                .parse()
+                .map_err(|_| PluginError::HostError(format!("invalid UTC offset zone: {iana_zone}")))?;
+            if !(0..=14).contains(&h) || !(0..60).contains(&m) {
+                return Err(PluginError::HostError(format!("UTC offset out of range: {iana_zone}")));
+            }
+            (h, m)
+        } else {
+            let h: i32 = rest
+                .parse()
+                .map_err(|_| PluginError::HostError(format!("invalid UTC offset zone: {iana_zone}")))?;
+            if !(0..=14).contains(&h) {
+                return Err(PluginError::HostError(format!("UTC offset out of range: {iana_zone}")));
+            }
+            (h, 0)
+        };
+        sign * (hours * 3600 + mins * 60)
     } else {
         let tz: Tz = iana_zone
             .parse()
@@ -724,8 +737,12 @@ pub fn tz_convert(
         local.offset().fix().local_minus_utc()
     };
 
-    let extra_sec = extra_offset_minutes.unwrap_or(0) * 60;
-    let total_offset_sec = base_offset_sec + extra_sec;
+    let extra_sec = extra_offset_minutes
+        .unwrap_or(0)
+        .clamp(-840, 840)
+        .checked_mul(60)
+        .ok_or_else(|| PluginError::HostError("extra offset overflow".into()))?;
+    let total_offset_sec = base_offset_sec.saturating_add(extra_sec);
     let offset = FixedOffset::east_opt(total_offset_sec).ok_or_else(|| {
         PluginError::HostError(format!("offset out of range: {total_offset_sec}s"))
     })?;
@@ -800,7 +817,7 @@ struct ExecGuard<'a> {
 impl<'a> ExecGuard<'a> {
     fn enter(shared: &'a Arc<KernelShared>) -> Self {
         let mutex_guard = if sandbox::exec_lock_depth() == 0 {
-            Some(shared.exec_mutex.lock().unwrap())
+            Some(shared.exec_mutex.lock().unwrap_or_else(|e| e.into_inner()))
         } else {
             None
         };
@@ -839,7 +856,7 @@ impl KernelShared {
         plugin_id: &str,
         perm: Permission,
     ) -> Result<(), PluginError> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let manifest = inner
             .registry
             .manifest(plugin_id)
@@ -855,14 +872,14 @@ impl KernelShared {
     }
 
     pub fn is_healthy_active(&self, plugin_id: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.lifecycles.get(plugin_id).is_some_and(|lc| {
             matches!(lc.state, PluginState::Active | PluginState::Activating)
         })
     }
 
     pub fn push_log(&self, plugin_id: &str, level: &str, msg: String) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ts_ms = inner.now_ms;
         if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
             lc.push_log(level, msg, ts_ms);
@@ -870,12 +887,12 @@ impl KernelShared {
     }
 
     pub fn get_sandbox(&self, plugin_id: &str) -> Option<Arc<Mutex<PluginSandbox>>> {
-        self.sandboxes.lock().unwrap().get(plugin_id).cloned()
+        self.sandboxes.lock().unwrap_or_else(|e| e.into_inner()).get(plugin_id).cloned()
     }
 
     pub(crate) fn handle_plugin_fault(self: &Arc<Self>, plugin_id: &str, err: &PluginError) {
         let dependents = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
                 lc.last_error = Some(err.to_string());
                 lc.transition(PluginState::Faulted);
@@ -921,7 +938,7 @@ impl KernelShared {
         let _pop = DepthPop;
 
         let (actions, mut widgets, mut commands) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let lc = match inner.lifecycles.get_mut(plugin_id) {
                 Some(lc) => lc,
                 None => return,
@@ -936,14 +953,14 @@ impl KernelShared {
             (actions, widgets, commands)
         };
 
-        let sandbox_opt = self.sandboxes.lock().unwrap().remove(plugin_id);
+        let sandbox_opt = self.sandboxes.lock().unwrap_or_else(|e| e.into_inner()).remove(plugin_id);
 
         // Execute all EffectStack disposers in exact LIFO order
         for action in actions {
             match action {
                 DisposerAction::JsEffect { effect_id } => {
                     if let Some(sb) = &sandbox_opt {
-                        if let Err(e) = sb.lock().unwrap().run_disposer(effect_id) {
+                        if let Err(e) = sb.lock().unwrap_or_else(|e| e.into_inner()).run_disposer(effect_id) {
                             self.push_log(
                                 plugin_id,
                                 "error",
@@ -953,10 +970,10 @@ impl KernelShared {
                     }
                 }
                 DisposerAction::Timer { timer_id } => {
-                    self.inner.lock().unwrap().timers.cancel(plugin_id, timer_id);
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).timers.cancel(plugin_id, timer_id);
                 }
                 DisposerAction::Hook { hook_id } => {
-                    self.inner.lock().unwrap().hooks.remove_hook(hook_id);
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).hooks.remove_hook(hook_id);
                 }
                 DisposerAction::UiWidget { widget_id } => {
                     widgets.retain(|w| w != &widget_id);
@@ -965,7 +982,7 @@ impl KernelShared {
                 DisposerAction::Service { .. } => {}
                 DisposerAction::Command { command_id } => {
                     commands.retain(|c| c != &command_id);
-                    self.inner.lock().unwrap().command_owners.remove(&command_id);
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).command_owners.remove(&command_id);
                     let _ = self.host.unregister_command(plugin_id, &command_id);
                 }
                 DisposerAction::Custom(f) => f(),
@@ -974,7 +991,7 @@ impl KernelShared {
 
         // Sweep any remaining tracked resources for this plugin
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.hooks.remove_plugin_hooks(plugin_id);
             inner.timers.remove_plugin_timers(plugin_id);
             inner.registry.mark_inactive(plugin_id);
@@ -998,7 +1015,7 @@ impl KernelShared {
         // Drop QuickJS sandbox cleanly (0 heap)
         drop(sandbox_opt);
 
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
             if let Some(err) = fault_error {
                 lc.last_error = Some(err);
@@ -1026,11 +1043,11 @@ impl KernelShared {
             let sb = self
                 .get_sandbox(plugin_id)
                 .ok_or_else(|| PluginError::NotActive(plugin_id.to_string()))?;
-            let guard = sb.lock().unwrap();
+            let guard = sb.lock().unwrap_or_else(|e| e.into_inner());
             guard.invoke_callback(cb_ref, arg)
         };
         let elapsed_us = start.elapsed().as_micros() as u64;
-        if let Some(lc) = self.inner.lock().unwrap().lifecycles.get_mut(plugin_id) {
+        if let Some(lc) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).lifecycles.get_mut(plugin_id) {
             lc.last_exec_us = elapsed_us;
         }
         res
@@ -1055,7 +1072,7 @@ impl KernelShared {
             let sb = self
                 .get_sandbox(provider_id)
                 .ok_or_else(|| PluginError::NotActive(provider_id.to_string()))?;
-            let guard = sb.lock().unwrap();
+            let guard = sb.lock().unwrap_or_else(|e| e.into_inner());
             guard.call_service_method(service_name, method, args)
         }
     }
@@ -1063,7 +1080,7 @@ impl KernelShared {
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_MAIN_JS_BYTES: usize = 4 * 1024 * 1024;
-const MAX_THEME_CSS_BYTES: usize = 512 * 1024;
+use crate::theme_sanitize::MAX_THEME_CSS_BYTES;
 const MAX_LOCALE_JSON_BYTES: usize = 256 * 1024;
 
 fn read_plugin_file_capped(
@@ -1322,7 +1339,7 @@ impl PluginKernel {
 
         // Tear down any existing active plugins first in reverse order
         let existing_active: Vec<String> = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner
                 .registry
                 .load_order()
@@ -1336,7 +1353,7 @@ impl PluginKernel {
             let _ = self.unload_plugin(&id);
         }
 
-        let mut inner = self.shared.inner.lock().unwrap();
+        let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         let order = inner.registry.register_manifests(manifests)?;
 
         inner.hooks = HookRegistry::new();
@@ -1365,7 +1382,7 @@ impl PluginKernel {
     /// Activates all registered plugins matching an activation trigger (lazy: unactivated plugins keep 0 QuickJS RAM).
     pub fn trigger_activation(&self, trigger: &ActivationTrigger) -> Result<Vec<String>, PluginError> {
         let plan = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.activation_plan_for_trigger(trigger)
         };
         let mut activated = Vec::with_capacity(plan.len());
@@ -1375,7 +1392,7 @@ impl PluginKernel {
                 Err(err) => {
                     // Isolate activation failure so one broken plugin never stops sibling onStartup plugins!
                     self.shared.push_log(&id, "error", format!("activation failed: {err}"));
-                    let mut inner = self.shared.inner.lock().unwrap();
+                    let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(lc) = inner.lifecycles.get_mut(&id) {
                         lc.last_error = Some(err.to_string());
                         lc.transition(PluginState::Faulted);
@@ -1389,7 +1406,7 @@ impl PluginKernel {
     /// Activates a specific plugin (and any inactive required dependency providers first).
     pub fn activate_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
         let plan = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !inner.registry.manifest(plugin_id).is_some() {
                 return Err(PluginError::NotFound(plugin_id.to_string()));
             }
@@ -1409,7 +1426,7 @@ impl PluginKernel {
 
     fn activate_single(&self, plugin_id: &str) -> Result<(), PluginError> {
         let pkg = {
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.registry.is_active(plugin_id) {
                 return Ok(());
             }
@@ -1442,7 +1459,7 @@ impl PluginKernel {
 
         // CSS-only themes and locale-only language packs never allocate a QuickJS Runtime/Context!
         if pkg.manifest.is_zero_js_plugin() {
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.mark_active(plugin_id);
             if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
                 lc.transition(PluginState::Active);
@@ -1473,11 +1490,10 @@ impl PluginKernel {
             let elapsed_us = started.elapsed().as_micros() as u64;
             self.shared
                 .sandboxes
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(|e| e.into_inner())
                 .insert(plugin_id.to_string(), Arc::new(Mutex::new(sandbox)));
 
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.mark_active(plugin_id);
             if let Some(lc) = inner.lifecycles.get_mut(plugin_id) {
                 lc.last_exec_us = elapsed_us;
@@ -1487,7 +1503,7 @@ impl PluginKernel {
             drop(_exec_guard);
 
             // If apply(ctx) triggered a deferred self-fault via reentrant ctx.emit, surface it now.
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.lifecycles.get(plugin_id).and_then(|lc| {
                 if lc.state == PluginState::Faulted {
                     Some(PluginError::JsException {
@@ -1516,7 +1532,7 @@ impl PluginKernel {
     /// 4. Drops QuickJS VM (0 heap).
     pub fn unload_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
         let dependents = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.registry.manifest(plugin_id).is_none() {
                 return Err(PluginError::NotFound(plugin_id.to_string()));
             }
@@ -1533,7 +1549,7 @@ impl PluginKernel {
     /// Disables a plugin (cascade unloads dependents and marks disabled).
     pub fn disable_plugin(&self, plugin_id: &str) -> Result<(), PluginError> {
         self.unload_plugin(plugin_id)?;
-        let mut inner = self.shared.inner.lock().unwrap();
+        let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.registry.set_enabled(plugin_id, false);
         Ok(())
     }
@@ -1542,7 +1558,7 @@ impl PluginKernel {
     pub fn reload_plugin(&self, plugin_id: &str) -> Result<ReloadReport, PluginError> {
         let start = Instant::now();
         let was_faulted_or_registered = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.registry.manifest(plugin_id).is_none() {
                 return Err(PluginError::NotFound(plugin_id.to_string()));
             }
@@ -1556,19 +1572,18 @@ impl PluginKernel {
             let staged = load_and_stage_package(&dir, plugin_id)?;
             self.shared
                 .inner
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(|e| e.into_inner())
                 .registry
                 .validate_upsert_manifest(&staged.manifest)?;
             next_pkg = Some(staged);
         }
 
         // Preserve enabled flag so reloading a disabled plugin never silently re-enables it
-        let was_enabled = self.shared.inner.lock().unwrap().registry.is_enabled(plugin_id);
+        let was_enabled = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner()).registry.is_enabled(plugin_id);
 
         // Cascade dependents before reloading
         let dependents = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.cascade_dependents(plugin_id)
         };
         for dep in &dependents {
@@ -1578,7 +1593,7 @@ impl PluginKernel {
 
         // Commit validated package
         if let Some(pkg) = next_pkg {
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.upsert_manifest(pkg.manifest.clone())?;
             if let Some(css) = &pkg.theme_css {
                 if pkg.manifest.permissions.contains(&Permission::ThemeOverride) {
@@ -1596,7 +1611,7 @@ impl PluginKernel {
             self.activate_plugin(plugin_id)?;
             // Re-activate cascaded dependents in forward load_order (isolate individual failures)
             let to_reactivate: Vec<String> = {
-                let inner = self.shared.inner.lock().unwrap();
+                let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner
                     .registry
                     .load_order()
@@ -1613,7 +1628,7 @@ impl PluginKernel {
         }
 
         let state = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner
                 .lifecycles
                 .get(plugin_id)
@@ -1645,7 +1660,7 @@ impl PluginKernel {
     /// Isolates plugin faults so Core and sibling plugins keep running!
     pub fn emit_action(&self, event: &str, payload: &serde_json::Value) {
         let handlers: Vec<HookEntry> = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.hooks.actions_for(event)
         };
         for h in handlers {
@@ -1662,7 +1677,7 @@ impl PluginKernel {
         initial: serde_json::Value,
     ) -> serde_json::Value {
         let handlers: Vec<HookEntry> = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.hooks.filters_for(hook)
         };
         let mut current = initial;
@@ -1688,7 +1703,7 @@ impl PluginKernel {
         context: &serde_json::Value,
     ) -> InterceptOutcome {
         let handlers: Vec<HookEntry> = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.hooks.intercepts_for(guard)
         };
         for h in handlers {
@@ -1719,7 +1734,7 @@ impl PluginKernel {
     ) -> Result<(), PluginError> {
         let _ = self.trigger_activation(&ActivationTrigger::OnCommand(command_id.to_string()))?;
         let owner = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.command_owners.get(command_id).cloned()
         };
         let Some((plugin_id, cb_ref)) = owner else {
@@ -1740,7 +1755,7 @@ impl PluginKernel {
         message: serde_json::Value,
     ) -> Result<(), PluginError> {
         let cbs = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner
                 .ui_message_handlers
                 .get(&(plugin_id.to_string(), widget_id.to_string()))
@@ -1767,7 +1782,7 @@ impl PluginKernel {
     /// Advances virtual/wall timer clock and fires due `setTimeout`/`setInterval` callbacks.
     pub fn pump_timers(&self, now_ms: u64) {
         let due = {
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             // Rebase if caller jumps straight to epoch ms before any timer tick
             if inner.now_ms == 0 && now_ms > 86_400_000 {
                 inner.now_ms = now_ms;
@@ -1784,9 +1799,9 @@ impl PluginKernel {
             } else if !timer.interval {
                 // Free fired one-shot setTimeout closure & EffectStack entry to eliminate memory leak!
                 if let Some(sb) = self.shared.get_sandbox(&timer.plugin_id) {
-                    sb.lock().unwrap().remove_callback(timer.callback_ref);
+                    sb.lock().unwrap_or_else(|e| e.into_inner()).remove_callback(timer.callback_ref);
                 }
-                let mut inner = self.shared.inner.lock().unwrap();
+                let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(lc) = inner.lifecycles.get_mut(&timer.plugin_id) {
                     lc.effects.remove_timer(timer.timer_id);
                 }
@@ -1817,8 +1832,7 @@ impl PluginKernel {
     pub fn plugin_locales(&self, plugin_id: &str) -> HashMap<String, serde_json::Value> {
         self.shared
             .inner
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .sources
             .get(plugin_id)
             .map(|p| p.locales.clone())
@@ -1829,7 +1843,7 @@ impl PluginKernel {
         let norm_lang = lang.trim().to_ascii_lowercase();
         let norm_dir = if dir == "rtl" { "rtl" } else { "ltr" };
         {
-            let mut inner = self.shared.inner.lock().unwrap();
+            let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.active_lang = norm_lang.clone();
             inner.active_dir = norm_dir.to_string();
         }
@@ -1840,7 +1854,7 @@ impl PluginKernel {
     }
 
     pub fn active_language(&self) -> (String, String) {
-        let inner = self.shared.inner.lock().unwrap();
+        let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         (inner.active_lang.clone(), inner.active_dir.clone())
     }
 
@@ -1848,9 +1862,9 @@ impl PluginKernel {
         let sandbox = self.shared.get_sandbox(plugin_id);
         let heap_bytes = sandbox
             .as_ref()
-            .map_or(0, |sb| sb.lock().unwrap().heap_bytes());
+            .map_or(0, |sb| sb.lock().unwrap_or_else(|e| e.into_inner()).heap_bytes());
 
-        let inner = self.shared.inner.lock().unwrap();
+        let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         let manifest = inner
             .registry
             .manifest(plugin_id)
@@ -1928,7 +1942,7 @@ impl PluginKernel {
 
     pub fn inspect_all(&self) -> Vec<PluginInspectorSnapshot> {
         let ids: Vec<String> = {
-            let inner = self.shared.inner.lock().unwrap();
+            let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.registry.load_order().to_vec()
         };
         ids.into_iter()
@@ -1937,7 +1951,7 @@ impl PluginKernel {
     }
 
     pub fn sanitized_theme_css(&self, plugin_id: &str) -> Option<SanitizedTheme> {
-        let inner = self.shared.inner.lock().unwrap();
+        let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !inner.registry.is_active(plugin_id) {
             return None;
         }
@@ -1948,7 +1962,7 @@ impl PluginKernel {
         &self,
         slot: UiSlot,
     ) -> Vec<(String, crate::manifest::UiContribution)> {
-        let inner = self.shared.inner.lock().unwrap();
+        let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner
             .registry
             .static_ui_for_slot(slot)
@@ -1958,7 +1972,7 @@ impl PluginKernel {
     }
 
     pub fn is_active(&self, plugin_id: &str) -> bool {
-        self.shared.inner.lock().unwrap().registry.is_active(plugin_id)
+        self.shared.inner.lock().unwrap_or_else(|e| e.into_inner()).registry.is_active(plugin_id)
     }
 
     pub fn has_sandbox(&self, plugin_id: &str) -> bool {
@@ -1968,8 +1982,7 @@ impl PluginKernel {
     pub fn load_order(&self) -> Vec<String> {
         self.shared
             .inner
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .registry
             .load_order()
             .to_vec()
@@ -1978,8 +1991,7 @@ impl PluginKernel {
     pub fn state_history(&self, plugin_id: &str) -> Vec<PluginState> {
         self.shared
             .inner
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .lifecycles
             .get(plugin_id)
             .map_or_else(Vec::new, |lc| lc.state_history.clone())

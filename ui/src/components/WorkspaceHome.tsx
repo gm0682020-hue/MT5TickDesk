@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   FolderOpen,
   History,
   PanelTop,
@@ -519,12 +520,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
                     <span>{t(lang, 'rescan')}</span>
                   </button>
+                  <a
+                    href="https://t.me/Soft4fxData"
+                    target="_blank"
+                    rel="noreferrer"
+                    title={t(lang, 'downloadDataCtfHint')}
+                    className="h-9 px-3 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] text-xs font-medium text-[var(--cr-ink)] inline-flex items-center gap-1.5 ms-auto"
+                  >
+                    <ExternalLink size={13} />
+                    <span>{t(lang, 'downloadDataCtf')}</span>
+                  </a>
                 </div>
 
                 {archives.length === 0 ? (
-                  <p className="text-xs text-[var(--cr-muted)] p-4 rounded-xl bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)]">
-                    {t(lang, 'noFilesFound')}
-                  </p>
+                  <div className="text-xs text-[var(--cr-muted)] p-4 rounded-xl bg-[var(--cr-surface-inset)] border border-[var(--cr-border-soft)] space-y-2">
+                    <p>{t(lang, 'noFilesFound')}</p>
+                    <a
+                      href="https://t.me/Soft4fxData"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[var(--cr-ink)] font-medium underline"
+                    >
+                      <ExternalLink size={12} />
+                      <span>{t(lang, 'downloadDataCtfHint')}</span>
+                    </a>
+                  </div>
                 ) : (
                   <div className="max-h-56 overflow-y-auto border border-[var(--cr-border)] rounded-xl divide-y divide-[var(--cr-border-soft)]">
                     {archives.map((item) => {

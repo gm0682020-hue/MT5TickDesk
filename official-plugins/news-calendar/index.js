@@ -236,7 +236,8 @@ function unescapeXml(s) {
 
 function parseIcsDate(val, ctx, fallbackTz) {
   const tzMatch = /TZID=([^:;]+)/i.exec(val);
-  const raw = val.split(":").pop().trim();
+  const colonIdx = val.indexOf(":");
+  const raw = (colonIdx >= 0 ? val.slice(colonIdx + 1) : val).trim();
   const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?/.exec(raw);
   if (!m) return null;
   const iso = `${m[1]}-${m[2]}-${m[3]} ${m[4] || "00"}:${m[5] || "00"}:${m[6] || "00"}`;
@@ -1400,19 +1401,47 @@ export default function apply(ctx) {
       lastPushSig = "";
       pushState();
     } else if (msg.type === "setWatchlist" && Array.isArray(msg.watchlist)) {
-      watchlist = msg.watchlist;
+      watchlist = msg.watchlist
+        .filter((w) => w && typeof w === "object")
+        .map((w, idx) => {
+          const rawColor = String(w.color || "").trim();
+          const safeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : "#DC2626";
+          const imp = Number(w.minImpact ?? IMPACT.medium);
+          return {
+            id: String(w.id || `w_${Date.now()}_${idx}`),
+            keyword: String(w.keyword || "").trim().slice(0, 64),
+            currency: String(w.currency || "ALL").trim().toUpperCase().slice(0, 8) || "ALL",
+            minImpact: Number.isFinite(imp) ? Math.max(0, Math.min(3, Math.trunc(imp))) : IMPACT.medium,
+            color: safeColor
+          };
+        });
       ctx.storage.set("watchlist", watchlist);
       lastPushSig = "";
       pushState();
     } else if (msg.type === "addWatch" && msg.item) {
+      const kw = String(msg.item.keyword || "").trim().slice(0, 64);
+      const ccy = String(msg.item.currency || "ALL").trim().toUpperCase().slice(0, 8) || "ALL";
+      const impRaw = Number(msg.item.minImpact ?? IMPACT.medium);
+      const minImpact = Number.isFinite(impRaw) ? Math.max(0, Math.min(3, Math.trunc(impRaw))) : IMPACT.medium;
+      if (!kw && ccy === "ALL" && minImpact === 0) {
+        ctx.notice("Enter a keyword, currency, or impact filter");
+        return;
+      }
+      const dup = watchlist.some(
+        (w) => w.keyword.toLowerCase() === kw.toLowerCase() && w.currency === ccy && w.minImpact === minImpact
+      );
+      if (dup) {
+        ctx.notice("Watchlist rule already exists");
+        return;
+      }
       const rawColor = String(msg.item.color || "").trim();
       const safeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : "#DC2626";
       watchSeq += 1;
       watchlist.push({
         id: `w_${Date.now()}_${watchSeq}`,
-        keyword: String(msg.item.keyword || "").trim(),
-        currency: String(msg.item.currency || "ALL").toUpperCase(),
-        minImpact: Number(msg.item.minImpact ?? IMPACT.medium),
+        keyword: kw,
+        currency: ccy,
+        minImpact,
         color: safeColor
       });
       ctx.storage.set("watchlist", watchlist);

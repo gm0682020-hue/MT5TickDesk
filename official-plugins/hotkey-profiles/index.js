@@ -179,10 +179,19 @@ export default function apply(ctx) {
         // ignore
       }
     }
+    const resolveBarSec = () => {
+      try {
+        const vp = ctx.chart && typeof ctx.chart.viewport === "function" ? ctx.chart.viewport() : null;
+        const tf = String((vp && (vp.timeframe || vp.tf)) || "").toUpperCase();
+        const tfMap = { M1: 60, M2: 120, M3: 180, M5: 300, M10: 600, M15: 900, M30: 1800, H1: 3600, H2: 7200, H4: 14400, D1: 86400 };
+        if (tfMap[tf]) return tfMap[tf];
+      } catch (_) {}
+      return 300;
+    };
     commandDisposers = [
       ctx.command("hotkeys.play-pause", togglePlayPause),
       ctx.command("hotkeys.step-tick", () => ctx.replay.step(1)),
-      ctx.command("hotkeys.step-bar", () => ctx.replay.stepBars(1, 300)),
+      ctx.command("hotkeys.step-bar", () => ctx.replay.stepBars(1, resolveBarSec())),
       ctx.command("hotkeys.speed-up", () => stepSpeed(2)),
       ctx.command("hotkeys.speed-down", () => stepSpeed(0.5))
     ];

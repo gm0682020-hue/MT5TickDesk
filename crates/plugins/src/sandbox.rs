@@ -332,7 +332,7 @@ struct DeadlineGuard {
 
 impl DeadlineGuard {
     fn arm(state: &Arc<Mutex<DeadlineState>>, max_exec_ms: u64) -> Self {
-        let mut g = state.lock().unwrap();
+        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let prev_deadline = g.deadline;
         let target = Instant::now() + Duration::from_millis(max_exec_ms);
         if let Some(existing) = prev_deadline {
@@ -354,7 +354,7 @@ impl DeadlineGuard {
         max_exec_ms: u64,
         plugin_id: &str,
     ) -> Result<Self, PluginError> {
-        let mut g = state.lock().unwrap();
+        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let prev_deadline = g.deadline;
         if let Some(existing) = prev_deadline {
@@ -380,7 +380,7 @@ impl DeadlineGuard {
 
 impl Drop for DeadlineGuard {
     fn drop(&mut self) {
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         g.deadline = self.prev_deadline;
     }
 }
@@ -415,7 +415,7 @@ impl PluginSandbox {
         {
             let ds = deadline_state.clone();
             rt.set_interrupt_handler(Some(Box::new(move || {
-                let mut g = ds.lock().unwrap();
+                let mut g = ds.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(dl) = g.deadline {
                     if Instant::now() >= dl {
                         g.timed_out = true;
@@ -533,7 +533,7 @@ impl PluginSandbox {
                 if let Some(disp_fn) = ret.into_function() {
                     let effect_id = store_disposer(&ctx, disp_fn);
                     if let Some(sh) = shared.upgrade() {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(lc) = inner.lifecycles.get_mut(&plugin_id) {
                             lc.effects.push(DisposerAction::JsEffect { effect_id });
                         }
@@ -690,7 +690,7 @@ fn call_stored_callback(
             }
             // Drain microtasks if any promise callbacks were queued
             drain_jobs(ctx);
-            if deadline_state.lock().unwrap().timed_out {
+            if deadline_state.lock().unwrap_or_else(|e| e.into_inner()).timed_out {
                 return Err(PluginError::Timeout {
                     plugin_id: plugin_id.to_string(),
                     max_exec_ms,
@@ -748,10 +748,17 @@ fn call_stored_service_method(
     let res: Result<Value, _> = func.call_arg(rargs).catch(ctx);
     match res {
         Ok(val) => {
-            if deadline_state.lock().unwrap().timed_out {
+            drain_jobs(ctx);
+            if deadline_state.lock().unwrap_or_else(|e| e.into_inner()).timed_out {
                 return Err(PluginError::Timeout {
                     plugin_id: provider_id.to_string(),
                     max_exec_ms,
+                });
+            }
+            if val.is_promise() {
+                return Err(PluginError::JsException {
+                    plugin_id: provider_id.to_string(),
+                    message: "service methods must be synchronous (Promise return not supported)".into(),
                 });
             }
             js_to_json(ctx, val).map_err(|e| {
@@ -839,7 +846,7 @@ fn classify_js_error(
     max_memory_mb: u32,
     deadline_state: &Arc<Mutex<DeadlineState>>,
 ) -> PluginError {
-    if deadline_state.lock().unwrap().timed_out {
+    if deadline_state.lock().unwrap_or_else(|e| e.into_inner()).timed_out {
         return PluginError::Timeout {
             plugin_id: plugin_id.to_string(),
             max_exec_ms,
@@ -851,7 +858,7 @@ fn classify_js_error(
         }
     }
     let is_alloc = matches!(err, rquickjs::Error::Allocation);
-    let oom_flagged = deadline_state.lock().unwrap().oom_hit.load(Ordering::Acquire);
+    let oom_flagged = deadline_state.lock().unwrap_or_else(|e| e.into_inner()).oom_hit.load(Ordering::Acquire);
     let msg = err.to_string();
     if is_alloc || oom_flagged || msg.to_ascii_lowercase().contains("out of memory") {
         return PluginError::MemoryExceeded {
@@ -873,7 +880,7 @@ fn classify_caught(
     max_memory_mb: u32,
     deadline_state: &Arc<Mutex<DeadlineState>>,
 ) -> PluginError {
-    if deadline_state.lock().unwrap().timed_out {
+    if deadline_state.lock().unwrap_or_else(|e| e.into_inner()).timed_out {
         return PluginError::Timeout {
             plugin_id: plugin_id.to_string(),
             max_exec_ms,
@@ -884,7 +891,7 @@ fn classify_caught(
             return host_err;
         }
     }
-    let oom_flagged = deadline_state.lock().unwrap().oom_hit.load(Ordering::Acquire);
+    let oom_flagged = deadline_state.lock().unwrap_or_else(|e| e.into_inner()).oom_hit.load(Ordering::Acquire);
     let is_alloc = matches!(caught, CaughtError::Error(rquickjs::Error::Allocation));
     let is_null_oom = match &caught {
         CaughtError::Value(val) if val.is_null() => {
@@ -1014,14 +1021,9 @@ fn build_ctx_object<'js>(
                 let shared = upgrade_shared(&c)?;
                 let mut methods = Vec::new();
                 let mut data_map = serde_json::Map::new();
+                let service_obj = api.clone().into_object();
 
-                if let Some(obj) = api.clone().into_object() {
-                    let ud = c.userdata::<SandboxUserData>().expect("userdata");
-                    ud.tables
-                        .borrow_mut()
-                        .services
-                        .insert(service_name.clone(), obj.clone());
-
+                if let Some(ref obj) = service_obj {
                     for prop in obj.props::<String, Value<'js>>() {
                         let (k, v) = prop?;
                         if v.is_function() {
@@ -1039,7 +1041,7 @@ fn build_ctx_object<'js>(
                 };
 
                 {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let declared = inner
                         .registry
                         .manifest(&pid)
@@ -1064,11 +1066,20 @@ fn build_ctx_object<'js>(
                     }
                 }
 
+                // Store JS object only after registry validation succeeds so rejected calls never leak.
+                if let Some(obj) = service_obj {
+                    let ud = c.userdata::<SandboxUserData>().expect("userdata");
+                    ud.tables
+                        .borrow_mut()
+                        .services
+                        .insert(service_name.clone(), obj);
+                }
+
                 let pid2 = pid.clone();
                 let svc2 = service_name;
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = inner.registry.remove_service_for_plugin(&pid2, &svc2);
                         if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
                             lc.effects.remove_service(&svc2);
@@ -1090,7 +1101,7 @@ fn build_ctx_object<'js>(
         Function::new(ctx.clone(), move |c: Ctx<'js>, query: String| {
             clear_last_host_error(&c);
             let shared = upgrade_shared(&c)?;
-            let inner = shared.inner.lock().unwrap();
+            let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             let req_spec = match InjectSpec::parse(&query) {
                 Ok(s) => s,
                 Err(_) => return Ok::<bool, rquickjs::Error>(false),
@@ -1121,7 +1132,7 @@ fn build_ctx_object<'js>(
             clear_last_host_error(&c);
             let shared = upgrade_shared(&c)?;
             let svc_opt = {
-                let inner = shared.inner.lock().unwrap();
+                let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let req_spec = InjectSpec::parse(&query)
                     .map_err(|e| set_host_err_and_throw(&c, e))?;
                 let declared = inner
@@ -1197,7 +1208,7 @@ fn build_ctx_object<'js>(
                 let ret: Value = setup.call(())?;
                 let effect_id = if let Some(disp_fn) = ret.into_function() {
                     let id = store_disposer(&c, disp_fn);
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                         lc.effects.push(DisposerAction::JsEffect { effect_id: id });
                     }
@@ -1229,7 +1240,7 @@ fn build_ctx_object<'js>(
                 let shared = upgrade_shared(&c)?;
                 let cb_ref = store_callback(&c, handler);
                 let hook_id = {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let hid = inner.hooks.register_action(&pid, &event, cb_ref);
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                         lc.effects.push(DisposerAction::Hook { hook_id: hid });
@@ -1239,7 +1250,7 @@ fn build_ctx_object<'js>(
                 let pid2 = pid.clone();
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         inner.hooks.remove_hook(hook_id);
                         if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
                             lc.effects.remove_hook(hook_id);
@@ -1263,7 +1274,7 @@ fn build_ctx_object<'js>(
                 clear_last_host_error(&c);
                 let shared = upgrade_shared(&c)?;
                 let emit_check = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     match inner.registry.manifest(&pid) {
                         Some(manifest) => hooks::check_plugin_emit_allowed(&event, manifest),
                         None => Err(format!("plugin manifest not found for emit '{event}'")),
@@ -1291,7 +1302,7 @@ fn build_ctx_object<'js>(
                     None => serde_json::Value::Null,
                 };
                 let handlers: Vec<HookEntry> = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.hooks.actions_for(&event)
                 };
                 for h in handlers {
@@ -1327,7 +1338,7 @@ fn build_ctx_object<'js>(
                         .unwrap_or(10);
                     let cb_ref = store_callback(&c, handler);
                     let hook_id = {
-                        let mut inner = shared.inner.lock().unwrap();
+                        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         let hid = inner.hooks.register_filter(&pid, &hook, priority, cb_ref);
                         if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                             lc.effects.push(DisposerAction::Hook { hook_id: hid });
@@ -1337,7 +1348,7 @@ fn build_ctx_object<'js>(
                     let pid2 = pid.clone();
                     let disp = Function::new(c.clone(), move |c2: Ctx<'js>| {
                         if let Ok(sh) = upgrade_shared(&c2) {
-                            let mut inner = sh.inner.lock().unwrap();
+                            let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                             inner.hooks.remove_hook(hook_id);
                             if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
                                 lc.effects.remove_hook(hook_id);
@@ -1378,7 +1389,7 @@ fn build_ctx_object<'js>(
                 let shared = upgrade_shared(&c)?;
                 let cb_ref = store_callback(&c, handler);
                 let hook_id = {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let hid = inner.hooks.register_intercept(&pid, &guard, cb_ref);
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                         lc.effects.push(DisposerAction::Hook { hook_id: hid });
@@ -1388,7 +1399,7 @@ fn build_ctx_object<'js>(
                 let pid2 = pid.clone();
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         inner.hooks.remove_hook(hook_id);
                         if let Some(lc) = inner.lifecycles.get_mut(&pid2) {
                             lc.effects.remove_hook(hook_id);
@@ -1414,7 +1425,7 @@ fn build_ctx_object<'js>(
                 clear_last_host_error(&c);
                 let shared = upgrade_shared(&c)?;
                 let guard_check = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     match inner.registry.manifest(&pid) {
                         Some(manifest) => hooks::check_plugin_emit_allowed(&guard, manifest),
                         None => Err(format!("plugin manifest not found for checkIntercept '{guard}'")),
@@ -1442,7 +1453,7 @@ fn build_ctx_object<'js>(
                     None => serde_json::Value::Null,
                 };
                 let handlers: Vec<HookEntry> = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.hooks.intercepts_for(&guard)
                 };
                 for h in handlers {
@@ -1486,9 +1497,8 @@ fn build_ctx_object<'js>(
             Function::new(ctx.clone(), move |c: Ctx<'js>, cmd_id: String, handler: Function<'js>| {
                 clear_last_host_error(&c);
                 let shared = check_perm(&c, &pid, Permission::HotkeyRegister)?;
-                let cb_ref = store_callback(&c, handler);
                 {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some((existing_owner, _)) = inner.command_owners.get(&cmd_id) {
                         if existing_owner != &pid {
                             return Err(set_host_err_and_throw(
@@ -1505,21 +1515,26 @@ fn build_ctx_object<'js>(
                     .host
                     .register_command(&pid, &cmd_id)
                     .map_err(|e| set_host_err_and_throw(&c, e))?;
+                let cb_ref = store_callback(&c, handler);
                 {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.command_owners.insert(cmd_id.clone(), (pid.clone(), cb_ref));
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
-                        lc.commands.push(cmd_id.clone());
-                        lc.effects.push(DisposerAction::Command {
-                            command_id: cmd_id.clone(),
-                        });
+                        if !lc.commands.iter().any(|x| x == &cmd_id) {
+                            lc.commands.push(cmd_id.clone());
+                        }
+                        if !lc.effects.has_command(&cmd_id) {
+                            lc.effects.push(DisposerAction::Command {
+                                command_id: cmd_id.clone(),
+                            });
+                        }
                     }
                 }
                 let pid2 = pid.clone();
                 let cid2 = cmd_id;
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         // Compare BOTH owner AND cb_ref so disposing a stale handle never removes a newer registration
                         if inner
                             .command_owners
@@ -1560,7 +1575,7 @@ fn build_ctx_object<'js>(
             "lang",
             Function::new(ctx.clone(), |c: Ctx<'js>| {
                 let shared = upgrade_shared(&c)?;
-                let lang = shared.inner.lock().unwrap().active_lang.clone();
+                let lang = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).active_lang.clone();
                 Ok::<String, rquickjs::Error>(lang)
             })?,
         )?;
@@ -1568,7 +1583,7 @@ fn build_ctx_object<'js>(
             "dir",
             Function::new(ctx.clone(), |c: Ctx<'js>| {
                 let shared = upgrade_shared(&c)?;
-                let dir = shared.inner.lock().unwrap().active_dir.clone();
+                let dir = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).active_dir.clone();
                 Ok::<String, rquickjs::Error>(dir)
             })?,
         )?;
@@ -1577,7 +1592,7 @@ fn build_ctx_object<'js>(
             "t",
             Function::new(ctx.clone(), move |c: Ctx<'js>, key: String, fallback: Rest<String>| {
                 let shared = upgrade_shared(&c)?;
-                let inner = shared.inner.lock().unwrap();
+                let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let lang = inner.active_lang.to_ascii_lowercase();
                 let own_hit = inner
                     .sources
@@ -1621,7 +1636,7 @@ fn build_ctx_object<'js>(
             Function::new(ctx.clone(), move |c: Ctx<'js>, func: Function<'js>, ms: u64| {
                 let shared = upgrade_shared(&c)?;
                 let cb_ref = store_callback(&c, func);
-                let mut inner = shared.inner.lock().unwrap();
+                let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let now = inner.now_ms;
                 let tid = inner.timers.schedule(&pid, cb_ref, ms, false, now);
                 if let Some(lc) = inner.lifecycles.get_mut(&pid) {
@@ -1638,7 +1653,7 @@ fn build_ctx_object<'js>(
             Function::new(ctx.clone(), move |c: Ctx<'js>, func: Function<'js>, ms: u64| {
                 let shared = upgrade_shared(&c)?;
                 let cb_ref = store_callback(&c, func);
-                let mut inner = shared.inner.lock().unwrap();
+                let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let now = inner.now_ms;
                 let tid = inner.timers.schedule(&pid, cb_ref, ms, true, now);
                 if let Some(lc) = inner.lifecycles.get_mut(&pid) {
@@ -1655,7 +1670,7 @@ fn build_ctx_object<'js>(
             Function::new(ctx.clone(), move |c: Ctx<'js>, tid: u64| {
                 let shared = upgrade_shared(&c)?;
                 let cb = {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let cb = inner.timers.cancel(&pid, tid);
                     if cb.is_some() {
                         if let Some(lc) = inner.lifecycles.get_mut(&pid) {
@@ -1680,7 +1695,7 @@ fn build_ctx_object<'js>(
             Function::new(ctx.clone(), move |c: Ctx<'js>, tid: u64| {
                 let shared = upgrade_shared(&c)?;
                 let cb = {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let cb = inner.timers.cancel(&pid, tid);
                     if cb.is_some() {
                         if let Some(lc) = inner.lifecycles.get_mut(&pid) {
@@ -1849,7 +1864,7 @@ fn build_replay_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Ob
                 };
                 // Run `beforeSeek` interceptors (isolate throwing interceptors instead of blaming caller)
                 let interceptors: Vec<HookEntry> = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.hooks.intercepts_for(canonical::BEFORE_SEEK)
                 };
                 let from_utc = shared
@@ -1899,7 +1914,7 @@ fn build_replay_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Ob
                 }
                 // Notify post-seek listeners only after seek succeeds (log errors cleanly)
                 let after_actions: Vec<HookEntry> = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.hooks.actions_for(canonical::AFTER_SEEK)
                 };
                 for h in after_actions {
@@ -2013,8 +2028,12 @@ fn build_chart_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Obj
             "setScene",
             Function::new(ctx.clone(), move |c: Ctx<'js>, scene_val: Value<'js>| {
                 clear_last_host_error(&c);
-                let shared = check_perm(&c, &pid, Permission::SceneRender)
-                    .or_else(|_| check_perm(&c, &pid, Permission::ChartDraw))?;
+                let shared = upgrade_shared(&c)?;
+                if shared.check_permission(&pid, Permission::SceneRender).is_err() {
+                    if let Err(err) = shared.check_permission(&pid, Permission::ChartDraw) {
+                        return Err(set_host_err_and_throw(&c, err));
+                    }
+                }
                 let scene_json = js_to_json(&c, scene_val)?;
                 if let Some(arr) = scene_json.get("primitives").and_then(|v| v.as_array()) {
                     if arr.len() > 256 {
@@ -2180,7 +2199,7 @@ fn build_kernel_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Ob
                 let sh_weak = Arc::downgrade(&shared);
                 let pid2 = pid.clone();
                 {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                         lc.effects.push(DisposerAction::Custom(Box::new(move || {
                             if let Some(s) = sh_weak.upgrade() {
@@ -2217,7 +2236,7 @@ fn build_kernel_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Ob
                 let sh_weak = Arc::downgrade(&shared);
                 let pid2 = pid.clone();
                 {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                         lc.effects.push(DisposerAction::Custom(Box::new(move || {
                             if let Some(s) = sh_weak.upgrade() {
@@ -2256,7 +2275,7 @@ fn build_ui_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
                     .host
                     .ui_render(&pid, &widget_id, spec_json)
                     .map_err(|e| set_host_err_and_throw(&c, e))?;
-                let mut inner = shared.inner.lock().unwrap();
+                let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(lc) = inner.lifecycles.get_mut(&pid) {
                     if !lc.ui_widgets.contains(&widget_id) {
                         lc.ui_widgets.push(widget_id.clone());
@@ -2291,7 +2310,7 @@ fn build_ui_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
                 let shared = check_perm(&c, &pid, Permission::UiSlots)?;
                 let cb_ref = store_callback(&c, handler);
                 {
-                    let mut inner = shared.inner.lock().unwrap();
+                    let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner
                         .ui_message_handlers
                         .entry((pid.clone(), widget_id.clone()))
@@ -2302,7 +2321,7 @@ fn build_ui_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
                 let wid2 = widget_id;
                 Function::new(c.clone(), move |c2: Ctx<'js>| {
                     if let Ok(sh) = upgrade_shared(&c2) {
-                        let mut inner = sh.inner.lock().unwrap();
+                        let mut inner = sh.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(list) = inner.ui_message_handlers.get_mut(&(pid2.clone(), wid2.clone())) {
                             list.retain(|&id| id != cb_ref);
                         }
@@ -2630,7 +2649,7 @@ fn build_tz_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
                 clear_last_host_error(&c);
                 let shared = upgrade_shared(&c)?;
                 let has_any_time_perm = {
-                    let inner = shared.inner.lock().unwrap();
+                    let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.registry.manifest(&pid).is_some_and(|m| {
                         m.has_permission(Permission::TimeRead)
                             || m.has_permission(Permission::KernelTimeProjector)
@@ -2652,10 +2671,13 @@ fn build_tz_api<'js>(ctx: &Ctx<'js>, plugin_id: &str) -> rquickjs::Result<Object
                     .0
                     .into_iter()
                     .next()
-                    .and_then(|v| v.as_int());
+                    .and_then(|v| v.as_number())
+                    .filter(|n| n.is_finite())
+                    .map(|n| n.round().clamp(-840.0, 840.0) as i32);
                 let res = tz_convert(utc_sec, &iana_zone, extra)
                     .map_err(|e| set_host_err_and_throw(&c, e))?;
-                let jv = serde_json::to_value(res).unwrap();
+                let jv = serde_json::to_value(res)
+                    .map_err(|e| set_host_err_and_throw(&c, PluginError::HostError(e.to_string())))?;
                 json_to_js(&c, &jv)
             },
         )?,
@@ -3086,7 +3108,7 @@ fn run_filter_waterfall(
         return initial;
     };
     let handlers: Vec<HookEntry> = {
-        let inner = shared.inner.lock().unwrap();
+        let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.hooks.filters_for(hook)
     };
     let mut current = initial;

@@ -6,6 +6,7 @@
   "description": "Projects UTC replay ticks into NY Close (UTC+2/+3), New York, London, Tokyo, UTC, or custom offset.",
   "author": "MT5TickDesk Official",
   "permissions": [
+    "data:read",
     "kernel:time-projector",
     "time:read",
     "storage:own",

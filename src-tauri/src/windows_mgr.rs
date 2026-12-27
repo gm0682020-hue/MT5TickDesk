@@ -112,7 +112,7 @@ impl SiblingWindowManager {
         let label = Self::make_label(plugin_id, &win_id);
 
         {
-            let recs = self.records.lock().unwrap();
+            let recs = self.records.lock().unwrap_or_else(|e| e.into_inner());
             if !recs.contains_key(&label) {
                 let count_for_plugin = recs.values().filter(|r| r.plugin_id == plugin_id).count();
                 if count_for_plugin >= MAX_WINDOWS_PER_PLUGIN {
@@ -159,11 +159,11 @@ impl SiblingWindowManager {
         let label_clone = label.clone();
         win.on_window_event(move |ev| {
             if matches!(ev, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) {
-                recs_clone.lock().unwrap().remove(&label_clone);
+                recs_clone.lock().unwrap_or_else(|e| e.into_inner()).remove(&label_clone);
             }
         });
 
-        self.records.lock().unwrap().insert(
+        self.records.lock().unwrap_or_else(|e| e.into_inner()).insert(
             label.clone(),
             ManagedWindowRecord {
                 label: label.clone(),
@@ -207,7 +207,7 @@ impl SiblingWindowManager {
                 let _ = win.hide();
             }
         }
-        if let Some(rec) = self.records.lock().unwrap().get_mut(&label) {
+        if let Some(rec) = self.records.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&label) {
             if let Some(ox) = patch.get("offsetX").and_then(|v| v.as_f64()) {
                 rec.offset_x = ox;
             }
@@ -228,7 +228,7 @@ impl SiblingWindowManager {
 
     pub fn close_plugin_window(&self, app: &AppHandle, plugin_id: &str, win_id: &str) {
         let label = Self::make_label(plugin_id, win_id);
-        self.records.lock().unwrap().remove(&label);
+        self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.close();
         }
@@ -236,7 +236,7 @@ impl SiblingWindowManager {
 
     pub fn close_all_for_plugin(&self, app: &AppHandle, plugin_id: &str) {
         let labels: Vec<String> = {
-            let mut recs = self.records.lock().unwrap();
+            let mut recs = self.records.lock().unwrap_or_else(|e| e.into_inner());
             let rm: Vec<String> = recs
                 .values()
                 .filter(|r| r.plugin_id == plugin_id)
@@ -324,8 +324,7 @@ impl SiblingWindowManager {
 
         let recs: Vec<ManagedWindowRecord> = self
             .records
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|r| {
                 matches!(

@@ -422,7 +422,7 @@ impl EventTracer {
         replay_date: Option<String>,
         symbol: Option<String>,
     ) {
-        let mut ctx = self.replay_ctx.lock().unwrap();
+        let mut ctx = self.replay_ctx.lock().unwrap_or_else(|e| e.into_inner());
         ctx.replay_utc_sec = replay_utc_sec;
         ctx.replay_date = replay_date;
         ctx.symbol = symbol;
@@ -454,7 +454,7 @@ impl EventTracer {
             .map(str::to_string)
             .unwrap_or_else(|| format!("tr-{:08x}-{seq:06x}", now_ns() & 0xFFFF_FFFF));
         let span_id = format!("sp-{seq:08x}");
-        let rctx = self.replay_ctx.lock().unwrap().clone();
+        let rctx = self.replay_ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
         let span = TraceSpan {
             seq,
@@ -480,7 +480,7 @@ impl EventTracer {
 
         let mut to_flush: Vec<TraceSpan> = Vec::new();
         {
-            let mut ring = self.ring.lock().unwrap();
+            let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
             if ring.len() >= RING_CAPACITY {
                 ring.pop_front();
             }
@@ -556,7 +556,7 @@ impl EventTracer {
         query: Option<&str>,
         mt5_bridge_log: Option<&Path>,
     ) -> Vec<TraceSpan> {
-        let mut items: Vec<TraceSpan> = self.ring.lock().unwrap().iter().cloned().collect();
+        let mut items: Vec<TraceSpan> = self.ring.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
 
         if let Some(mp) = mt5_bridge_log {
             items.extend(read_mt5_log_tail(mp, 250));
@@ -780,7 +780,7 @@ impl EventTracer {
     }
 
     pub fn clear(&self, mt5_bridge_log: Option<&Path>) {
-        self.ring.lock().unwrap().clear();
+        self.ring.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = self.writer_tx.try_send(WriterMsg::Clear);
         if let Some(mp) = mt5_bridge_log {
             let _ = fs::remove_file(mp);

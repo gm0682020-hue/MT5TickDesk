@@ -2,6 +2,18 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [3.0.1] - 2026-12-27
+
+### Fixed
+- **Core Replay, Bridge & MQL5 Integrity:** Preserved continuous monotonic timestamps across DST fall-back (`overlap_offset_ms` + `dst_overlap_offset_ms` cursor persistence), prevented bulk batch splits mid-`time_msc` run, used `CustomTicksAdd` on continuation bulk chunks, fixed non-mutating `peek_cache_day` & `ack_batch_partial` cursor updates, executed commands before deleting command files in `OnTimer()`, deduplicated overlapping stitched boundary ticks by full `(unix_sec, bid, ask, flags)` identity, bumped `symbol_epoch` on backward timezone shifts, added transient read retries for bridge heartbeats/events, and enforced `OrderSend = 0` with `0 errors, 0 warnings`.
+- **Plugin Kernel, SDK & Tauri Host Security:** Enforced canonical event emit ownership (`ALL_CANONICAL_EVENTS`, 45/45), added `ctx.checkIntercept`, staged validation before teardown in `reload_plugin`, propagated deadlines into reentrant calls, bound `fs:ask` tokens to `owner_plugin_id`, fixed MT5 minimize/restore Smart Z-Order, required complete PNG `IEND` trailer + axis masking in Blind Mode, hardened atomic pre-update backups & rollback (`settings.json` / `disabled-plugins.json` reload), added Linux Wine/Bottles/CrossOver terminal discovery, and replaced global `DB_LOCK` with per-table cached `BTreeMap` locks.
+- **All 15 Official Plugins & UI:** Fixed `hotkey-profiles` (`actionId` + `snap.plugins` guard), `jump-slots` (`snap.plugins` guard), `drawings-templates` (live `onBeforeClose` poll + `anchors[]` + binary template keys), `export-center` (Blind gate + partial `N/M` R-metrics + Profit Factor/Drawdown + negative CSV cells), `chart-snap` (`dataUri` + Blind gate), `paper-trader` (partial-close rewind + `initialSl` + `checkIntercept` + spec-clamped partial close), `quick-journal` (strict Blind mode + `multi`/`exclusive` groups), `journal-addon-trader`, `news-calendar` (case-insensitive `AM`/`PM`), `multi-file-catalog` (`SPX_500` + `session.restore`), `sessions-overlay`, `target-markers`, `timezone-presets`, `session-persistence`, and `theme-calm-dark` tokens.
+- **Release Pipeline & Standardized Template:** Fixed the `\Z` regex truncation bug in `scripts/release-artifacts.mjs`, locked one permanent bilingual release download table template for all releases, enforced `workflow_dispatch` `dry_run` safety in `release.yml`, fixed `hooks.nsh` clean-install overwrite check and path deduplication, and cleaned nested `Cargo.lock` files.
+
+### Added
+- **In-App Historical Data Link:** Added a direct `@Soft4fxData` (`https://t.me/Soft4fxData`) link in the New Session `.ctf` picker and About panel.
+- **Author Contact:** Added creator Telegram link (`https://t.me/A_leff`) to `README.md` and `README.en.md`.
+
 ## [3.0.0] - 2026-12-27
 
 ### Changed

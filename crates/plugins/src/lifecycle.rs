@@ -82,6 +82,10 @@ impl EffectStack {
         self.entries.retain(|a| !matches!(a, DisposerAction::Service { service_name: s } if s == service_name));
     }
 
+    pub fn has_command(&self, command_id: &str) -> bool {
+        self.entries.iter().any(|e| matches!(e, DisposerAction::Command { command_id: c } if c == command_id))
+    }
+
     /// Pops all disposers in exact LIFO order (last registered runs first).
     pub fn drain_lifo(&mut self) -> Vec<DisposerAction> {
         let mut out = Vec::with_capacity(self.entries.len());

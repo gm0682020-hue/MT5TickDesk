@@ -138,8 +138,12 @@ impl MonotonicGuard {
     }
 
     pub fn restore(&mut self, last_emitted_ms: Option<i64>) {
+        self.restore_with_offset(last_emitted_ms, 0);
+    }
+
+    pub fn restore_with_offset(&mut self, last_emitted_ms: Option<i64>, overlap_offset_ms: i64) {
         self.last_emitted_ms = last_emitted_ms;
-        self.overlap_offset_ms = 0;
+        self.overlap_offset_ms = overlap_offset_ms.max(0);
     }
 }
 

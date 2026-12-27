@@ -22,6 +22,34 @@ node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug
 
 <div dir="rtl">
 
+## ساختار فایل دیسکریپتور `mt5tickdesk-plugin.json`
+
+</div>
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "version": "1.0.0",
+  "apiVersion": "2.1",
+  "minAppVersion": "3.0.0",
+  "description": "What this plugin does.",
+  "license": "MIT",
+  "repository": "https://github.com/owner/repo/tree/main/plugin",
+  "readme": "README.md",
+  "icon": "assets/icon.svg",
+  "packageUrl": "https://github.com/owner/repo/releases/download/v1.0.0/my-plugin-1.0.0.mtdplug",
+  "sha256": "<64-hex-sha256>"
+}
+```
+
+<div dir="rtl">
+
+## تفاوت آپدیت‌های رسمی (امضای Ed25519) با نصب از لینک شخص ثالث
+- **پلاگین‌های رسمی (`registry.json` و `.mtdplug`):** با کلید **Ed25519** امضا می‌شوند (`registry.json.sig` و `<plugin>.mtdplug.sig`) و پیش از استخراج با کلید عمومی تعبیه‌شده در `src-tauri/tauri.conf.json` راستی‌آزمایی می‌شوند.
+- **پلاگین‌های شخص ثالث (URL مستقیم):** با هش `SHA-256` (۶۴ کاراکتر هگز)، بررسی واقعی `manifest.json` داخل آرشیو و تایید صریح کاربر برای مجوزهای جدید نصب می‌شوند.
+
 ## ماشین حالت آپدیت اتمیک و خودپاک‌شونده (مقاوم در برابر قطعی اینترنت)
 
 </div>

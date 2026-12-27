@@ -163,7 +163,13 @@ export default function apply(ctx) {
                     rMult = Math.round((effectiveNet / riskMoney) * 100) / 100;
                   }
                 } else if (typeof st.priceDiff === "number") {
-                  rMult = Math.round((st.priceDiff / riskDist) * 100) / 100;
+                  // On exact BE close (priceDiff == 0) with commission, reflect commission drag if riskMoney is known
+                  const riskMoneyEst = typeof st.riskAmount === "number" && st.riskAmount > 0 ? st.riskAmount : 0;
+                  if (Math.abs(st.priceDiff) <= 1e-12 && comm > 0 && riskMoneyEst > 0) {
+                    rMult = Math.round((-comm / riskMoneyEst) * 100) / 100;
+                  } else {
+                    rMult = Math.round((st.priceDiff / riskDist) * 100) / 100;
+                  }
                 }
               }
             }

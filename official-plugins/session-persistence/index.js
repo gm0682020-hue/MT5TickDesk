@@ -399,12 +399,17 @@ export default function apply(ctx) {
   ctx.effect(() => {
     const disposers = [];
     const track = (d) => { if (typeof d === "function") disposers.push(d); };
+    let lastPlaybackSaveMs = 0;
     track(ctx.on("tick.batch", () => {
       if (!dirty) {
         dirty = true;
         renderUi();
       }
-      scheduleDebouncedSave();
+      const now = Date.now();
+      if (now - lastPlaybackSaveMs >= 10000) {
+        lastPlaybackSaveMs = now;
+        scheduleDebouncedSave();
+      }
     }));
     track(ctx.on("session.dirty", () => {
       dirty = true;

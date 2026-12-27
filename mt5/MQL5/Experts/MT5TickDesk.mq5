@@ -13,7 +13,7 @@
 
 #define CR_LOG_FILE      "CleanReplay\\mt5_bridge.log"
 #define CR_LOG_PREV_FILE "CleanReplay\\mt5_bridge.prev.log"
-#define CR_EA_VERSION    "3.0.0"
+#define CR_EA_VERSION    "3.0.1"
 
 #import "shell32.dll"
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);

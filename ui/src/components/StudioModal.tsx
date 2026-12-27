@@ -248,6 +248,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`studio-panel-${tab.id}`}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => onSelectTab(tab.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
@@ -282,6 +283,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-controls={`studio-panel-${tab.id}`}
                     tabIndex={selected ? 0 : -1}
                     onClick={() => onSelectTab(tab.id)}
                     onKeyDown={(e) => handleTabKeyDown(e, idx)}
@@ -303,6 +305,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         <main className="flex-1 min-h-0 overflow-y-auto p-6">
         {currentTab.id === 'session' && (
           <div
+            id="studio-panel-session"
             role="tabpanel"
             aria-labelledby="studio-tab-session"
             className="max-w-3xl space-y-5"
@@ -652,20 +655,30 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 promotion, bundling, white-labeling, or re-hosting. The sole permitted way to share
                 this tool is a direct link to the official GitHub repository:
               </p>
-              <a
-                href="https://github.com/gm0682020-hue/MT5TickDesk"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-block font-mono text-xs text-[var(--cr-ink)] underline"
-              >
-                https://github.com/gm0682020-hue/MT5TickDesk
-              </a>
+              <div className="flex flex-wrap items-center gap-4">
+                <a
+                  href="https://github.com/gm0682020-hue/MT5TickDesk"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block font-mono text-xs text-[var(--cr-ink)] underline"
+                >
+                  https://github.com/gm0682020-hue/MT5TickDesk
+                </a>
+                <a
+                  href="https://t.me/Soft4fxData"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block font-mono text-xs text-[var(--cr-ink)] underline"
+                >
+                  {t(uiLang, 'downloadDataCtf')}: t.me/Soft4fxData
+                </a>
+              </div>
             </section>
           </div>
         )}
 
         {currentTab.id === 'plugins' && (
-          <div role="tabpanel" aria-labelledby="studio-tab-plugins" className="h-full min-h-0">
+          <div id="studio-panel-plugins" role="tabpanel" aria-labelledby="studio-tab-plugins" className="h-full min-h-0">
             <PluginManager
               plugins={plugins}
               lang={uiLang}
@@ -683,13 +696,14 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         )}
 
         {currentTab.id === 'logs' && (
-          <div role="tabpanel" aria-labelledby="studio-tab-logs" className="h-full min-h-0">
+          <div id="studio-panel-logs" role="tabpanel" aria-labelledby="studio-tab-logs" className="h-full min-h-0">
             <LogsPanel lang={uiLang} dir={uiDir} />
           </div>
         )}
 
         {currentTab.id === 'export' && (
           <div
+            id="studio-panel-export"
             role="tabpanel"
             aria-labelledby="studio-tab-export"
             className="max-w-4xl h-full flex flex-col gap-4"
@@ -749,6 +763,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           const activePlugin = plugins.find((p) => p.id === currentTab.pluginId);
           return (
             <div
+              id={`studio-panel-${currentTab.id}`}
               role="tabpanel"
               aria-labelledby={`studio-tab-${currentTab.id}`}
               className="max-w-3xl w-full h-full min-h-[480px] flex flex-col gap-3 overflow-x-hidden"

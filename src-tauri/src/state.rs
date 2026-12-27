@@ -723,20 +723,20 @@ impl AppShared {
     }
 
     pub fn emit_json(&self, event: &str, payload: Value) {
-        let emitter = self.emitter.lock().unwrap().clone();
+        let emitter = self.emitter.lock().unwrap_or_else(|e| e.into_inner()).clone();
         emitter.emit_json(event, payload);
     }
 
     pub fn set_emitter(&self, emitter: Arc<dyn EventEmitter>) {
-        *self.emitter.lock().unwrap() = emitter;
+        *self.emitter.lock().unwrap_or_else(|e| e.into_inner()) = emitter;
     }
 
     pub fn set_dialog_provider(&self, dialog: Arc<dyn DialogProvider>) {
-        *self.dialog.lock().unwrap() = dialog;
+        *self.dialog.lock().unwrap_or_else(|e| e.into_inner()) = dialog;
     }
 
     pub fn save_app_settings(&self) {
-        let s = self.settings.lock().unwrap().clone();
+        let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let path = self.config_dir.join("settings.json");
         if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
             let _ = cleanreplay_core::seams::atomic_write_path(&path, &bytes);
@@ -744,7 +744,7 @@ impl AppShared {
     }
 
     pub fn mt5_bridge_log_path(&self) -> Option<PathBuf> {
-        let common = self.common_path.lock().unwrap().clone()?;
+        let common = self.common_path.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         Some(common.join("CleanReplay").join("mt5_bridge.log"))
     }
 
@@ -766,11 +766,11 @@ impl AppShared {
         proj: Arc<dyn TimeProjector>,
     ) -> Result<AppSettings, String> {
         let updated = {
-            let _io_guard = self.replay_io_lock.lock().unwrap();
-            let old_proj = self.replay.lock().unwrap().projector();
-            let warmup_days = self.settings.lock().unwrap().last_warmup_days.min(60);
+            let _io_guard = self.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let old_proj = self.replay.lock().unwrap_or_else(|e| e.into_inner()).projector();
+            let warmup_days = self.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
             let (cur_opt, sym, was_playing) = {
-                let r = self.replay.lock().unwrap();
+                let r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let snap = r.snapshot();
                 (r.get_cursor(), snap.symbol, r.state() == ReplayState::Playing)
             };
@@ -780,7 +780,7 @@ impl AppShared {
             if has_history {
                 let cur = cur_opt.unwrap();
                 let (epoch, reseed_batches) = {
-                    let mut r = self.replay.lock().unwrap();
+                    let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                     if r.state() == ReplayState::Disconnected {
                         return Err("cannot re-project timezone while MT5 bridge is disconnected".to_string());
                     }
@@ -799,11 +799,11 @@ impl AppShared {
                         }
                     }
                 };
-                self.outbox.lock().unwrap().clear();
+                self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.outbox_halted.store(false, Ordering::Release);
-                *self.last_outbox_error.lock().unwrap() = None;
-                *self.last_auto_pause_bid.lock().unwrap() = None;
-                *self.pending_tick_extremes.lock().unwrap() = None;
+                *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.last_dispatched_ms.store(0, Ordering::SeqCst);
                 if let Some(s) = sym {
                     if let Err(e) = self.send_ipc_command(
@@ -813,25 +813,25 @@ impl AppShared {
                             epoch: Some(epoch),
                         },
                     ) {
-                        let mut r = self.replay.lock().unwrap();
+                        let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = r.set_time_projector(old_proj);
                         r.halt(e.clone());
                         return Err(e);
                     }
                 }
                 if let Err(e) = self.dispatch_batches(&reseed_batches) {
-                    let mut r = self.replay.lock().unwrap();
+                    let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = r.set_time_projector(old_proj);
                     r.halt(e.clone());
                     self.outbox_halted.store(true, Ordering::Release);
                     return Err(e);
                 }
             } else {
-                let mut r = self.replay.lock().unwrap();
+                let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                 r.set_time_projector(proj).map_err(|e| e.to_string())?;
             }
             let updated = {
-                let mut s = self.settings.lock().unwrap();
+                let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.tz_mode = clean_mode.to_string();
                 s.custom_tz_offset_minutes = clamped_off;
                 s.clone()
@@ -840,7 +840,7 @@ impl AppShared {
         };
         self.save_app_settings();
         self.plugin_sync_dirty.store(true, Ordering::Release);
-        self.pending_kernel_events.lock().unwrap().push_back((
+        self.pending_kernel_events.lock().unwrap_or_else(|e| e.into_inner()).push_back((
             "timezone.changed".to_string(),
             json!({
                 "mode": updated.tz_mode,
@@ -859,7 +859,7 @@ impl AppShared {
     }
 
     pub fn save_disabled_set(&self) {
-        let set = self.disabled_plugins.lock().unwrap().clone();
+        let set = self.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut sorted: Vec<String> = set.into_iter().collect();
         sorted.sort();
         let path = self.config_dir.join("disabled-plugins.json");
@@ -870,8 +870,7 @@ impl AppShared {
 
     pub fn bind_fs_token_owner(&self, token: &str, plugin_id: &str) {
         self.fs_token_owners
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(token.to_string(), plugin_id.to_string());
     }
 
@@ -882,7 +881,7 @@ impl AppShared {
     ) -> Result<(), cleanreplay_plugins::PluginError> {
         // Composite `dirToken::relPath` tokens inherit ownership from the base `dirToken`.
         let base_token = token.split_once("::").map_or(token, |(dir_tok, _)| dir_tok);
-        let owners = self.fs_token_owners.lock().unwrap();
+        let owners = self.fs_token_owners.lock().unwrap_or_else(|e| e.into_inner());
         match owners.get(base_token) {
             Some(owner) if owner == plugin_id => Ok(()),
             Some(_) => Err(cleanreplay_plugins::PluginError::PermissionDenied {
@@ -898,7 +897,7 @@ impl AppShared {
 
     pub fn save_fs_grants(&self) {
         let grants = self.fs_tokens.export_grants();
-        let owners = self.fs_token_owners.lock().unwrap();
+        let owners = self.fs_token_owners.lock().unwrap_or_else(|e| e.into_inner());
         let persisted: Vec<PersistedFsGrant> = grants
             .into_iter()
             .map(|entry| PersistedFsGrant {
@@ -946,19 +945,18 @@ impl AppShared {
     pub fn set_common_path(&self, path: &Path) -> Result<BridgeStatusDto, String> {
         let mut mb = Mailbox::open(path).map_err(|e| e.to_string())?;
         mb.sync_for_new_desktop_session();
-        *self.common_path.lock().unwrap() = Some(path.to_path_buf());
-        *self.mailbox.lock().unwrap() = Some(mb);
+        *self.common_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+        *self.mailbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(mb);
         Ok(self.bridge_status_dto())
     }
 
     pub fn bridge_status_dto(&self) -> BridgeStatusDto {
         let common_path = self
             .common_path
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|p| p.display().to_string());
-        let mb_guard = self.mailbox.lock().unwrap();
+        let mb_guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         match mb_guard.as_ref() {
             None => BridgeStatusDto {
                 status: "Disconnected".to_string(),
@@ -991,7 +989,7 @@ impl AppShared {
     }
 
     pub fn send_ipc_command<T: Serialize>(&self, action: IpcAction, payload: &T) -> Result<u64, String> {
-        let mut guard = self.mailbox.lock().unwrap();
+        let mut guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mb) = guard.as_mut() else {
             return Ok(0);
         };
@@ -1003,7 +1001,7 @@ impl AppShared {
     pub fn notify_mt5_init_symbol(&self, symbol: &str, digits: u8) -> Result<(), String> {
         let mt5_sym = mt5_symbol_name(symbol);
         let point = 10f64.powi(-(digits as i32));
-        let epoch = self.replay.lock().unwrap().symbol_epoch();
+        let epoch = self.replay.lock().unwrap_or_else(|e| e.into_inner()).symbol_epoch();
         let payload = InitSymbolPayload {
             symbol: mt5_sym.clone(),
             digits: u32::from(digits),
@@ -1065,7 +1063,7 @@ impl AppShared {
             return;
         }
         let sym_now = snap.symbol.clone().unwrap_or_default();
-        let mut pend = self.pending_tick_extremes.lock().unwrap();
+        let mut pend = self.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner());
         match pend.as_mut() {
             Some(acc) if acc.symbol == sym_now => {
                 acc.count += batch_count;
@@ -1110,13 +1108,13 @@ impl AppShared {
         }
 
         let (symbol, epoch) = {
-            let r = self.replay.lock().unwrap();
+            let r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
             let s = r.snapshot();
             (s.symbol.unwrap_or_else(|| "SYMBOL".to_string()), r.symbol_epoch())
         };
         let mt5_sym = mt5_symbol_name(&symbol);
 
-        let mut mb_guard = self.mailbox.lock().unwrap();
+        let mut mb_guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         match mb_guard.as_mut() {
             Some(mb) => {
                 for batch in batches {
@@ -1167,7 +1165,7 @@ impl AppShared {
                     mb.write_command(cmd)
                         .map_err(|e| (batch.batch_seq, e.to_string()))?;
                     let now_ms = self.elapsed_ms();
-                    let mut ob = self.outbox.lock().unwrap();
+                    let mut ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
                     if !ob.iter().any(|e| e.batch.batch_seq == batch.batch_seq && e.epoch == epoch) {
                         ob.push_back(OutboxEntry {
                             batch: batch.clone(),
@@ -1183,7 +1181,7 @@ impl AppShared {
             }
             None => {
                 drop(mb_guard);
-                let mut r = self.replay.lock().unwrap();
+                let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
                 for batch in batches {
                     let _ = r.ack_batch_partial(epoch, batch.batch_seq, batch.ticks.len());
                 }
@@ -1193,7 +1191,7 @@ impl AppShared {
     }
 
     pub fn resend_outbox_entry(&self, entry: &OutboxEntry) -> Result<(), String> {
-        let mut mb_guard = self.mailbox.lock().unwrap();
+        let mut mb_guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mb) = mb_guard.as_mut() else {
             return Err("MT5 mailbox not connected".to_string());
         };
@@ -1226,19 +1224,19 @@ impl AppShared {
     }
 
     pub fn retry_failed_outbox(&self) -> Result<usize, String> {
-        let _io_guard = self.replay_io_lock.lock().unwrap();
-        let has_mb = self.mailbox.lock().unwrap().is_some();
-        if has_mb && *self.last_bridge_status.lock().unwrap() != BridgeStatus::Connected {
+        let _io_guard = self.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let has_mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if has_mb && *self.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner()) != BridgeStatus::Connected {
             return Err("MT5 bridge is not connected; reconnect MT5 before retrying.".to_string());
         }
         let pending: Vec<OutboxEntry> = {
-            let ob = self.outbox.lock().unwrap();
+            let ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
             ob.iter().cloned().collect()
         };
         if pending.is_empty() {
             self.outbox_halted.store(false, Ordering::Release);
-            *self.last_outbox_error.lock().unwrap() = None;
-            self.replay.lock().unwrap().clear_halt();
+            *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.replay.lock().unwrap_or_else(|e| e.into_inner()).clear_halt();
             return Ok(0);
         }
         let now_ms = self.elapsed_ms();
@@ -1252,7 +1250,7 @@ impl AppShared {
             retried += 1;
         }
         {
-            let mut ob = self.outbox.lock().unwrap();
+            let mut ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
             for (ep, seq, next_attempt) in updated_attempts {
                 if let Some(live) = ob
                     .iter_mut()
@@ -1265,8 +1263,8 @@ impl AppShared {
             }
         }
         self.outbox_halted.store(false, Ordering::Release);
-        self.replay.lock().unwrap().clear_halt();
-        *self.last_outbox_error.lock().unwrap() = None;
+        self.replay.lock().unwrap_or_else(|e| e.into_inner()).clear_halt();
+        *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.emit_json("replay:outbox_error", Value::Null);
         Ok(retried)
     }
@@ -1274,7 +1272,7 @@ impl AppShared {
     pub fn record_outbox_failure_and_pause(&self, batch_seq: u64, count: usize, attempts: u32, reason: String) {
         self.outbox_halted.store(true, Ordering::Release);
         {
-            let mut ob = self.outbox.lock().unwrap();
+            let mut ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = ob.iter_mut().find(|e| e.batch.batch_seq == batch_seq) {
                 if entry.halted {
                     return; // Already reported & paused; do not spam at 50 Hz
@@ -1283,7 +1281,7 @@ impl AppShared {
             }
         }
         {
-            let mut r = self.replay.lock().unwrap();
+            let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.halt(reason.clone());
         }
         let info = OutboxFailureInfo {
@@ -1292,7 +1290,7 @@ impl AppShared {
             attempts,
             reason: reason.clone(),
         };
-        *self.last_outbox_error.lock().unwrap() = Some(info.clone());
+        *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
         self.logger.log("ERROR", "bridge", format!("Outbox paused on batch {batch_seq}: {reason}"), Some(json!(info)));
         self.emit_json("replay:outbox_error", json!(info));
         self.emit_json("toast:notice", json!({
@@ -1303,7 +1301,7 @@ impl AppShared {
 
     pub fn open_ctf_file(&self, path: &Path) -> Result<ReplaySnapshot, String> {
         let snap = {
-            let _io_guard = self.replay_io_lock.lock().unwrap();
+            let _io_guard = self.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.open_ctf_file_unlocked(path)?
         };
         self.emit_snapshot_if_due(true);
@@ -1315,17 +1313,17 @@ impl AppShared {
         let sym = provider.symbol().to_string();
         let digits = provider.digits();
         let provider_arc: Arc<dyn DataProvider> = Arc::new(provider);
-        let has_mailbox = self.mailbox.lock().unwrap().is_some();
-        let bridge_connected = *self.last_bridge_status.lock().unwrap() == BridgeStatus::Connected;
+        let has_mailbox = self.mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let bridge_connected = *self.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner()) == BridgeStatus::Connected;
 
-        self.outbox.lock().unwrap().clear();
+        self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.outbox_halted.store(false, Ordering::Release);
-        *self.last_outbox_error.lock().unwrap() = None;
-        *self.last_auto_pause_bid.lock().unwrap() = None;
-        *self.pending_tick_extremes.lock().unwrap() = None;
+        *self.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
         let snap = {
-            let mut r = self.replay.lock().unwrap();
+            let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.open_source(provider_arc).map_err(|e| e.to_string())?;
             if has_mailbox && !bridge_connected {
                 r.on_bridge_heartbeat(false);
@@ -1344,7 +1342,7 @@ impl AppShared {
             return false;
         }
         let (snap, throttled_batch) = {
-            let mut r = self.replay.lock().unwrap();
+            let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
             let s = r.snapshot();
             let batch_snap = r.take_throttled_snapshot(now, force);
             (s, batch_snap)
@@ -1395,8 +1393,8 @@ impl AppShared {
     }
 
     pub fn set_hotkeys_sync(&self, bindings: Vec<BridgeHotkeyBinding>) -> Result<(), String> {
-        *self.hotkeys_cache.lock().unwrap() = bindings.clone();
-        let mut guard = self.mailbox.lock().unwrap();
+        *self.hotkeys_cache.lock().unwrap_or_else(|e| e.into_inner()) = bindings.clone();
+        let mut guard = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mb) = guard.as_mut() else {
             return Ok(());
         };
@@ -1416,7 +1414,7 @@ impl AppShared {
     /// Builds merged MT5 hotkey bindings from active plugins' `contributes.commands`
     /// (`defaultHotkey`) overlaid with any active plugin's `bridgeBindings` storage overrides.
     pub fn build_hotkeys_for_plugins(&self, active_ids: &[String]) -> Vec<BridgeHotkeyBinding> {
-        let manifests = self.manifests.lock().unwrap();
+        let manifests = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         let mut ordered_ids: Vec<String> = Vec::new();
         let mut by_command: BTreeMap<String, BridgeHotkeyBinding> = BTreeMap::new();
 
@@ -1439,7 +1437,7 @@ impl AppShared {
 
         // 2. Overlay dynamic plugin-registered hotkeys (`ctx.hotkeys.register`); empty key explicitly clears manifest default!
         {
-            let dyn_hk = self.dynamic_hotkeys.lock().unwrap();
+            let dyn_hk = self.dynamic_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
             let mut dyn_entries: Vec<&DynamicHotkeyEntry> = dyn_hk.values().collect();
             dyn_entries.sort_by(|a, b| a.action_id.cmp(&b.action_id));
             for entry in dyn_entries {
@@ -1499,8 +1497,8 @@ impl AppShared {
 
     pub fn sync_hotkeys_from_active_set(&self) -> Result<(), String> {
         let mut active_ids: Vec<String> = {
-            let active = self.active_plugins.lock().unwrap();
-            let disabled = self.disabled_plugins.lock().unwrap();
+            let active = self.active_plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let disabled = self.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
             active
                 .iter()
                 .filter(|id| !disabled.contains(*id))
@@ -1541,7 +1539,7 @@ impl AppShared {
 
         let mut cmd_id = explicit_command_id.trim().to_string();
         if cmd_id.is_empty() {
-            let cache = self.hotkeys_cache.lock().unwrap();
+            let cache = self.hotkeys_cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(found) = cache.iter().find(|b| {
                 let bk = b.key.trim();
                 let bk_norm = if bk == " " || bk.eq_ignore_ascii_case("space") {
@@ -1596,7 +1594,7 @@ impl AppShared {
     }
 
     pub fn find_widget_slot(&self, plugin_id: &str, widget_id: &str) -> Option<String> {
-        let manifests = self.manifests.lock().unwrap();
+        let manifests = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         manifests.get(plugin_id).and_then(|m| {
             m.contributes
                 .ui
@@ -1729,7 +1727,7 @@ impl AppState {
         let disabled_path = self.shared.config_dir.join("disabled-plugins.json");
         if !disabled_path.exists() && !order.is_empty() {
             {
-                let mut disabled = self.shared.disabled_plugins.lock().unwrap();
+                let mut disabled = self.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
                 for default_off in DEFAULT_DISABLED_PLUGINS {
                     if order.iter().any(|id| id == default_off) {
                         disabled.insert(default_off.to_string());
@@ -1743,8 +1741,7 @@ impl AppState {
         let disabled: Vec<String> = self
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .iter()
             .cloned()
             .collect();
@@ -1776,7 +1773,7 @@ impl AppState {
             .filter(|id| self.kernel.is_active(id))
             .collect();
         {
-            let mut active = self.shared.active_plugins.lock().unwrap();
+            let mut active = self.shared.active_plugins.lock().unwrap_or_else(|e| e.into_inner());
             *active = active_ids.iter().cloned().collect();
         }
         self.shared.sync_hotkeys_for_plugins(&active_ids)
@@ -1805,14 +1802,14 @@ impl AppState {
                 }
             }
         }
-        *self.shared.manifests.lock().unwrap() = manifests_map;
-        *self.shared.plugin_dirs.lock().unwrap() = dirs_map;
+        *self.shared.manifests.lock().unwrap_or_else(|e| e.into_inner()) = manifests_map;
+        *self.shared.plugin_dirs.lock().unwrap_or_else(|e| e.into_inner()) = dirs_map;
         Ok(())
     }
 
     pub fn emit_plugins_changed(&self) {
         let snapshots = self.kernel.inspect_all();
-        let disabled = self.shared.disabled_plugins.lock().unwrap();
+        let disabled = self.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
         let active_ids: Vec<String> = snapshots
             .iter()
             .filter(|s| s.state == cleanreplay_plugins::lifecycle::PluginState::Active)
@@ -1841,9 +1838,9 @@ impl AppState {
 
     pub fn plugin_summaries(&self) -> Vec<PluginSummaryDto> {
         let snapshots = self.kernel.inspect_all();
-        let manifests = self.shared.manifests.lock().unwrap();
-        let disabled = self.shared.disabled_plugins.lock().unwrap();
-        let widgets = self.shared.widgets.lock().unwrap();
+        let manifests = self.shared.manifests.lock().unwrap_or_else(|e| e.into_inner());
+        let disabled = self.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
+        let widgets = self.shared.widgets.lock().unwrap_or_else(|e| e.into_inner());
 
         snapshots
             .into_iter()
@@ -1901,8 +1898,7 @@ impl AppState {
         let cached: Vec<(String, Value)> = self
             .shared
             .plugin_scene_cache
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -1926,8 +1922,7 @@ impl AppState {
                 {
                     self.shared
                         .plugin_scene_generations
-                        .lock()
-                        .unwrap()
+                        .lock().unwrap_or_else(|e| e.into_inner())
                         .insert(ns, gen);
                 }
             }
@@ -1938,8 +1933,7 @@ impl AppState {
         if self
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .contains(plugin_id)
         {
             return Err(format!("plugin '{plugin_id}' is disabled"));
@@ -1964,7 +1958,7 @@ impl AppState {
         let mut ea_restarted = false;
 
         {
-            let mut mb_guard = self.shared.mailbox.lock().unwrap();
+            let mut mb_guard = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mb) = mb_guard.as_mut() {
                 if let Err(e) = mb.read_heartbeat() {
                     self.shared.logger.warn("bridge", format!("heartbeat read error: {e}"));
@@ -1973,7 +1967,7 @@ impl AppState {
                     ea_restarted = true;
                 }
                 let cur_status = mb.watchdog_status(now_utc_ms());
-                let mut last_st = self.shared.last_bridge_status.lock().unwrap();
+                let mut last_st = self.shared.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner());
                 if *last_st != cur_status {
                     *last_st = cur_status;
                     status_changed = Some(cur_status);
@@ -2022,7 +2016,7 @@ impl AppState {
                                 }
                             }
                             IpcEventKind::ChartViewport => {
-                                *self.shared.last_viewport.lock().unwrap() = Some(evt.payload.clone());
+                                *self.shared.last_viewport.lock().unwrap_or_else(|e| e.into_inner()) = Some(evt.payload.clone());
                                 telemetry_hooks.push(("chart.viewportChanged", evt.payload));
                             }
                             IpcEventKind::PointerEvent => {
@@ -2067,11 +2061,11 @@ impl AppState {
                                 }
                             }
                             IpcEventKind::SymbolSpec => {
-                                *self.shared.last_symbol_spec.lock().unwrap() = Some(evt.payload.clone());
+                                *self.shared.last_symbol_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(evt.payload.clone());
                                 telemetry_hooks.push(("symbol.specUpdated", evt.payload));
                             }
                             IpcEventKind::AccountInfo => {
-                                *self.shared.last_account_info.lock().unwrap() = Some(evt.payload.clone());
+                                *self.shared.last_account_info.lock().unwrap_or_else(|e| e.into_inner()) = Some(evt.payload.clone());
                                 telemetry_hooks.push(("account.infoUpdated", evt.payload));
                             }
                             IpcEventKind::SceneAction => {
@@ -2094,12 +2088,12 @@ impl AppState {
             self.shared.logger.info("bridge", format!("Bridge status -> {st:?}"));
             if st != BridgeStatus::Connected {
                 // Fail-closed: clear stale demo/viewport/spec caches on disconnect so demo->real swap can never bypass lock
-                *self.shared.last_account_info.lock().unwrap() = None;
-                *self.shared.last_viewport.lock().unwrap() = None;
-                *self.shared.last_symbol_spec.lock().unwrap() = None;
+                *self.shared.last_account_info.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.shared.last_viewport.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.shared.last_symbol_spec.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 telemetry_hooks.push(("account.infoUpdated", Value::Null));
             } else {
-                let sym_opt = self.shared.replay.lock().unwrap().snapshot().symbol;
+                let sym_opt = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot().symbol;
                 if let Some(s) = sym_opt.filter(|s| !s.trim().is_empty()) {
                     let _ = self.shared.send_ipc_command(
                         IpcAction::QuerySymbolSpec,
@@ -2114,22 +2108,22 @@ impl AppState {
 
         if ea_restarted {
             self.shared.logger.warn("bridge", "MT5 EA restart detected; resetting & streaming rebuild from acked_cursor");
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
-            self.shared.outbox.lock().unwrap().clear();
+            self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.shared.outbox_halted.store(false, Ordering::Release);
-            *self.shared.last_outbox_error.lock().unwrap() = None;
-            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
-            *self.shared.pending_tick_extremes.lock().unwrap() = None;
-            *self.shared.last_account_info.lock().unwrap() = None;
-            *self.shared.last_viewport.lock().unwrap() = None;
-            *self.shared.last_symbol_spec.lock().unwrap() = None;
-            self.shared.plugin_scene_generations.lock().unwrap().clear();
+            *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_account_info.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_viewport.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.last_symbol_spec.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.shared.plugin_scene_generations.lock().unwrap_or_else(|e| e.into_inner()).clear();
             let _ = self.shared.send_ipc_command(IpcAction::ClearAllPluginScenes, &json!({}));
 
-            let warmup_days = self.shared.settings.lock().unwrap().last_warmup_days.min(60);
+            let warmup_days = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
             let (sym_digits_epoch, mt5_sym) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 r.clear_in_flight();
                 r.clear_halt();
                 let was_playing = r.state() == ReplayState::Playing;
@@ -2200,7 +2194,7 @@ impl AppState {
             let mut ack_updates: Vec<(u64, u64, usize)> = Vec::new();
             let now_ms = self.shared.elapsed_ms();
             {
-                let mut ob = self.shared.outbox.lock().unwrap();
+                let mut ob = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner());
                 let initial_front_key = ob.front().map(|e| (e.epoch, e.batch.batch_seq));
                 let mut front_advanced = false;
                 for (ep_opt, seq, added_opt) in acked_seqs {
@@ -2251,7 +2245,7 @@ impl AppState {
                 }
             }
             if !ack_updates.is_empty() {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 for (ep, seq, added) in ack_updates {
                     let _ = r.ack_batch_partial(ep, seq, added);
                 }
@@ -2289,8 +2283,7 @@ impl AppState {
         let queued_events: Vec<(String, Value)> = self
             .shared
             .pending_kernel_events
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .drain(..)
             .collect();
         for (ev_name, payload) in queued_events {
@@ -2319,7 +2312,7 @@ impl AppState {
                     );
                     continue;
                 };
-                let mut ob = self.shared.outbox.lock().unwrap();
+                let mut ob = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner());
                 let target_entry = ob.iter_mut().find(|e| {
                     e.batch.batch_seq == bseq && err.epoch.map_or(true, |ep| ep == e.epoch)
                 });
@@ -2334,8 +2327,8 @@ impl AppState {
                             let ep = entry.epoch;
                             entry.batch.ticks.drain(0..added);
                             drop(ob);
-                            let _ = self.shared.replay.lock().unwrap().ack_batch_partial(ep, bseq, added);
-                            ob = self.shared.outbox.lock().unwrap();
+                            let _ = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).ack_batch_partial(ep, bseq, added);
+                            ob = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner());
                             let Some(entry) = ob.iter_mut().find(|e| {
                                 e.batch.batch_seq == bseq && e.epoch == ep
                             }) else {
@@ -2380,9 +2373,9 @@ impl AppState {
             }
         }
 
-        if *self.shared.last_bridge_status.lock().unwrap() == BridgeStatus::Connected {
+        if *self.shared.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner()) == BridgeStatus::Connected {
             let now_ms = self.shared.elapsed_ms();
-            let mut ob = self.shared.outbox.lock().unwrap();
+            let mut ob = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = ob.front_mut() {
                 let timeout_ms = if entry.batch.bulk {
                     OUTBOX_BULK_ACK_TIMEOUT_MS
@@ -2407,13 +2400,12 @@ impl AppState {
         }
 
         if !to_retry.is_empty() {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             for (ep, seq) in to_retry {
                 let live_entry = self
                     .shared
                     .outbox
-                    .lock()
-                    .unwrap()
+                    .lock().unwrap_or_else(|e| e.into_inner())
                     .iter()
                     .find(|e| e.epoch == ep && e.batch.batch_seq == seq && !e.halted)
                     .cloned();
@@ -2432,12 +2424,12 @@ impl AppState {
         }
 
         let (batches, cur_state, snapshot_after) = {
-            let _io_guard = self.shared.replay_io_lock.lock().unwrap();
+            let _io_guard = self.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut advance_err: Option<String> = None;
             let (batches, cur_state, snapshot_after) = {
-                let mut r = self.shared.replay.lock().unwrap();
+                let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                 let batches = if r.is_streaming() {
-                    let ob_len = self.shared.outbox.lock().unwrap().len();
+                    let ob_len = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).len();
                     if ob_len < cleanreplay_core::replay::MAX_STREAM_IN_FLIGHT_BULK && !self.shared.outbox_halted.load(Ordering::Acquire) {
                         match r.next_stream_batch(cleanreplay_core::replay::BULK_BATCH_TICKS) {
                             Ok(Some(b)) => vec![b],
@@ -2475,7 +2467,7 @@ impl AppState {
                     attempts: 1,
                     reason: err_msg.clone(),
                 };
-                *self.shared.last_outbox_error.lock().unwrap() = Some(info.clone());
+                *self.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
                 self.shared.emit_json("replay:outbox_error", json!(info));
                 self.shared.emit_json("toast:notice", json!({
                     "pluginId": null,
@@ -2504,7 +2496,7 @@ impl AppState {
         // 2b. Optional Auto-Pause rules (price cross or target UTC time)
         if cur_state == ReplayState::Playing {
             let (ap_on, ap_price, ap_utc) = {
-                let s = self.shared.settings.lock().unwrap();
+                let s = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 (s.auto_pause_enabled, s.auto_pause_price, s.auto_pause_utc_sec)
             };
             if ap_on {
@@ -2513,7 +2505,7 @@ impl AppState {
                 let mut clear_utc = false;
                 if let (Some(target_p), Some(cur_bid)) = (ap_price, snapshot_after.bid) {
                     let (batch_min_bid, batch_max_bid) = compute_batch_bid_bounds(&batches, cur_bid);
-                    let mut prev_bid_guard = self.shared.last_auto_pause_bid.lock().unwrap();
+                    let mut prev_bid_guard = self.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(prev_bid) = *prev_bid_guard {
                         if price_crossed_range(prev_bid, batch_min_bid, batch_max_bid, target_p) {
                             hit_reason = Some(format!("Auto-Pause: price reached {target_p}"));
@@ -2531,9 +2523,9 @@ impl AppState {
                     }
                 }
                 if let Some(reason) = hit_reason {
-                    self.shared.replay.lock().unwrap().pause();
+                    self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).pause();
                     {
-                        let mut s = self.shared.settings.lock().unwrap();
+                        let mut s = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                         if clear_price {
                             s.auto_pause_price = None;
                         }
@@ -2550,7 +2542,7 @@ impl AppState {
 
         // 3. Emit throttled replay:tick_snapshot & plugin hooks
         let (prev_logged, state_changed) = {
-            let mut last = self.shared.last_replay_state.lock().unwrap();
+            let mut last = self.shared.last_replay_state.lock().unwrap_or_else(|e| e.into_inner());
             let prev = *last;
             let changed = prev != cur_state;
             *last = cur_state;
@@ -2609,7 +2601,7 @@ impl AppState {
             }
             if batch_count > 0 {
                 let sym_now = snapshot_after.symbol.clone().unwrap_or_default();
-                let mut pend = self.shared.pending_tick_extremes.lock().unwrap();
+                let mut pend = self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner());
                 match pend.as_mut() {
                     Some(acc) if acc.symbol == sym_now => {
                         acc.count += batch_count;
@@ -2644,11 +2636,11 @@ impl AppState {
             }
         }
 
-        let has_pending_ticks = self.shared.pending_tick_extremes.lock().unwrap().is_some();
+        let has_pending_ticks = self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if has_pending_ticks {
             // Emit accumulated tick extremes whenever 15Hz gate allows — NEVER drop intra-window min/max spikes!
             if self.shared.emit_snapshot_if_due(state_changed || force_plugin_sync) {
-                if let Some(acc) = self.shared.pending_tick_extremes.lock().unwrap().take() {
+                if let Some(acc) = self.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     self.kernel.emit_action(
                         "tick.batch",
                         &json!({
@@ -2741,7 +2733,7 @@ impl AppState {
         // 6. Configurable auto-save verified checkpoint (`keep_backups = 10` default)
         //    Offloaded off the tick_pump_step critical path so playback never stalls.
         let (interval_sec, has_active_save) = {
-            let ws = self.shared.workspace.lock().unwrap();
+            let ws = self.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
             (ws.auto_save_interval_sec, ws.active_save.is_some())
         };
         if interval_sec > 0 && has_active_save {
@@ -2759,7 +2751,7 @@ impl AppState {
                     .name("mt5tickdesk-autosave".to_string())
                     .spawn(move || {
                         let res = {
-                            let mut ws = shared_bg.workspace.lock().unwrap();
+                            let mut ws = shared_bg.workspace.lock().unwrap_or_else(|e| e.into_inner());
                             ws.create_checkpoint(true)
                         };
                         match res {
@@ -2794,7 +2786,7 @@ impl AppState {
     }
 
     pub fn write_desktop_heartbeat(&self) {
-        let Some(common) = self.shared.common_path.lock().unwrap().clone() else {
+        let Some(common) = self.shared.common_path.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return;
         };
         let dir = common.join("CleanReplay");
@@ -2812,18 +2804,17 @@ impl AppState {
     }
 
     fn replay_handle_bridge_status(&self, st: BridgeStatus) {
-        let mut r = self.shared.replay.lock().unwrap();
+        let mut r = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
         r.on_bridge_heartbeat(st.is_connected());
     }
 
     /// Dispatches `onBeforeClose` hook cleanly to all active plugins and sends `Shutdown` to MT5.
     pub fn handle_before_close(&self) {
-        let snap = self.shared.replay.lock().unwrap().snapshot();
+        let snap = self.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
         let acked_utc = self
             .shared
             .replay
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .acked_cursor()
             .map(|c| c.unix_sec)
             .filter(|&u| u > 0)
@@ -2840,7 +2831,7 @@ impl AppState {
             IpcAction::Shutdown,
             &cleanreplay_bridge::ShutdownPayload { close_charts: false },
         );
-        if let Some(common) = self.shared.common_path.lock().unwrap().clone() {
+        if let Some(common) = self.shared.common_path.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             let _ = fs::remove_file(common.join("CleanReplay").join("desktop_state.json"));
         }
     }

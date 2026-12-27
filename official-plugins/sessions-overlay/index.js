@@ -207,20 +207,32 @@ export default function apply(ctx) {
     } else if (typeof msg.action === "string" && msg.action.startsWith("set-open:")) {
       const id = msg.action.slice(9);
       const target = sessions.find((s) => s.id === id);
-      if (target && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(msg.value || "").trim())) {
-        target.open = String(msg.value).trim();
+      const val = String(msg.value || "").trim();
+      if (target && /^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+        target.open = val;
+      } else {
+        ctx.notice("Invalid open time (use HH:MM, 00:00-23:59)");
+        return;
       }
     } else if (typeof msg.action === "string" && msg.action.startsWith("set-close:")) {
       const id = msg.action.slice(10);
       const target = sessions.find((s) => s.id === id);
-      if (target && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(msg.value || "").trim())) {
-        target.close = String(msg.value).trim();
+      const val = String(msg.value || "").trim();
+      if (target && /^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+        target.close = val;
+      } else {
+        ctx.notice("Invalid close time (use HH:MM, 00:00-23:59)");
+        return;
       }
     } else if (typeof msg.action === "string" && msg.action.startsWith("set-color:")) {
       const id = msg.action.slice(10);
       const target = sessions.find((s) => s.id === id);
-      if (target && /^#[0-9a-fA-F]{6}$/.test(String(msg.value || "").trim())) {
-        target.color = String(msg.value).trim();
+      const val = String(msg.value || "").trim();
+      if (target && /^#[0-9a-fA-F]{6}$/.test(val)) {
+        target.color = val;
+      } else {
+        ctx.notice("Invalid color (use #RRGGBB)");
+        return;
       }
     } else {
       return;
@@ -239,6 +251,25 @@ export default function apply(ctx) {
     track(ctx.ui.onMessage("sessions-settings", onSettingsMsg));
     track(ctx.on("tick.batch", (b) => updateAt(b ? b.last_utc_sec : 0)));
     track(ctx.on("replay.state", (e) => updateAt(e ? e.utc_sec : 0)));
+    track(ctx.filter("session.collect", (snap) => {
+      if (!snap || typeof snap !== "object") return snap;
+      snap.plugins = snap.plugins || {};
+      snap.plugins[ctx.pluginId] = { drawLines, drawBoxes, excludeWeekends, sessions };
+      return snap;
+    }));
+    track(ctx.on("session.restore", (snap) => {
+      const saved = snap && snap.plugins && snap.plugins[ctx.pluginId];
+      if (!saved || typeof saved !== "object") return;
+      if (typeof saved.drawLines === "boolean") drawLines = saved.drawLines;
+      if (typeof saved.drawBoxes === "boolean") drawBoxes = saved.drawBoxes;
+      if (typeof saved.excludeWeekends === "boolean") excludeWeekends = saved.excludeWeekends;
+      if (Array.isArray(saved.sessions) && saved.sessions.length > 0) sessions = saved.sessions;
+      persist();
+      lastDayKey = null;
+      renderSettings();
+      const st = ctx.replay.state();
+      updateAt(st ? st.utc_sec : 0);
+    }));
     track(ctx.on("timezone.changed", () => {
       lastDayKey = null;
       const snap = ctx.replay.state();

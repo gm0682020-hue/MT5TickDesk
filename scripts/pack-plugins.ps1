@@ -24,7 +24,8 @@ Get-ChildItem -Path $PluginsRoot -Directory | Sort-Object Name | ForEach-Object 
     $outPath = Join-Path $OutDir $pkgName
     if (Test-Path $outPath) { Remove-Item -Force $outPath }
 
-    # Write ZIP with POSIX '/' separators and exclude external descriptor JSON so SHA-256 is deterministic
+    # Write ZIP with POSIX '/' separators, deterministic timestamp, skipping dotfiles and external descriptor JSON
+    $fixedTime = [System.DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero)
     $fs = [System.IO.File]::Open($outPath, [System.IO.FileMode]::Create)
     try {
         $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
@@ -33,7 +34,9 @@ Get-ChildItem -Path $PluginsRoot -Directory | Sort-Object Name | ForEach-Object 
             Get-ChildItem -Path $pdir -Recurse -File | Sort-Object FullName | ForEach-Object {
                 if ($_.Name -eq "mt5tickdesk-plugin.json") { return }
                 $rel = $_.FullName.Substring($rootPrefixLen).Replace('\', '/')
+                if ($rel.Split('/') | Where-Object { $_.StartsWith('.') }) { return }
                 $entry = $zip.CreateEntry($rel, [System.IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = $fixedTime
                 $inStream = [System.IO.File]::OpenRead($_.FullName)
                 $outStream = $entry.Open()
                 try { $inStream.CopyTo($outStream) } finally { $outStream.Dispose(); $inStream.Dispose() }
@@ -48,18 +51,9 @@ Get-ChildItem -Path $PluginsRoot -Directory | Sort-Object Name | ForEach-Object 
     $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $sums.Add("$hash  $pkgName")
 
-    $descPath = Join-Path $pdir "mt5tickdesk-plugin.json"
-    if (Test-Path $descPath) {
-        $desc = Get-Content -Path $descPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $desc.version = $m.version
-        $desc.sha256 = $hash
-        $json = $desc | ConvertTo-Json -Depth 10
-        [System.IO.File]::WriteAllText($descPath, $json + "`n", $utf8NoBom)
-    }
-
     Write-Host "Packed $pkgName ($hash)"
 }
 
-$sumsPath = Join-Path $OutDir "SHA256SUMS.txt"
+$sumsPath = Join-Path $OutDir "PLUGIN-SHA256SUMS.txt"
 [System.IO.File]::WriteAllText($sumsPath, (($sums -join "`n") + "`n"), $utf8NoBom)
-Write-Host "Wrote $($sums.Count) .mtdplug packages + SHA256SUMS.txt -> $OutDir"
+Write-Host "Wrote $($sums.Count) .mtdplug packages + PLUGIN-SHA256SUMS.txt -> $OutDir"

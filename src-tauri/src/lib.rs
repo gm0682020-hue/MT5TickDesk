@@ -59,7 +59,7 @@ pub fn run() {
             }
 
             let state = ctx.app_handle().state::<AppState>();
-            let dir_opt = state.shared.plugin_dirs.lock().unwrap().get(plugin_id).cloned();
+            let dir_opt = state.shared.plugin_dirs.lock().unwrap_or_else(|e| e.into_inner()).get(plugin_id).cloned();
             let Some(dir) = dir_opt else {
                 state.shared.logger.warn(
                     "ui",
@@ -138,7 +138,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let state = app.state::<AppState>();
-            *state.shared.app_handle.lock().unwrap() = Some(handle.clone());
+            *state.shared.app_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
             state
                 .shared
                 .set_emitter(Arc::new(TauriEventEmitter::new(handle.clone())));
@@ -180,7 +180,7 @@ pub fn run() {
                             Ok(capslock_hook::HookKeyEvent::CapsLock) => {
                                 let st = caps_handle.state::<AppState>();
                                 let cmd_opt = {
-                                    let cache = st.shared.hotkeys_cache.lock().unwrap();
+                                    let cache = st.shared.hotkeys_cache.lock().unwrap_or_else(|e| e.into_inner());
                                     cache
                                         .iter()
                                         .find(|b| {
@@ -246,13 +246,13 @@ pub fn run() {
                 let _ = state.sync_hotkeys();
             }
             {
-                let lang = state.shared.settings.lock().unwrap().language.clone();
+                let lang = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).language.clone();
                 let mut dir = match lang.split('-').next().unwrap_or("en") {
                     "fa" | "ar" | "he" | "ur" => "rtl",
                     _ => "ltr",
                 };
-                let manifests = state.shared.manifests.lock().unwrap();
-                let disabled = state.shared.disabled_plugins.lock().unwrap();
+                let manifests = state.shared.manifests.lock().unwrap_or_else(|e| e.into_inner());
+                let disabled = state.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
                 for (pid, m) in manifests.iter() {
                     if disabled.contains(pid) {
                         continue;

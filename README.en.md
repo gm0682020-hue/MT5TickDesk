@@ -4,10 +4,10 @@
 
 [فارسی](./README.md) · **English**
 
-Free, offline, open-source **tick-by-tick chart replay & manual backtesting companion for MetaTrader 5**  
+Free, offline **tick-by-tick chart replay & manual backtesting companion for MetaTrader 5** *(source-available core + MIT open-source plugin ecosystem)*  
 A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports **standard `.ctf` tick files (same Soft4FX format)**
 
-[![Version](https://img.shields.io/badge/release-v3.0.0-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
+[![Version](https://img.shields.io/badge/release-v3.0.1-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/gm0682020-hue/MT5TickDesk/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/gm0682020-hue/MT5TickDesk/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-2563eb?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![Plugins](https://img.shields.io/badge/official%20plugins-15%20MIT-16a34a?style=flat-square)](#3-official-plugins-15-free-mit-plugins)
@@ -182,23 +182,29 @@ Generated installer: `target\release\bundle\nsis\MT5TickDesk_<version>_x64-setup
 
 ## Project Stats
 
-<sub>Measured live from `git ls-files`, excluding lockfiles and binaries (`307` files, `65,808` lines).</sub>
+<sub>Measured live from `git ls-files`, excluding lockfiles and binaries (`316` files, `77,796` lines).</sub>
 
 | Segment (Primary Language) | Description | Files | Lines | Share |
 |:---|:---|---:|---:|---:|
-| Desktop Shell (`Rust`) | `src-tauri/` — Tauri host, `Ed25519` updater & Event Trace | `24` | `18,874` | `28.7%` |
-| Plugin Kernel (`Rust`) | `crates/plugins/` — `rquickjs` sandbox & DI | `13` | `9,824` | `14.9%` |
-| 15 Official Plugins (`JS / SVG`) | `official-plugins/` — journal, trader, news, etc. | `125` | `9,669` | `14.7%` |
-| Desktop UI (`TS / React`) | `ui/` — wizard, Focus Bar & Plugin Manager | `27` | `8,660` | `13.2%` |
-| Core Replay (`Rust`) | `crates/core/` — `.ctf` reader & `5310` guard | `8` | `5,656` | `8.6%` |
-| MT5 Bridge (`MQL5`) | `mt5/` — `OrderSend = 0` EA, helper & oracle | `5` | `4,599` | `7.0%` |
-| Docs (`Markdown`) | `docs/` & root (EN + FA) | `73` | `3,846` | `5.8%` |
-| IPC Protocol (`Rust`) | `crates/bridge/` — `60B` codec & atomic mailbox | `5` | `2,476` | `3.8%` |
-| SDK & CI/CD (`MJS / YAML / SH`) | `schema/`, `template-plugin/` & workflows | `27` | `2,204` | `3.3%` |
-| **Total** | **Source + Docs + CI/CD** | **`307`** | **`65,808`** | **`100%`** |
+| Desktop Shell (`Rust`) | `src-tauri/` — Tauri host, `Ed25519` updater & Event Trace | `25` | `21,155` | `27.2%` |
+| 15 Official Plugins (`JS / SVG`) | `official-plugins/` — journal, trader, news, etc. | `125` | `12,489` | `16.1%` |
+| Plugin Kernel (`Rust`) | `crates/plugins/` — `rquickjs` sandbox & DI | `13` | `11,512` | `14.8%` |
+| Desktop UI (`TS / React`) | `ui/` — wizard, Focus Bar & Plugin Manager | `27` | `9,490` | `12.2%` |
+| Core Replay (`Rust`) | `crates/core/` — `.ctf` reader & `5310` guard | `7` | `6,503` | `8.4%` |
+| Docs (`Markdown`) | `docs/` & root (EN + FA) | `79` | `5,695` | `7.3%` |
+| MT5 Bridge (`MQL5`) | `mt5/` — `OrderSend = 0` EA, helper & oracle | `5` | `5,041` | `6.5%` |
+| SDK & CI/CD (`MJS / YAML / SH`) | `schema/`, `template-plugin/` & workflows | `30` | `3,098` | `4.0%` |
+| IPC Protocol (`Rust`) | `crates/bridge/` — `60B` codec & atomic mailbox | `5` | `2,813` | `3.6%` |
+| **Total** | **Source + Docs + CI/CD** | **`316`** | **`77,796`** | **`100%`** |
 
 | License ([NOTICE](./NOTICE)) | Scope | Files | Lines | Share |
 |:---|:---|---:|---:|---:|
-| **`PolyForm NC 1.0`** | Core, bridge, shell, UI & `mt5/` | `69` | `40,265` | `61.2%` |
-| **`MIT` & Docs / SDK** | Plugin kernel, 15 plugins, SDK & docs | `238` | `25,543` | `38.8%` |
-| **Total** | — | **`307`** | **`65,808`** | **`100%`** |
+| **`PolyForm NC 1.0`** | Core, bridge, shell, UI & `mt5/` | `74` | `45,847` | `58.9%` |
+| **`MIT` & Docs / SDK** | Plugin kernel, 15 plugins, SDK & docs | `242` | `31,949` | `41.1%` |
+| **Total** | — | **`316`** | **`77,796`** | **`100%`** |
+
+---
+
+## Author & Contact
+
+- **Telegram:** [@A_leff](https://t.me/A_leff) · `https://t.me/A_leff`

@@ -40,6 +40,8 @@ pub struct TickCursor {
     pub tz_mode: Option<String>,
     #[serde(default)]
     pub custom_tz_offset_minutes: Option<i16>,
+    #[serde(default)]
+    pub dst_overlap_offset_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -638,7 +640,10 @@ impl DataProvider for StitchedDataProvider {
             return Ok(count);
         }
 
-        let mut seen = std::collections::HashSet::<(u32, u16)>::new();
+        // Deduplicate overlapping boundary segments by full tick identity
+        // (unix_sec, bid_bits, ask_bits, flags) rather than (unix_sec, seq_in_sec),
+        // preventing silent tick loss or franken-spliced sequences on partial overlaps.
+        let mut seen = std::collections::HashSet::<(u32, u64, u64, u8)>::new();
         let mut tmp = Vec::new();
         for seg in matching {
             {
@@ -652,14 +657,14 @@ impl DataProvider for StitchedDataProvider {
                 self.round_ticks_in_place(&mut tmp);
             }
             for t in tmp.drain(..) {
-                if seen.insert((t.unix_sec, t.seq_in_sec)) {
+                if seen.insert((t.unix_sec, t.bid.to_bits(), t.ask.to_bits(), t.flags)) {
                     out.push(t);
                 }
             }
         }
         out.sort_by_key(|t| (t.unix_sec, t.seq_in_sec));
 
-        // Recompute count_in_sec after merging overlapping boundary segments
+        // Recompute sequential seq_in_sec and count_in_sec after merging overlapping segments
         let mut run_start = 0usize;
         while run_start < out.len() {
             let sec = out[run_start].unix_sec;
@@ -668,7 +673,8 @@ impl DataProvider for StitchedDataProvider {
                 run_end += 1;
             }
             let cnt = (run_end - run_start) as u32;
-            for item in &mut out[run_start..run_end] {
+            for (offset, item) in out[run_start..run_end].iter_mut().enumerate() {
+                item.seq_in_sec = offset.min(u16::MAX as usize) as u16;
                 item.count_in_sec = cnt;
             }
             run_start = run_end;

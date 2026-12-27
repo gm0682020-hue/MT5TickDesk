@@ -20,4 +20,7 @@
   --cr-sl-bg: rgba(244, 63, 94, 0.12);
   --cr-be: #FBBF24;
   --cr-be-bg: rgba(245, 158, 11, 0.12);
+  --cr-warning: #F59E0B;
+  --cr-info: #60A5FA;
+  --cr-focus-ring: rgba(148, 163, 184, 0.45);
 }

@@ -248,6 +248,12 @@ declare global {
     width?: number;
     height?: number;
     align?: "left" | "right";
+    /** Temporarily hides screen-space HUD overlays during capture. */
+    hide_hud?: boolean;
+    /** Requests blind-mode masking for screenshot capture. */
+    blind_mask?: boolean;
+    /** Masks time/price axes during blind capture. */
+    mask_axes?: boolean;
   }
 
   export interface StitchSegmentDescriptor {
@@ -552,7 +558,7 @@ declare global {
 
   export interface NetApi {
     /**
-     * Requires `net:fetch` (default OFF; hosts may reject with `PermissionDenied` unless explicitly implemented/enabled).
+     * Requires `net:fetch` (disabled in the default offline desktop host; rejects with `PermissionDenied`).
      */
     fetch(url: string, opts?: unknown): unknown;
   }
@@ -566,6 +572,7 @@ declare global {
   }
 
   export interface MigrationsApi {
+    /** Requires `storage:own`. Persists the upgraded schema version in plugin storage. */
     onUpgrade(targetVersion: number, fn: (fromVersion: number, toVersion: number) => void): number;
   }
 
@@ -612,7 +619,7 @@ declare global {
      */
     checkIntercept<T = unknown>(guard: string, payload?: T): { allowed: boolean; reason?: string };
 
-    /** Registers a command handler for a manifest-contributed command ID. */
+    /** Requires `hotkey:register` (for manifest-contributed command IDs). Registers a command handler. */
     command(commandId: string, handler: (args?: unknown) => void): Disposer;
     /** Shows a quiet toast notice in the shell. */
     notice(text: string): void;

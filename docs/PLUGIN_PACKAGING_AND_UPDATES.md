@@ -26,7 +26,7 @@ node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug
   "name": "My Plugin",
   "version": "1.0.0",
   "apiVersion": "2.1",
-  "minAppVersion": "2.1.0",
+  "minAppVersion": "3.0.0",
   "description": "What this plugin does.",
   "license": "MIT",
   "repository": "https://github.com/owner/repo/tree/main/plugin",
@@ -36,6 +36,10 @@ node scripts/release-artifacts.mjs pack-plugins dist-assets/mtdplug
   "sha256": "<64-hex-sha256>"
 }
 ```
+
+## Official Ed25519 Signed Releases vs. Community URL Installs
+- **Official releases (`registry.json` + `.mtdplug`):** Signed with **Ed25519** (`registry.json.sig` and `<plugin>-<ver>.mtdplug.sig`) and verified against the embedded public key in `src-tauri/tauri.conf.json` before extraction.
+- **Third-party GitHub URL installs:** Verified via 64-hex `SHA-256` + real archive `manifest.json` inspection and explicit user approval for any newly requested permissions.
 
 ## Transactional Atomic Update State Machine (Offline-Proof & Self-Cleaning)
 

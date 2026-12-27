@@ -486,6 +486,7 @@ impl Mailbox {
             };
             let mut event_opt: Option<IpcEvent> = None;
             let mut parse_err: Option<serde_json::Error> = None;
+            let mut vanished = false;
             for retry in 0..3 {
                 let raw = if retry == 0 {
                     bytes.clone()
@@ -493,7 +494,11 @@ impl Mailbox {
                     thread::sleep(Duration::from_millis(5 * retry as u64));
                     match read_bytes_if_present_with_retry(&path) {
                         Ok(Some(b)) => b,
-                        _ => break,
+                        Ok(None) => {
+                            vanished = true;
+                            break;
+                        }
+                        Err(_) => break,
                     }
                 };
                 match serde_json::from_slice::<IpcEvent>(&raw) {
@@ -503,6 +508,9 @@ impl Mailbox {
                     }
                     Err(e) => parse_err = Some(e),
                 }
+            }
+            if vanished {
+                continue;
             }
             let event: IpcEvent = match event_opt {
                 Some(ev) => ev,
@@ -564,10 +572,27 @@ impl Mailbox {
     pub fn read_heartbeat(&mut self) -> Result<Option<BridgeHeartbeat>> {
         let state_path = self.state_path();
         let mtime = fs::metadata(&state_path).ok().and_then(|m| m.modified().ok());
-        let Some(bytes) = read_bytes_if_present_with_retry(&state_path)? else {
-            return Ok(None);
+        let mut hb_opt: Option<(BridgeHeartbeat, Vec<u8>)> = None;
+        let mut last_err: Option<serde_json::Error> = None;
+        for retry in 0..3 {
+            if retry > 0 {
+                thread::sleep(Duration::from_millis(5 * retry as u64));
+            }
+            let Some(bytes) = read_bytes_if_present_with_retry(&state_path)? else {
+                return Ok(None);
+            };
+            match serde_json::from_slice::<BridgeHeartbeat>(&bytes) {
+                Ok(parsed) => {
+                    hb_opt = Some((parsed, bytes));
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let (hb, bytes): (BridgeHeartbeat, Vec<u8>) = match hb_opt {
+            Some(pair) => pair,
+            None => return Err(last_err.expect("heartbeat parse error recorded").into()),
         };
-        let hb: BridgeHeartbeat = serde_json::from_slice(&bytes)?;
         if hb.protocol != crate::IPC_PROTOCOL_VERSION {
             return Err(BridgeError::InvalidProtocolVersion {
                 expected: crate::IPC_PROTOCOL_VERSION,

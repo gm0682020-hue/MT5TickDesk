@@ -4,10 +4,10 @@
 
 **فارسی** · [English](./README.en.md)
 
-نرم‌افزار رایگان، آفلاین و متن‌باز برای **بک‌تست و ریپلی تیک‌به‌تیک چارت داخل خود MetaTrader 5**  
+نرم‌افزار رایگان و آفلاین برای **بک‌تست و ریپلی تیک‌به‌تیک چارت داخل خود MetaTrader 5** *(هسته با سورس در دسترس + اکوسیستم پلاگین متن‌باز MIT)*  
 جایگزین ساده، سریع و مدرن برای Soft4FX و MT5 Simulator — با پشتیبانی مستقیم از **فایل‌های استاندارد `.ctf` (همان دیتای Soft4FX)**
 
-[![Version](https://img.shields.io/badge/release-v3.0.0-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
+[![Version](https://img.shields.io/badge/release-v3.0.1-111827?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/gm0682020-hue/MT5TickDesk/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/gm0682020-hue/MT5TickDesk/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-2563eb?style=flat-square)](https://github.com/gm0682020-hue/MT5TickDesk/releases)
 [![Plugins](https://img.shields.io/badge/official%20plugins-15%20MIT-16a34a?style=flat-square)](#۳-پلاگین‌های-رسمی-۱۵-پلاگین-رایگان-با-لایسنس-mit)
@@ -221,25 +221,35 @@ Copy-Item "mt5\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5" "src-tauri\res
 
 ## آمار پروژه
 
-<sub>اندازه‌گیری زنده از `git ls-files` بدون `lockfile` و فایل‌های باینری (`307` فایل، `65,808` خط).</sub>
+<sub>اندازه‌گیری زنده از `git ls-files` بدون `lockfile` و فایل‌های باینری (`316` فایل، `77,796` خط).</sub>
 
 </div>
 
 | بخش (زبان اصلی) | توضیح | فایل | خط | سهم |
 |:---|:---|---:|---:|---:|
-| پوسته دسکتاپ (`Rust`) | `src-tauri/` — میزبان Tauri، آپدیتر `Ed25519` و Event Trace | `24` | `18,874` | `28.7%` |
-| هسته پلاگین (`Rust`) | `crates/plugins/` — سندباکس `rquickjs` و DI | `13` | `9,824` | `14.9%` |
-| ۱۵ پلاگین رسمی (`JS / SVG`) | `official-plugins/` — ژورنال، تریدر، اخبار و... | `125` | `9,669` | `14.7%` |
-| رابط کاربری (`TS / React`) | `ui/` — ویزارد، Focus Bar و مدیریت پلاگین | `27` | `8,660` | `13.2%` |
-| هسته ریپلی (`Rust`) | `crates/core/` — خواننده `.ctf` و محافظ `5310` | `8` | `5,656` | `8.6%` |
-| بریج MT5 (`MQL5`) | `mt5/` — اکسپرت `OrderSend = 0`، هلپر و اوراکل | `5` | `4,599` | `7.0%` |
-| مستندات (`Markdown`) | `docs/` و ریشه (فارسی و انگلیسی) | `73` | `3,846` | `5.8%` |
-| پروتکل IPC (`Rust`) | `crates/bridge/` — کدک `60B` و صف اتمیک | `5` | `2,476` | `3.8%` |
-| SDK و CI/CD (`MJS / YAML / SH`) | `schema/`، `template-plugin/` و ورک‌فلوها | `27` | `2,204` | `3.3%` |
-| **جمع کل** | **سورس + مستندات + CI/CD** | **`307`** | **`65,808`** | **`100%`** |
+| پوسته دسکتاپ (`Rust`) | `src-tauri/` — میزبان Tauri، آپدیتر `Ed25519` و Event Trace | `25` | `21,155` | `27.2%` |
+| ۱۵ پلاگین رسمی (`JS / SVG`) | `official-plugins/` — ژورنال، تریدر، اخبار و... | `125` | `12,489` | `16.1%` |
+| هسته پلاگین (`Rust`) | `crates/plugins/` — سندباکس `rquickjs` و DI | `13` | `11,512` | `14.8%` |
+| رابط کاربری (`TS / React`) | `ui/` — ویزارد، Focus Bar و مدیریت پلاگین | `27` | `9,490` | `12.2%` |
+| هسته ریپلی (`Rust`) | `crates/core/` — خواننده `.ctf` و محافظ `5310` | `7` | `6,503` | `8.4%` |
+| مستندات (`Markdown`) | `docs/` و ریشه (فارسی و انگلیسی) | `79` | `5,695` | `7.3%` |
+| بریج MT5 (`MQL5`) | `mt5/` — اکسپرت `OrderSend = 0`، هلپر و اوراکل | `5` | `5,041` | `6.5%` |
+| SDK و CI/CD (`MJS / YAML / SH`) | `schema/`، `template-plugin/` و ورک‌فلوها | `30` | `3,098` | `4.0%` |
+| پروتکل IPC (`Rust`) | `crates/bridge/` — کدک `60B` و صف اتمیک | `5` | `2,813` | `3.6%` |
+| **جمع کل** | **سورس + مستندات + CI/CD** | **`316`** | **`77,796`** | **`100%`** |
 
 | لایسنس ([NOTICE](./NOTICE)) | محدوده | فایل | خط | سهم |
 |:---|:---|---:|---:|---:|
-| **`PolyForm NC 1.0`** | هسته، پروتکل، پوسته، UI و `mt5/` | `69` | `40,265` | `61.2%` |
-| **`MIT` و مستندات / SDK** | هسته پلاگین، ۱۵ پلاگین، SDK و مستندات | `238` | `25,543` | `38.8%` |
-| **جمع کل** | — | **`307`** | **`65,808`** | **`100%`** |
+| **`PolyForm NC 1.0`** | هسته، پروتکل، پوسته، UI و `mt5/` | `74` | `45,847` | `58.9%` |
+| **`MIT` و مستندات / SDK** | هسته پلاگین، ۱۵ پلاگین، SDK و مستندات | `242` | `31,949` | `41.1%` |
+| **جمع کل** | — | **`316`** | **`77,796`** | **`100%`** |
+
+<div dir="rtl" align="right">
+
+---
+
+## سازنده و ارتباط
+
+- **تلگرام سازنده:** [@A_leff](https://t.me/A_leff) · `https://t.me/A_leff`
+
+</div>

@@ -37,6 +37,9 @@
     "Include summary statistics": "شامل کردن آمار خلاصه در خروجی",
     "Generate Report": "ساخت گزارش",
     "Trades": "معاملات",
-    "No trades recorded yet.": "هنوز معامله‌ای ثبت نشده است."
+    "No trades recorded yet.": "هنوز معامله‌ای ثبت نشده است.",
+    "0 trades": "۰ معامله",
+    "TP / SL / BE": "سود / ضرر / سر‌به‌سر",
+    "Include Summary Statistics &amp; Equity Curve": "شامل کردن آمار خلاصه و منحنی سرمایه"
   }
 }

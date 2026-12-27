@@ -398,6 +398,7 @@ impl ReplayEngine {
     }
 
     pub fn set_time_projector(&mut self, projector: Arc<dyn TimeProjector>) -> Result<(), ReplayError> {
+        let prev_last_ms = self.last_emitted_tick.as_ref().map(|t| t.chart_ms);
         let new_last_ms = if let Some(last) = &self.last_emitted_tick {
             let count_in_sec = self
                 .last_consumed_cursor
@@ -425,8 +426,13 @@ impl ReplayEngine {
         };
         self.projector = projector;
         if let (Some(ref mut last), Some(ms)) = (&mut self.last_emitted_tick, new_last_ms) {
+            if prev_last_ms.is_some_and(|prev| ms < prev) {
+                // Backward timezone shift invalidates MT5's g_last_time_msc watermark;
+                // bump symbol_epoch so the host rehydrates cleanly instead of hitting 5310.
+                self.symbol_epoch = self.symbol_epoch.saturating_add(1);
+            }
             last.chart_ms = ms;
-            self.monotonic_guard.restore(Some(ms));
+            self.monotonic_guard.restore_with_offset(Some(ms), 0);
         }
         Ok(())
     }
@@ -500,6 +506,7 @@ impl ReplayEngine {
             warmup_days: None,
             tz_mode: Some(self.projector.mode_id().to_string()),
             custom_tz_offset_minutes: None,
+            dst_overlap_offset_ms: 0,
         });
         Ok(())
     }
@@ -734,7 +741,7 @@ impl ReplayEngine {
                                     let gap_sec = next_raw.unix_sec as f64 - self.virtual_clock_sec;
                                     if gap_sec >= threshold as f64 {
                                         self.last_gap_skipped_sec = gap_sec.round().min(u32::MAX as f64) as u32;
-                                        self.virtual_clock_sec = next_raw.unix_sec as f64;
+                                        self.virtual_clock_sec = (tick_utc_ms as f64) / 1000.0;
                                         target_ms = tick_utc_ms;
                                     } else {
                                         break;
@@ -961,7 +968,10 @@ impl ReplayEngine {
                         break;
                     }
                     if let Some(last_emitted) = chunk.last() {
-                        let next_ms = self.projected_guarded_preview_ms(&next_raw)?;
+                        let next_ms = match self.projected_guarded_preview_ms(&next_raw) {
+                            Ok(ms) => ms,
+                            Err(_) => break,
+                        };
                         if next_ms != last_emitted.chart_ms {
                             break;
                         }
@@ -1130,7 +1140,18 @@ impl ReplayEngine {
                         break;
                     }
                 };
-                let next_proj_ms = self.projected_guarded_preview_ms(&next_raw)?;
+                let next_proj_ms = match self.projected_guarded_preview_ms(&next_raw) {
+                    Ok(ms) => ms,
+                    Err(e) => {
+                        if batches.is_empty() && current_chunk.is_empty() {
+                            self.restore_rollback_checkpoint(checkpoint);
+                            self.state = prev_state;
+                            return Err(e);
+                        }
+                        self.halt(e.to_string());
+                        break;
+                    }
+                };
                 let next_bar_idx = bar_index(next_proj_ms.div_euclid(1000), tf);
                 if next_bar_idx > target_bar_idx {
                     break;
@@ -1180,7 +1201,18 @@ impl ReplayEngine {
                     }
                 };
                 if let Some(cd) = chunk_day {
-                    let next_proj_ms = self.projected_guarded_preview_ms(&next_raw)?;
+                    let next_proj_ms = match self.projected_guarded_preview_ms(&next_raw) {
+                        Ok(ms) => ms,
+                        Err(e) => {
+                            if batches.is_empty() && current_chunk.is_empty() {
+                                self.restore_rollback_checkpoint(checkpoint);
+                                self.state = prev_state;
+                                return Err(e);
+                            }
+                            self.halt(e.to_string());
+                            break;
+                        }
+                    };
                     let same_ms_run = current_chunk
                         .last()
                         .is_some_and(|last| last.chart_ms == next_proj_ms);
@@ -1348,7 +1380,18 @@ impl ReplayEngine {
                 break;
             }
             if let Some(cd) = chunk_day {
-                let next_proj_ms = self.projected_guarded_preview_ms(&peek)?;
+                let next_proj_ms = match self.projected_guarded_preview_ms(&peek) {
+                    Ok(ms) => ms,
+                    Err(e) => {
+                        if batches.is_empty() && current_chunk.is_empty() {
+                            self.restore_rollback_checkpoint(checkpoint);
+                            self.state = prev_state;
+                            return Err(e);
+                        }
+                        self.halt(e.to_string());
+                        break;
+                    }
+                };
                 let same_ms_run = current_chunk
                     .last()
                     .is_some_and(|last| last.chart_ms == next_proj_ms);
@@ -1518,6 +1561,7 @@ impl ReplayEngine {
             warmup_days: None,
             tz_mode: Some(self.projector.mode_id().to_string()),
             custom_tz_offset_minutes: None,
+            dst_overlap_offset_ms: 0,
         });
         self.state = ReplayState::Jumping;
         self.stream_job = Some(StreamJob {
@@ -1582,7 +1626,13 @@ impl ReplayEngine {
                 }
             }
             if chunk.len() >= cap {
-                let next_proj_ms = self.projected_guarded_preview_ms(&peek)?;
+                let next_proj_ms = match self.projected_guarded_preview_ms(&peek) {
+                    Ok(ms) => ms,
+                    Err(e) => {
+                        self.halt(e.to_string());
+                        return Err(e);
+                    }
+                };
                 let same_ms_run = chunk
                     .last()
                     .is_some_and(|last| last.chart_ms == next_proj_ms);
@@ -1664,6 +1714,7 @@ impl ReplayEngine {
             warmup_days: None,
             tz_mode: Some(self.projector.mode_id().to_string()),
             custom_tz_offset_minutes: None,
+            dst_overlap_offset_ms: self.monotonic_guard.overlap_offset_ms,
         })
     }
 
@@ -1688,6 +1739,7 @@ impl ReplayEngine {
             warmup_days: None,
             tz_mode: Some(self.projector.mode_id().to_string()),
             custom_tz_offset_minutes: None,
+            dst_overlap_offset_ms: self.monotonic_guard.overlap_offset_ms,
         })
     }
 
@@ -1786,7 +1838,8 @@ impl ReplayEngine {
                     prev_raw.count_in_sec,
                 )?,
             };
-            self.monotonic_guard.restore(Some(chart_ms));
+            let restored_offset = if same_tz { cursor.dst_overlap_offset_ms } else { 0 };
+            self.monotonic_guard.restore_with_offset(Some(chart_ms), restored_offset);
             self.last_emitted_tick = Some(EmittedTick {
                 utc_sec: prev_raw.unix_sec,
                 chart_ms,
@@ -1805,12 +1858,14 @@ impl ReplayEngine {
             };
         }
 
-        let at_eof = idx >= self.day_ticks.len()
-            && self
-                .current_day
-                .checked_add(1)
-                .map(|nd| provider.next_non_empty_day(nd).ok().flatten().is_none())
-                .unwrap_or(true);
+        let at_eof = if idx >= self.day_ticks.len() {
+            match self.current_day.checked_add(1) {
+                Some(nd) => provider.next_non_empty_day(nd)?.is_none(),
+                None => true,
+            }
+        } else {
+            false
+        };
         self.acked_cursor = self.sent_cursor();
 
         if self.state != ReplayState::Disconnected {
@@ -2076,6 +2131,7 @@ impl ReplayEngine {
                     warmup_days: None,
                     tz_mode: Some(self.projector.mode_id().to_string()),
                     custom_tz_offset_minutes: None,
+                    dst_overlap_offset_ms: self.monotonic_guard.overlap_offset_ms,
                 };
                 self.daily_snapshots.insert(self.current_day, start_cursor);
                 while self.daily_snapshots.len() > MAX_DAILY_SNAPSHOTS {
@@ -2119,14 +2175,26 @@ impl ReplayEngine {
         bulk: bool,
         start_cursor: TickCursor,
     ) -> TickBatch {
+        // Guard against MT5TickDesk.mq5 selecting CustomTicksReplace when a forward continuation
+        // batch starts at the exact same millisecond as the previously committed tick (e.g. across
+        // a day boundary or DST fall-back clamp). Using bulk=false forces CustomTicksAdd.
+        let effective_bulk = if bulk
+            && start_cursor
+                .last_emitted_ms
+                .is_some_and(|prev| ticks.first().is_some_and(|t| t.chart_ms <= prev))
+        {
+            false
+        } else {
+            bulk
+        };
         let batch_seq = self.next_batch_seq;
-        self.next_batch_seq += 1;
+        self.next_batch_seq = self.next_batch_seq.saturating_add(1);
         let tick_count = ticks.len();
         let end_cursor = self.sent_cursor_or_default();
         self.in_flight_meta.push_back(BatchCursorMeta {
             batch_seq,
             epoch: self.symbol_epoch,
-            bulk,
+            bulk: effective_bulk,
             tick_count,
             start_cursor,
             end_cursor,
@@ -2164,7 +2232,7 @@ impl ReplayEngine {
 
         TickBatch {
             batch_seq,
-            bulk,
+            bulk: effective_bulk,
             ticks,
         }
     }
@@ -2620,6 +2688,7 @@ mod tests {
             warmup_days: None,
             tz_mode: None,
             custom_tz_offset_minutes: None,
+            dst_overlap_offset_ms: 0,
         };
         let re = engine.rehydrate_to_cursor(&target_cur, 1).unwrap();
         let total_re: usize = re.iter().map(|b| b.ticks.len()).sum();

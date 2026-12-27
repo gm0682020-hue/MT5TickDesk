@@ -131,7 +131,7 @@ pub fn replay_scan_local_ctfs(
         roots.push(PathBuf::from(ed));
     }
     {
-        let s = state.shared.settings.lock().unwrap();
+        let s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref d) = s.last_ctf_dir.as_ref().filter(|x| !x.trim().is_empty()) {
             roots.push(PathBuf::from(d));
         }
@@ -218,7 +218,7 @@ pub async fn replay_start_simulation(
         .filter(|s| !s.trim().is_empty())
         .cloned();
     let resolved_off = custom_tz_offset_minutes.unwrap_or_else(|| {
-        shared.settings.lock().unwrap().custom_tz_offset_minutes
+        shared.settings.lock().unwrap_or_else(|e| e.into_inner()).custom_tz_offset_minutes
     });
     if let Some(ref tz) = resolved_tz {
         shared.apply_timezone(tz, resolved_off)?;
@@ -239,15 +239,15 @@ pub async fn replay_start_simulation(
     tauri::async_runtime::spawn_blocking(move || {
         // Refresh bridge heartbeat once before opening so we don't hit a stale initial Disconnected race!
         {
-            let mut mb_guard = shared.mailbox.lock().unwrap();
+            let mut mb_guard = shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mb) = mb_guard.as_mut() {
                 let _ = mb.read_heartbeat();
                 let st = mb.watchdog_status(crate::state::now_utc_ms());
-                *shared.last_bridge_status.lock().unwrap() = st;
+                *shared.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner()) = st;
             }
         }
         let snap = {
-            let _io_guard = shared.replay_io_lock.lock().unwrap();
+            let _io_guard = shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut snap = shared.open_ctf_file_unlocked(Path::new(&path))?;
             if snap.start_day > snap.end_day {
                 return Err("archive has invalid day bounds (start_day > end_day)".to_string());
@@ -258,7 +258,7 @@ pub async fn replay_start_simulation(
                 .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
             // Persist settings only AFTER archive opens and validates cleanly
             {
-                let mut s = shared.settings.lock().unwrap();
+                let mut s = shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.last_ctf_path = Some(path_for_settings.clone());
                 if let Some(parent) = Path::new(&path_for_settings).parent() {
                     let pstr = parent.to_string_lossy().to_string();
@@ -279,7 +279,7 @@ pub async fn replay_start_simulation(
             shared.save_app_settings();
 
             if should_create_session {
-                let mut ws = shared.workspace.lock().unwrap();
+                let mut ws = shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
                 let summary = ws.create_unique_session(
                     session_name.as_deref(),
                     &sym,
@@ -288,7 +288,7 @@ pub async fn replay_start_simulation(
                 let st = ws.status();
                 drop(ws);
                 shared.emit_json("workspace:changed", json!(st));
-                shared.pending_kernel_events.lock().unwrap().push_back((
+                shared.pending_kernel_events.lock().unwrap_or_else(|e| e.into_inner()).push_back((
                     "workspace.saveChanged".to_string(),
                     json!({ "activeSave": summary.name }),
                 ));
@@ -314,7 +314,7 @@ pub async fn replay_start_simulation(
                         .ok_or_else(|| format!("invalid target date '{date_str}'"))?;
                     // Bug #2 fix: compute chart-TZ midnight (NOT UTC midnight!) via TimeProjector::day_utc_bounds
                     let (target_utc, warmup_start_utc) = {
-                        let proj = shared.replay.lock().unwrap().projector();
+                        let proj = shared.replay.lock().unwrap_or_else(|e| e.into_inner()).projector();
                         let (t_start, _) = proj
                             .day_utc_bounds(target_date)
                             .map_err(|e| e.to_string())?;
@@ -325,10 +325,10 @@ pub async fn replay_start_simulation(
                         (t_start.max(0), w_start.max(i64::from(snap.start_day) * 86_400))
                     };
 
-                    let has_mb = shared.mailbox.lock().unwrap().is_some();
-                    let bridge_ok = *shared.last_bridge_status.lock().unwrap()
+                    let has_mb = shared.mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                    let bridge_ok = *shared.last_bridge_status.lock().unwrap_or_else(|e| e.into_inner())
                         == cleanreplay_bridge::BridgeStatus::Connected;
-                    let mut r = shared.replay.lock().unwrap();
+                    let mut r = shared.replay.lock().unwrap_or_else(|e| e.into_inner());
                     r.set_session_start_utc(Some(warmup_start_utc));
                     if !has_mb || bridge_ok {
                         let res = r
@@ -376,8 +376,7 @@ pub fn replay_open_chart(state: State<'_, AppState>, timeframe: String) -> Resul
     let sym = state
         .shared
         .replay
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .snapshot()
         .symbol
         .ok_or_else(|| "no active replay symbol".to_string())?;
@@ -416,7 +415,7 @@ pub fn app_settings_update(
 ) -> Result<crate::state::AppSettings, String> {
     let mut changed_lang: Option<(String, String)> = None;
     let updated = {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(lang) = patch.get("language").and_then(|v| v.as_str()) {
             let trimmed = lang.trim().to_ascii_lowercase();
             if cleanreplay_plugins::manifest::is_valid_locale_code(&trimmed) {
@@ -425,8 +424,8 @@ pub fn app_settings_update(
                     _ => "ltr",
                 };
                 // Lock order matches state.rs::plugin_summaries: manifests -> disabled_plugins
-                let manifests = state.shared.manifests.lock().unwrap();
-                let disabled = state.shared.disabled_plugins.lock().unwrap();
+                let manifests = state.shared.manifests.lock().unwrap_or_else(|e| e.into_inner());
+                let disabled = state.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner());
                 for (pid, m) in manifests.iter() {
                     if disabled.contains(pid) {
                         continue;
@@ -453,7 +452,7 @@ pub fn app_settings_update(
         }
         if let Some(v) = patch.get("dailySavesEnabled").and_then(|v| v.as_bool()) {
             s.daily_saves_enabled = v;
-            state.shared.replay.lock().unwrap().set_daily_saves_enabled(v);
+            state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).set_daily_saves_enabled(v);
         }
         if let Some(v) = patch.get("autoPauseEnabled").and_then(|v| v.as_bool()) {
             s.auto_pause_enabled = v;
@@ -515,7 +514,7 @@ pub fn replay_open_ctf(state: State<'_, AppState>, path: String) -> Result<Repla
 #[tauri::command]
 pub fn replay_play_pause(state: State<'_, AppState>) -> Result<ReplaySnapshot, String> {
     let snap = {
-        let mut r = state.shared.replay.lock().unwrap();
+        let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
         match r.state() {
             cleanreplay_core::ReplayState::Playing => r.pause(),
             _ => {
@@ -530,7 +529,7 @@ pub fn replay_play_pause(state: State<'_, AppState>) -> Result<ReplaySnapshot, S
                     );
                 }
                 r.play().map_err(|e| e.to_string())?;
-                *state.shared.last_auto_pause_bid.lock().unwrap() = r.snapshot().bid;
+                *state.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = r.snapshot().bid;
             }
         }
         r.snapshot()
@@ -556,14 +555,14 @@ pub fn replay_step(
             "Playback is halted on a failed MT5 batch. Retry or reset before stepping.".to_string(),
         );
     }
-    let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap().bar_step_at_end);
+    let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).bar_step_at_end);
     if bars == Some(0) || (bars.is_none() && ticks == Some(0)) {
-        return Ok(state.shared.replay.lock().unwrap().snapshot());
+        return Ok(state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot());
     }
     let snap = {
-        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (batches, snap) = {
-            let mut r = state.shared.replay.lock().unwrap();
+            let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             let batches = if let Some(b) = bars {
                 r.step_bars_mode(b, tf_seconds.unwrap_or(60), at_bar_end)
                     .map_err(|e| e.to_string())?
@@ -598,7 +597,7 @@ pub fn replay_step(
 #[tauri::command]
 pub fn replay_set_speed(state: State<'_, AppState>, speed: f64) -> Result<ReplaySnapshot, String> {
     let snap = {
-        let mut r = state.shared.replay.lock().unwrap();
+        let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
         r.set_speed(speed).map_err(|e| e.to_string())?;
         r.snapshot()
     };
@@ -618,7 +617,7 @@ pub fn replay_set_speed_mode(
         other => return Err(format!("invalid speed mode: '{other}' (expected 'time' or 'ticks')")),
     };
     let snap = {
-        let mut r = state.shared.replay.lock().unwrap();
+        let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
         r.set_speed_mode(speed_mode).map_err(|e| e.to_string())?;
         r.snapshot()
     };
@@ -639,7 +638,7 @@ pub fn replay_seek_utc(
     };
 
     let (from_utc_sec, symbol) = {
-        let r = state.shared.replay.lock().unwrap();
+        let r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
         let snap = r.snapshot();
         (snap.utc_sec, snap.symbol)
     };
@@ -659,24 +658,24 @@ pub fn replay_seek_utc(
         return Err(reason);
     }
 
-    let warmup_days = state.shared.settings.lock().unwrap().last_warmup_days.min(60);
+    let warmup_days = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
     let snap = {
-        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let res = {
-            let mut r = state.shared.replay.lock().unwrap();
+            let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
                 .map_err(|e| e.to_string())?
         };
-        let snap = state.shared.replay.lock().unwrap().snapshot();
-        *state.shared.pending_tick_extremes.lock().unwrap() = None;
-        *state.shared.last_auto_pause_bid.lock().unwrap() = None;
+        let snap = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        *state.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *state.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if res.requires_mt5_reset {
-            state.shared.outbox.lock().unwrap().clear();
+            state.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
             state
                 .shared
                 .outbox_halted
                 .store(false, std::sync::atomic::Ordering::Release);
-            *state.shared.last_outbox_error.lock().unwrap() = None;
+            *state.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
             state
                 .shared
                 .last_dispatched_ms
@@ -752,7 +751,7 @@ pub fn replay_seek_utc(
 
 #[tauri::command]
 pub fn replay_get_cursor(state: State<'_, AppState>) -> Option<TickCursor> {
-    state.shared.replay.lock().unwrap().get_cursor()
+    state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).get_cursor()
 }
 
 #[tauri::command]
@@ -760,35 +759,35 @@ pub fn replay_restore_cursor(
     state: State<'_, AppState>,
     cursor: TickCursor,
 ) -> Result<ReplaySnapshot, String> {
-    let warmup_days = state.shared.settings.lock().unwrap().last_warmup_days.min(60);
+    let warmup_days = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).last_warmup_days.min(60);
     let snap = {
-        let _io_guard = state.shared.replay_io_lock.lock().unwrap();
+        let _io_guard = state.shared.replay_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sym_digits = {
-            let mut r = state.shared.replay.lock().unwrap();
+            let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.restore_cursor(cursor.clone()).map_err(|e| e.to_string())?;
             let s = r.snapshot();
             (s.symbol, s.digits)
         };
         let (sym_opt, digits) = sym_digits;
-        state.shared.outbox.lock().unwrap().clear();
+        state.shared.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         state
             .shared
             .outbox_halted
             .store(false, std::sync::atomic::Ordering::Release);
-        *state.shared.last_outbox_error.lock().unwrap() = None;
-        *state.shared.last_auto_pause_bid.lock().unwrap() = None;
-        *state.shared.pending_tick_extremes.lock().unwrap() = None;
+        *state.shared.last_outbox_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *state.shared.last_auto_pause_bid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *state.shared.pending_tick_extremes.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(sym) = sym_opt {
             state.shared.notify_mt5_init_symbol(&sym, digits)?;
         }
         // Re-hydrate warmup bars up to exact restored cursor tick_in_day (zero mid-second shift)
         let reseed = {
-            let mut r = state.shared.replay.lock().unwrap();
+            let mut r = state.shared.replay.lock().unwrap_or_else(|e| e.into_inner());
             r.rehydrate_to_cursor(&cursor, warmup_days)
                 .map_err(|e| e.to_string())?
         };
         state.shared.dispatch_batches(&reseed)?;
-        state.shared.replay.lock().unwrap().snapshot()
+        state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
     };
     state
         .shared
@@ -809,7 +808,7 @@ pub fn replay_restore_cursor(
 
 #[tauri::command]
 pub fn replay_snapshot(state: State<'_, AppState>) -> ReplaySnapshot {
-    state.shared.replay.lock().unwrap().snapshot()
+    state.shared.replay.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
 }
 
 #[tauri::command]
@@ -824,7 +823,7 @@ pub fn window_set_mode(
     help_popover_open: Option<bool>,
     tooltip_popover_open: Option<bool>,
 ) -> Result<WindowModeResult, String> {
-    let mut prefs = state.window_prefs.lock().unwrap();
+    let mut prefs = state.window_prefs.lock().unwrap_or_else(|e| e.into_inner());
     let was_focus = matches!(
         prefs.mode,
         WindowMode::FocusBar | WindowMode::FocusBarWithDrawer
@@ -1013,7 +1012,7 @@ pub fn window_set_anchor(
     window: WebviewWindow,
     enabled: bool,
 ) -> AnchorResult {
-    let mut prefs = state.window_prefs.lock().unwrap();
+    let mut prefs = state.window_prefs.lock().unwrap_or_else(|e| e.into_inner());
     prefs.anchored = enabled;
     apply_window_anchor(&window, enabled)
 }
@@ -1024,7 +1023,7 @@ pub fn window_set_topmost(
     window: WebviewWindow,
     enabled: bool,
 ) -> Result<TopmostResult, String> {
-    let mut prefs = state.window_prefs.lock().unwrap();
+    let mut prefs = state.window_prefs.lock().unwrap_or_else(|e| e.into_inner());
     prefs.topmost = enabled;
     state
         .shared
@@ -1076,7 +1075,7 @@ pub fn plugin_toggle(
             .kernel
             .activate_plugin(&plugin_id)
             .map_err(|e| e.to_string())?;
-        state.shared.disabled_plugins.lock().unwrap().remove(&plugin_id);
+        state.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner()).remove(&plugin_id);
     } else {
         if plugin_id == "quick-journal" {
             state
@@ -1092,15 +1091,13 @@ pub fn plugin_toggle(
         state
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .insert(plugin_id.clone());
         // Guarantee orphan MT5 chart objects/scenes are cleared when plugin disables
         state
             .shared
             .plugin_scene_generations
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(&plugin_id);
         let _ = state.shared.send_ipc_command(
             cleanreplay_bridge::IpcAction::ClearNamespace,
@@ -1131,17 +1128,17 @@ pub fn plugin_reload(
     let report = res.map_err(|e| e.to_string())?;
     // Sync disabled_plugins with kernel state and re-push active telemetry/scenes after reload
     if report.state == cleanreplay_plugins::lifecycle::PluginState::Active {
-        state.shared.disabled_plugins.lock().unwrap().remove(&plugin_id);
+        state.shared.disabled_plugins.lock().unwrap_or_else(|e| e.into_inner()).remove(&plugin_id);
         state.shared.save_disabled_set();
         state.shared.plugin_sync_dirty.store(true, std::sync::atomic::Ordering::Release);
         state.repush_cached_scenes();
-        if let Some(acc) = state.shared.last_account_info.lock().unwrap().clone() {
+        if let Some(acc) = state.shared.last_account_info.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             state.kernel.emit_action("account.infoUpdated", &acc);
         }
-        if let Some(spec) = state.shared.last_symbol_spec.lock().unwrap().clone() {
+        if let Some(spec) = state.shared.last_symbol_spec.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             state.kernel.emit_action("symbol.specUpdated", &spec);
         }
-        if let Some(vp) = state.shared.last_viewport.lock().unwrap().clone() {
+        if let Some(vp) = state.shared.last_viewport.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             state.kernel.emit_action("chart.viewportChanged", &vp);
         }
     }
@@ -1203,8 +1200,7 @@ pub fn plugin_install(
         state
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(&manifest.id);
     }
     state.shared.save_disabled_set();
@@ -1238,20 +1234,17 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
     state
         .shared
         .plugin_scene_generations
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .remove(&plugin_id);
     state
         .shared
         .plugin_scene_cache
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .remove(&plugin_id);
     state
         .shared
         .widgets
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .retain(|(pid, _), _| pid != &plugin_id);
     let _ = state.shared.send_ipc_command(
         cleanreplay_bridge::IpcAction::ClearNamespace,
@@ -1279,8 +1272,7 @@ pub fn plugin_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result
         state
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(&plugin_id);
     }
     state.shared.save_disabled_set();
@@ -1342,7 +1334,7 @@ pub fn plugin_iframe_asset(
     entry: String,
 ) -> Result<String, String> {
     let dir = {
-        let map = state.shared.plugin_dirs.lock().unwrap();
+        let map = state.shared.plugin_dirs.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&plugin_id)
             .cloned()
             .ok_or_else(|| format!("plugin '{plugin_id}' directory not found"))?
@@ -1357,7 +1349,7 @@ pub fn fs_pick_open(
     filters: Option<Vec<FileFilterSpec>>,
     title: Option<String>,
 ) -> Option<PickedPathDto> {
-    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let dialog = state.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let f = filters.unwrap_or_default();
     let path = dialog.pick_open(title.as_deref(), &f)?;
     let name = path
@@ -1381,7 +1373,7 @@ pub fn fs_pick_save(
     filters: Option<Vec<FileFilterSpec>>,
     title: Option<String>,
 ) -> Option<PickedPathDto> {
-    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let dialog = state.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let f = filters.unwrap_or_default();
     let path = dialog.pick_save(title.as_deref(), default_name.as_deref(), &f)?;
     let name = path
@@ -1400,7 +1392,7 @@ pub fn fs_pick_save(
 
 #[tauri::command]
 pub fn app_settings_get(state: State<'_, AppState>) -> AppSettings {
-    state.shared.settings.lock().unwrap().clone()
+    state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[tauri::command]
@@ -1484,7 +1476,7 @@ pub fn logs_open_dir(state: State<'_, AppState>) -> Result<String, String> {
 pub fn trace_set_full_mode(state: State<'_, AppState>, enabled: bool) -> bool {
     state.shared.logger.set_record_full_trace(enabled);
     {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.record_full_trace = enabled;
     }
     state.shared.save_app_settings();
@@ -1501,7 +1493,7 @@ pub fn trace_export_diagnostic_zip(
     state: State<'_, AppState>,
     include_trades: Option<bool>,
 ) -> Result<Option<String>, String> {
-    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let dialog = state.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(out_path) = dialog.pick_save(
         Some("Export Diagnostic Zip"),
         Some("mt5tickdesk-diagnostics.zip"),
@@ -1515,7 +1507,7 @@ pub fn trace_export_diagnostic_zip(
     let mt5_log = state.shared.mt5_bridge_log_path();
     let gov = state.kernel.memory_governor_report(0);
     let bridge = state.shared.bridge_status_dto();
-    let ws = state.shared.workspace.lock().unwrap().status();
+    let ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     let meta = json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
@@ -1533,8 +1525,7 @@ pub fn trace_export_diagnostic_zip(
             if let Ok(Some(bytes)) = state
                 .shared
                 .workspace
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(|e| e.into_inner())
                 .read_save_file("journal.json")
             {
                 t = serde_json::from_slice(&bytes).ok();
@@ -1569,7 +1560,7 @@ pub fn input_focus_set(state: State<'_, AppState>, focused: bool) {
 
 #[tauri::command]
 pub fn hotkey_list_dynamic(state: State<'_, AppState>) -> Vec<crate::state::DynamicHotkeyEntry> {
-    let hk = state.shared.dynamic_hotkeys.lock().unwrap();
+    let hk = state.shared.dynamic_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
     let mut list: Vec<crate::state::DynamicHotkeyEntry> = hk.values().cloned().collect();
     list.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.action_id.cmp(&b.action_id)));
     list
@@ -1611,7 +1602,7 @@ pub fn dock_toast_hide(app: tauri::AppHandle, state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn workspace_status(state: State<'_, AppState>) -> WorkspaceStatusDto {
-    state.shared.workspace.lock().unwrap().status()
+    state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status()
 }
 
 #[tauri::command]
@@ -1622,12 +1613,12 @@ pub fn workspace_set_root(
     let pb = PathBuf::from(&root_path);
     fs::create_dir_all(&pb).map_err(|e| e.to_string())?;
     let status = {
-        let mut ws = state.shared.workspace.lock().unwrap();
+        let mut ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
         ws.set_root(pb);
         ws.status()
     };
     {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.workspace_root = Some(root_path);
     }
     state.shared.save_app_settings();
@@ -1642,12 +1633,12 @@ pub fn workspace_set_auto_save(
     keep_backups: usize,
 ) -> WorkspaceStatusDto {
     let status = {
-        let mut ws = state.shared.workspace.lock().unwrap();
+        let mut ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
         ws.set_auto_save(interval_sec, keep_backups);
         ws.status()
     };
     {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.auto_save_interval_sec = status.auto_save_interval_sec;
         s.keep_backups = status.keep_backups;
     }
@@ -1664,10 +1655,9 @@ pub fn workspace_create_save(
     let summary = state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .create_save(&name, template_name.as_deref())?;
-    let status = state.shared.workspace.lock().unwrap().status();
+    let status = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     state.shared.emit_json("workspace:changed", json!(status));
     state.kernel.emit_action("workspace.saveChanged", &json!(summary));
     Ok(summary)
@@ -1678,8 +1668,8 @@ pub fn workspace_switch_save(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<WorkspaceSaveSummary, String> {
-    let summary = state.shared.workspace.lock().unwrap().switch_save(&name)?;
-    let status = state.shared.workspace.lock().unwrap().status();
+    let summary = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).switch_save(&name)?;
+    let status = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     state.shared.emit_json("workspace:changed", json!(status));
     state.kernel.emit_action("workspace.saveChanged", &json!(summary));
     Ok(summary)
@@ -1694,10 +1684,9 @@ pub fn workspace_rename_save(
     let summary = state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .rename_save(&old_name, &new_name)?;
-    let status = state.shared.workspace.lock().unwrap().status();
+    let status = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     state.shared.emit_json("workspace:changed", json!(status));
     Ok(summary)
 }
@@ -1711,10 +1700,9 @@ pub fn workspace_delete_save(
     let archived = state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .delete_save(&name, delete_snapshots)?;
-    let status = state.shared.workspace.lock().unwrap().status();
+    let status = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     state.shared.emit_json("workspace:changed", json!(status));
     state.shared.logger.log(
         "INFO",
@@ -1734,7 +1722,7 @@ pub fn workspace_open_save_dir(
     name: Option<String>,
 ) -> Result<String, String> {
     let dir = {
-        let ws = state.shared.workspace.lock().unwrap();
+        let ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
         match name.as_deref() {
             Some(n) => ws.save_dir(n)?,
             None => ws.root.clone(),
@@ -1761,17 +1749,16 @@ pub fn workspace_save_template(
     let p = state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .save_template(&name, payload)?;
-    let status = state.shared.workspace.lock().unwrap().status();
+    let status = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).status();
     state.shared.emit_json("workspace:changed", json!(status));
     Ok(p.display().to_string())
 }
 
 #[tauri::command]
 pub fn workspace_checkpoint_now(state: State<'_, AppState>) -> Result<WorkspaceBackupEntry, String> {
-    let entry = state.shared.workspace.lock().unwrap().create_checkpoint(false)?;
+    let entry = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner()).create_checkpoint(false)?;
     state.shared.logger.span(
         "INFO",
         "workspace",
@@ -1794,8 +1781,7 @@ pub fn workspace_list_backups(
     state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .list_backups(name.as_deref())
 }
 
@@ -1805,7 +1791,7 @@ pub fn workspace_restore_backup(
     backup_id: String,
 ) -> Result<(), String> {
     let plugins_map = {
-        let ws = state.shared.workspace.lock().unwrap();
+        let ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
         ws.restore_backup(&backup_id)?;
         let _active = ws.status().active_save;
         let mut map = Value::Object(serde_json::Map::new());
@@ -1832,8 +1818,7 @@ pub fn workspace_list_snapshots(
     state
         .shared
         .workspace
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .list_snapshots(name.as_deref())
 }
 
@@ -1842,7 +1827,7 @@ pub fn save_plugins_config_get(
     state: State<'_, AppState>,
     name: Option<String>,
 ) -> Result<SavePluginsConfig, String> {
-    let ws = state.shared.workspace.lock().unwrap();
+    let ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
     if ws.active_save.is_none() && name.is_none() {
         return Ok(SavePluginsConfig::default());
     }
@@ -1856,11 +1841,11 @@ pub fn save_plugins_config_set(
     name: Option<String>,
 ) -> Result<(), String> {
     {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.dock_style_id = cfg.dock_style_id.clone();
     }
     state.shared.save_app_settings();
-    let ws = state.shared.workspace.lock().unwrap();
+    let ws = state.shared.workspace.lock().unwrap_or_else(|e| e.into_inner());
     if ws.active_save.is_some() || name.is_some() {
         ws.write_save_plugins_config(&cfg, name.as_deref())?;
     }
@@ -1889,8 +1874,7 @@ pub fn plugin_install_mtdplug(
     let is_pinned = state
         .shared
         .settings
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .pinned_plugins
         .iter()
         .any(|id| id == &candidate.id);
@@ -1903,8 +1887,7 @@ pub fn plugin_install_mtdplug(
     if let Some(existing) = state
         .shared
         .manifests
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .get(&candidate.id)
         .cloned()
     {
@@ -2027,8 +2010,7 @@ fn finalize_plugin_tx_after_init(
         state
             .shared
             .disabled_plugins
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(|e| e.into_inner())
             .remove(&manifest.id);
         state.shared.save_disabled_set();
     }
@@ -2055,7 +2037,7 @@ pub async fn plugin_preview_remote(
     pat_token: Option<String>,
 ) -> Result<RemoteInstallPreview, String> {
     let staging = state.shared.plugins_dir.join(".staging");
-    let manifests_copy = state.shared.manifests.lock().unwrap().clone();
+    let manifests_copy = state.shared.manifests.lock().unwrap_or_else(|e| e.into_inner()).clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (desc, source_url) = fetch_descriptor(&url, &staging, pat_token.as_deref())?;
         let pkg_url_raw = desc
@@ -2142,8 +2124,7 @@ pub async fn plugin_install_remote(
     let is_pinned = state
         .shared
         .settings
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .pinned_plugins
         .iter()
         .any(|id| id == &expected_id);
@@ -2159,8 +2140,7 @@ pub async fn plugin_install_remote(
     let installed_perms: std::collections::BTreeSet<String> = state
         .shared
         .manifests
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .get(&expected_id)
         .map(|m| m.permissions.iter().map(|p| p.as_str().to_string()).collect())
         .unwrap_or_default();
@@ -2252,8 +2232,7 @@ pub async fn plugin_icon_data_url(
     let icon_ref = state
         .shared
         .manifests
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .get(&plugin_id)
         .and_then(|m| m.icon.clone());
     let Some(icon_ref) = icon_ref else {
@@ -2262,8 +2241,7 @@ pub async fn plugin_icon_data_url(
     let pdir = state
         .shared
         .plugin_dirs
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .get(&plugin_id)
         .cloned();
     let Some(pdir) = pdir else {
@@ -2312,8 +2290,7 @@ pub fn plugin_asset_data_url(
     let pdir = state
         .shared
         .plugin_dirs
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .get(&plugin_id)
         .cloned()?;
     let safe_path = safe_join_relative(&pdir, &rel_path).ok()?;
@@ -2429,7 +2406,7 @@ pub async fn journal_window_toggle(
             let h_log = sz.map(|s| (s.height as f64 / scale).round() as i32).unwrap_or(344);
             let (raw_x, raw_y) = {
                 let pos = win.outer_position().ok();
-                let s = state.shared.settings.lock().unwrap();
+                let s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     s.journal_x.or_else(|| pos.map(|p| (p.x as f64 / scale).round() as i32)).unwrap_or(40),
                     s.journal_y.or_else(|| pos.map(|p| (p.y as f64 / scale).round() as i32)).unwrap_or(80),
@@ -2447,7 +2424,7 @@ pub async fn journal_window_toggle(
         } else {
             if let Ok(pos) = win.outer_position() {
                 let scale = win.scale_factor().unwrap_or(1.0);
-                let mut s = state.shared.settings.lock().unwrap();
+                let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.journal_x = Some((pos.x as f64 / scale).round() as i32);
                 s.journal_y = Some((pos.y as f64 / scale).round() as i32);
             }
@@ -2463,7 +2440,7 @@ pub async fn journal_window_toggle(
     }
 
     let (saved_x, saved_y, topmost, compact) = {
-        let s = state.shared.settings.lock().unwrap();
+        let s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.journal_x, s.journal_y, s.journal_topmost, s.journal_compact)
     };
 
@@ -2526,7 +2503,7 @@ pub async fn journal_window_toggle(
             let st = app_clone.state::<AppState>();
             if let Ok(pos) = win_clone.outer_position() {
                 let scale = win_clone.scale_factor().unwrap_or(1.0);
-                let mut s = st.shared.settings.lock().unwrap();
+                let mut s = st.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.journal_x = Some((pos.x as f64 / scale).round() as i32);
                 s.journal_y = Some((pos.y as f64 / scale).round() as i32);
             }
@@ -2548,7 +2525,7 @@ pub fn journal_window_set_topmost(
 ) -> Result<bool, String> {
     use tauri::Manager;
     {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.journal_topmost = enabled;
     }
     state.shared.save_app_settings();
@@ -2572,7 +2549,7 @@ pub fn journal_window_set_compact(
 ) -> Result<bool, String> {
     use tauri::Manager;
     let updated = {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.journal_compact = compact;
         s.clone()
     };
@@ -2647,7 +2624,7 @@ pub fn journal_window_set_compact(
 
 #[tauri::command]
 pub fn fs_pick_folder(state: State<'_, AppState>, title: Option<String>) -> Option<PickedPathDto> {
-    let dialog = state.shared.dialog.lock().unwrap().clone();
+    let dialog = state.shared.dialog.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let path = dialog.pick_folder(title.as_deref())?;
     let name = path
         .file_name()
@@ -2731,7 +2708,7 @@ pub fn plugin_set_pinned(
         return Err(format!("invalid plugin id '{plugin_id}'"));
     }
     let updated = {
-        let mut s = state.shared.settings.lock().unwrap();
+        let mut s = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.pinned_plugins.retain(|x| x != &plugin_id);
         if pinned {
             s.pinned_plugins.push(plugin_id);
@@ -2740,7 +2717,7 @@ pub fn plugin_set_pinned(
         s.pinned_plugins.clone()
     };
     state.shared.save_app_settings();
-    let full = state.shared.settings.lock().unwrap().clone();
+    let full = state.shared.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
     state.shared.emit_json("settings:changed", json!(full));
     Ok(updated)
 }
@@ -2752,8 +2729,7 @@ pub fn ea_sync_bundled(state: State<'_, AppState>) -> Result<crate::updater::EaS
     let ea_ver = state
         .shared
         .mailbox
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|mb| mb.last_heartbeat())
         .and_then(|hb| hb.ea_version.clone());

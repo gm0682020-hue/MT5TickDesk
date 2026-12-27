@@ -131,7 +131,7 @@ jobs:
   publish:
     name: Sign, Verify & Publish Release
     needs: [validate, build]
-    if: startsWith(github.ref, 'refs/tags/v') && success()
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && success()
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
