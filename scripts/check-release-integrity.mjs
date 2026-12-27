@@ -37,8 +37,10 @@ function readTextSmart(filePath) {
   return buf.toString('utf8');
 }
 
-function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+function sha256File(filePath, normalizeLf = false) {
+  let buf = fs.readFileSync(filePath);
+  if (normalizeLf) buf = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+  return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
 function stripMqlCommentsAndStrings(src) {
@@ -167,9 +169,9 @@ if (!fs.existsSync(buildManifestPath)) {
 } else {
   const bm = JSON.parse(fs.readFileSync(buildManifestPath, 'utf8'));
   if (bm.eaVersion !== expected) fail(`build-manifest.json eaVersion (${bm.eaVersion}) != ${expected}`);
-  if (bm.mq5Sha256 !== sha256File(eaMq5Path)) fail('build-manifest.json mq5Sha256 mismatch (recompile MT5TickDesk.ex5)');
+  if (bm.mq5Sha256 !== sha256File(eaMq5Path, true)) fail('build-manifest.json mq5Sha256 mismatch (recompile MT5TickDesk.ex5)');
   if (bm.ex5Sha256 !== sha256File(eaEx5Path)) fail('build-manifest.json ex5Sha256 mismatch');
-  if (bm.helperMq5Sha256 !== sha256File(helperMq5Path)) fail('build-manifest.json helperMq5Sha256 mismatch (recompile CleanReplayHelper.ex5)');
+  if (bm.helperMq5Sha256 !== sha256File(helperMq5Path, true)) fail('build-manifest.json helperMq5Sha256 mismatch (recompile CleanReplayHelper.ex5)');
   if (bm.helperEx5Sha256 !== sha256File(helperEx5Path)) fail('build-manifest.json helperEx5Sha256 mismatch');
 }
 

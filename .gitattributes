@@ -4,6 +4,8 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf
+*.mq5 text eol=lf
+*.mqh text eol=lf
 *.rs text eol=lf
 *.ts text eol=lf
 *.tsx text eol=lf
