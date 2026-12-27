@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Download,
   ExternalLink,
   FolderPlus,
   Github,
   PackagePlus,
+  Pin,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -13,12 +16,15 @@ import { trPluginMeta } from '../i18n';
 import { ipc } from '../ipc';
 import {
   HIGH_RISK_PERMISSIONS,
+  type AppUpdateInfo,
   type MemoryGovernorSnapshot,
+  type OfficialPluginUpdateItem,
   type PluginInspectorSnapshot,
   type PluginSummaryDto,
   type PluginSurfacePolicy,
   type RemoteInstallPreview,
   type SavePluginsConfig,
+  type UpdateStatusDto,
 } from '../types';
 import { formatBytesMb } from '../utils/time';
 
@@ -54,6 +60,13 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
     Object.fromEntries(coverDataCache.entries())
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto | null>(null);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [pluginUpdates, setPluginUpdates] = useState<OfficialPluginUpdateItem[]>([]);
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
+  const [autoUpdateOfficial, setAutoUpdateOfficial] = useState(true);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
 
   // GitHub URL / .mtdplug remote installer modal state
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
@@ -85,14 +98,21 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
 
   const fetchInspector = async () => {
     try {
-      const [list, gov, cfg] = await Promise.all([
+      const [list, gov, cfg, updSt, appSet] = await Promise.all([
         ipc.pluginInspector(),
         ipc.memoryGovernorGet(),
         ipc.savePluginsConfigGet(),
+        ipc.appUpdateStatus().catch(() => null),
+        ipc.appSettingsGet().catch(() => null),
       ]);
       setInspectors(list);
       setGovernor(gov);
       setSaveCfg(cfg);
+      if (updSt) setUpdateStatus(updSt);
+      if (appSet) {
+        setAutoUpdateOfficial(appSet.autoUpdateOfficialPlugins ?? true);
+        setPinnedIds(new Set(appSet.pinnedPlugins ?? []));
+      }
     } catch {
       // ignore transient errors
     }
@@ -202,6 +222,114 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
       await fetchInspector();
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleCheckAllUpdates = async () => {
+    setCheckingUpdates(true);
+    setStatusMsg(null);
+    try {
+      const [appInfo, plgList, updSt] = await Promise.all([
+        ipc.appCheckUpdate().catch((e: unknown) => {
+          setStatusMsg(`App update check failed: ${String(e)}`);
+          return null;
+        }),
+        ipc.pluginsCheckOfficialUpdates().catch(() => []),
+        ipc.appUpdateStatus().catch(() => null),
+      ]);
+      if (appInfo) setAppUpdateInfo(appInfo);
+      setPluginUpdates(plgList);
+      if (updSt) setUpdateStatus(updSt);
+      if (appInfo && !appInfo.available && plgList.length === 0) {
+        setStatusMsg(
+          lang === 'fa' ? 'همه چیز به‌روز است.' : 'App and official plugins are up to date.'
+        );
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleInstallAppUpdate = async () => {
+    setApplyingUpdate(true);
+    setStatusMsg(null);
+    try {
+      await ipc.appInstallUpdate();
+    } catch (err) {
+      setStatusMsg(`Update failed: ${String(err)}`);
+      const st = await ipc.appUpdateStatus().catch(() => null);
+      if (st) setUpdateStatus(st);
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleRollbackUpdate = async () => {
+    setApplyingUpdate(true);
+    try {
+      const bak = await ipc.appRollbackUpdate();
+      setStatusMsg(
+        lang === 'fa'
+          ? `بازگشت به نسخه v${bak.version} انجام شد. متاتریدر ۵ را ببندید و باز کنید.`
+          : `Rolled back to v${bak.version}. Close and reopen MetaTrader 5.`
+      );
+      await onRefreshPlugins();
+      await fetchInspector();
+    } catch (err) {
+      setStatusMsg(`Rollback failed: ${String(err)}`);
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleUpdateOfficialPlugins = async (ids?: string[]) => {
+    setApplyingUpdate(true);
+    setStatusMsg(null);
+    try {
+      const updated = await ipc.pluginsUpdateOfficial(ids);
+      setStatusMsg(
+        updated.length > 0
+          ? lang === 'fa'
+            ? `${updated.length} پلاگین رسمی به‌روزرسانی شد.`
+            : `Updated ${updated.length} official plugin(s).`
+          : lang === 'fa'
+            ? 'پلاگینی برای آپدیت باقی نمانده است.'
+            : 'No eligible plugin updates to apply.'
+      );
+      setPluginUpdates(await ipc.pluginsCheckOfficialUpdates().catch(() => []));
+      await onRefreshPlugins();
+      await fetchInspector();
+    } catch (err) {
+      setStatusMsg(`Plugin update failed: ${String(err)}`);
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleTogglePin = async (pluginId: string) => {
+    const nextPinned = !pinnedIds.has(pluginId);
+    try {
+      const list = await ipc.pluginSetPinned(pluginId, nextPinned);
+      setPinnedIds(new Set(list));
+    } catch (err) {
+      setStatusMsg(`Pin failed: ${String(err)}`);
+    }
+  };
+
+  const handleSyncMt5Ea = async () => {
+    setApplyingUpdate(true);
+    try {
+      const res = await ipc.eaSyncBundled();
+      setStatusMsg(
+        lang === 'fa'
+          ? `اکسپرت v${res.appVersion} در ${res.updatedTerminals.length} ترمینال کپی شد؛ متاتریدر ۵ را ببندید و باز کنید.`
+          : `Synced MT5 EA v${res.appVersion} into ${res.updatedTerminals.length} terminal(s). Close and reopen MetaTrader 5.`
+      );
+      await fetchInspector();
+    } catch (err) {
+      setStatusMsg(`EA sync failed: ${String(err)}`);
+    } finally {
+      setApplyingUpdate(false);
     }
   };
 
@@ -357,7 +485,37 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <label className="inline-flex items-center gap-1 h-8 px-2 text-[11px] text-[var(--cr-muted)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoUpdateOfficial}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setAutoUpdateOfficial(v);
+                void ipc.appSettingsUpdate({ autoUpdateOfficialPlugins: v }).catch(() => {});
+              }}
+              className="accent-[var(--cr-primary)]"
+            />
+            <span>{lang === 'fa' ? 'آپدیت خودکار رسمی' : 'Auto-update official'}</span>
+          </label>
+          <button
+            type="button"
+            disabled={checkingUpdates || applyingUpdate}
+            onClick={() => void handleCheckAllUpdates()}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--cr-border)] hover:border-[var(--cr-border-hover)] bg-[var(--cr-surface)] text-xs font-medium text-[var(--cr-ink)] cursor-pointer disabled:opacity-50"
+          >
+            <Download size={13} />
+            <span>
+              {checkingUpdates
+                ? lang === 'fa'
+                  ? 'در حال بررسی...'
+                  : 'Checking...'
+                : lang === 'fa'
+                  ? 'بررسی آپدیت'
+                  : 'Check Updates'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => void handleInstallMtdplug()}
@@ -388,6 +546,98 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
           </button>
         </div>
       </div>
+
+      {(appUpdateInfo?.available ||
+        pluginUpdates.some((u) => !u.pinned) ||
+        updateStatus?.eaOutdated ||
+        updateStatus?.pendingUpdate?.lastError) && (
+        <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            {updateStatus?.pendingUpdate?.lastError && (
+              <span className="text-[var(--cr-sl)] font-medium">
+                {lang === 'fa'
+                  ? `آپدیت ناموفق بود: ${updateStatus.pendingUpdate.lastError}`
+                  : `Last update failed: ${updateStatus.pendingUpdate.lastError}`}
+              </span>
+            )}
+            {appUpdateInfo?.available && (
+              <span className="text-[var(--cr-ink)] font-medium">
+                {lang === 'fa'
+                  ? `نسخه جدید برنامه آماده است: v${appUpdateInfo.version}`
+                  : `App update available: v${appUpdateInfo.version} (current v${appUpdateInfo.currentVersion})`}
+              </span>
+            )}
+            {pluginUpdates.some((u) => !u.pinned) && (
+              <span className="text-[var(--cr-muted)]">
+                {lang === 'fa'
+                  ? `${pluginUpdates.filter((u) => !u.pinned).length} پلاگین رسمی آپدیت جدید دارند.`
+                  : `${pluginUpdates.filter((u) => !u.pinned).length} official plugin update(s) ready.`}
+              </span>
+            )}
+            {updateStatus?.eaOutdated && (
+              <span className="text-[var(--cr-be)]">
+                {lang === 'fa'
+                  ? `اکسپرت متاتریدر قدیمی است (v${updateStatus.eaVersion} → v${updateStatus.currentVersion}).`
+                  : `MT5 EA is outdated (v${updateStatus.eaVersion} → v${updateStatus.currentVersion}).`}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {appUpdateInfo?.available && (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => void handleInstallAppUpdate()}
+                className="h-7 px-2.5 rounded-md bg-[var(--cr-primary)] hover:bg-[var(--cr-primary-hover)] text-[var(--cr-primary-ink)] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {updateStatus?.pendingUpdate?.lastError
+                  ? lang === 'fa'
+                    ? 'تلاش دوباره'
+                    : 'Retry Update'
+                  : lang === 'fa'
+                    ? 'به‌روزرسانی برنامه'
+                    : 'Update App'}
+              </button>
+            )}
+            {pluginUpdates.some((u) => !u.pinned && !u.requiresApproval) && (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => void handleUpdateOfficialPlugins()}
+                className="h-7 px-2.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-ink)] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {lang === 'fa' ? 'آپدیت همه رسمی‌ها' : 'Update All Official'}
+              </button>
+            )}
+            {updateStatus?.eaOutdated && (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => void handleSyncMt5Ea()}
+                className="h-7 px-2.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-ink)] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {lang === 'fa' ? 'آپدیت اکسپرت' : 'Sync MT5 EA'}
+              </button>
+            )}
+            {updateStatus?.hasBackup && (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => void handleRollbackUpdate()}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] hover:border-[var(--cr-border-hover)] text-[var(--cr-muted)] hover:text-[var(--cr-ink)] cursor-pointer disabled:opacity-50"
+                title={
+                  lang === 'fa'
+                    ? `برگشت به نسخه v${updateStatus.latestBackupVersion}`
+                    : `Rollback to v${updateStatus.latestBackupVersion}`
+                }
+              >
+                <RotateCcw size={12} />
+                <span>{lang === 'fa' ? 'برگشت' : 'Rollback'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {statusMsg && (
         <div
@@ -480,8 +730,33 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                         >
                           {plugin.cssOnly ? 'CSS-Only' : plugin.state}
                         </span>
+                        {pluginUpdates.some((u) => u.id === plugin.id) && (
+                          <span className="text-[10px] font-semibold text-[var(--cr-tp)]">
+                            ↑ v{pluginUpdates.find((u) => u.id === plugin.id)?.availableVersion}
+                          </span>
+                        )}
                       </div>
                     </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePin(plugin.id)}
+                    title={
+                      pinnedIds.has(plugin.id)
+                        ? lang === 'fa'
+                          ? 'پین شده (آپدیت خودکار خاموش)'
+                          : 'Pinned (skip auto-update)'
+                        : lang === 'fa'
+                          ? 'پین کردن نسخه فعلی'
+                          : 'Pin current version'
+                    }
+                    className={`p-1 rounded-md cursor-pointer transition-colors ${
+                      pinnedIds.has(plugin.id)
+                        ? 'text-[var(--cr-primary)] bg-[var(--cr-surface-subtle)]'
+                        : 'text-[var(--cr-muted)] hover:text-[var(--cr-ink)]'
+                    }`}
+                  >
+                    <Pin size={12} />
                   </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">

@@ -483,6 +483,20 @@ pub fn app_settings_update(
         if let Some(v) = patch.get("journalCompact").and_then(|v| v.as_bool()) {
             s.journal_compact = v;
         }
+        if let Some(v) = patch.get("autoUpdateOfficialPlugins").and_then(|v| v.as_bool()) {
+            s.auto_update_official_plugins = v;
+        }
+        if let Some(v) = patch.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
+            s.auto_check_updates = v;
+        }
+        if let Some(arr) = patch.get("pinnedPlugins").and_then(|v| v.as_array()) {
+            s.pinned_plugins = arr
+                .iter()
+                .filter_map(|x| x.as_str())
+                .filter(|id| cleanreplay_plugins::manifest::is_valid_plugin_id(id))
+                .map(|id| id.to_string())
+                .collect();
+        }
         s.clone()
     };
     state.shared.save_app_settings();
@@ -2550,6 +2564,111 @@ pub fn fs_pick_folder(state: State<'_, AppState>, title: Option<String>) -> Opti
         token,
         path: path.display().to_string(),
         name,
+    })
+}
+
+#[tauri::command]
+pub fn app_update_status(state: State<'_, AppState>) -> crate::updater::UpdateStatusDto {
+    crate::updater::update_status(&state)
+}
+
+#[tauri::command]
+pub fn app_confirm_update_healthy(state: State<'_, AppState>) -> Result<(), String> {
+    crate::updater::clear_pending_update(&state.shared.config_dir);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn app_check_update(
+    app: tauri::AppHandle,
+) -> Result<crate::updater::AppUpdateInfo, String> {
+    crate::updater::check_app_update(app).await
+}
+
+#[tauri::command]
+pub async fn app_install_update(app: tauri::AppHandle) -> Result<(), String> {
+    crate::updater::install_app_update(app).await
+}
+
+#[tauri::command]
+pub fn app_rollback_update(
+    state: State<'_, AppState>,
+) -> Result<crate::updater::BackupSummary, String> {
+    crate::updater::rollback_last_update(&state)
+}
+
+#[tauri::command]
+pub async fn plugins_check_official_updates(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::updater::OfficialPluginUpdateItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let st = app.state::<AppState>();
+        crate::updater::check_official_plugin_updates(&st)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugins_update_official(
+    app: tauri::AppHandle,
+    plugin_ids: Option<Vec<String>>,
+    approved_new_perms_ids: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let st = app.state::<AppState>();
+        crate::updater::update_official_plugins(&st, plugin_ids, approved_new_perms_ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn plugin_set_pinned(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    pinned: bool,
+) -> Result<Vec<String>, String> {
+    if !cleanreplay_plugins::manifest::is_valid_plugin_id(&plugin_id) {
+        return Err(format!("invalid plugin id '{plugin_id}'"));
+    }
+    let updated = {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.pinned_plugins.retain(|x| x != &plugin_id);
+        if pinned {
+            s.pinned_plugins.push(plugin_id);
+            s.pinned_plugins.sort();
+        }
+        s.pinned_plugins.clone()
+    };
+    state.shared.save_app_settings();
+    let full = state.shared.settings.lock().unwrap().clone();
+    state.shared.emit_json("settings:changed", json!(full));
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn ea_sync_bundled(state: State<'_, AppState>) -> Result<crate::updater::EaSyncStatus, String> {
+    let cur_ver = env!("CARGO_PKG_VERSION").to_string();
+    let updated_terminals = crate::updater::sync_bundled_mt5_ex5(None)?;
+    let ea_ver = state
+        .shared
+        .mailbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|mb| mb.last_heartbeat())
+        .and_then(|hb| hb.ea_version.clone());
+    let outdated = ea_ver
+        .as_deref()
+        .is_some_and(|v| crate::updater::is_newer_version(&cur_ver, v));
+    Ok(crate::updater::EaSyncStatus {
+        app_version: cur_ver,
+        ea_version: ea_ver,
+        outdated,
+        updated_terminals,
     })
 }
 

@@ -1,16 +1,20 @@
 import type {
   AnchorState,
   AppSettings,
+  AppUpdateInfo,
+  BackupSummary,
   BridgeStatusDto,
   CtfProfileDto,
   DrawerLayout,
   DynamicHotkeyEntry,
+  EaSyncStatus,
   FileFilter,
   FocusWidgetEvent,
   IframeMessageEvent,
   JournalToastToken,
   LocalCtfEntry,
   MemoryGovernorSnapshot,
+  OfficialPluginUpdateItem,
   OutboxFailureInfo,
   PickedFileResult,
   PluginInspectorSnapshot,
@@ -26,6 +30,7 @@ import type {
   TickSnapshotEvent,
   ToastNoticeEvent,
   TraceSpan,
+  UpdateStatusDto,
   WindowMode,
   WindowModeState,
   WorkspaceBackupEntry,
@@ -583,6 +588,19 @@ export const ipc = {
     listenEvent<SavePluginsConfig>('plugins:visibility_changed', fn),
   listenOutboxError: (fn: (e: OutboxFailureInfo | null) => void) =>
     listenEvent<OutboxFailureInfo | null>('replay:outbox_error', fn),
+
+  appUpdateStatus: () => tauriInvoke<UpdateStatusDto>('app_update_status'),
+  appConfirmUpdateHealthy: () => tauriInvoke<null>('app_confirm_update_healthy'),
+  appCheckUpdate: () => tauriInvoke<AppUpdateInfo>('app_check_update'),
+  appInstallUpdate: () => tauriInvoke<null>('app_install_update'),
+  appRollbackUpdate: () => tauriInvoke<BackupSummary>('app_rollback_update'),
+  pluginsCheckOfficialUpdates: () =>
+    tauriInvoke<OfficialPluginUpdateItem[]>('plugins_check_official_updates'),
+  pluginsUpdateOfficial: (pluginIds?: string[], approvedNewPermsIds?: string[]) =>
+    tauriInvoke<string[]>('plugins_update_official', { pluginIds, approvedNewPermsIds }),
+  pluginSetPinned: (pluginId: string, pinned: boolean) =>
+    tauriInvoke<string[]>('plugin_set_pinned', { pluginId, pinned }),
+  eaSyncBundled: () => tauriInvoke<EaSyncStatus>('ea_sync_bundled'),
 
   emitLocalToast: (text: string) =>
     emitPreviewEvent('toast:notice', { pluginId: null, text } satisfies ToastNoticeEvent),

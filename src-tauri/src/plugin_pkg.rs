@@ -15,7 +15,53 @@ use zip::ZipArchive;
 pub const MAX_PACKAGE_BYTES: u64 = 20 * 1024 * 1024; // 20 MiB
 pub const MAX_ICON_BYTES: u64 = 1 * 1024 * 1024; // 1 MiB
 pub const MAX_ZIP_ENTRIES: usize = 1024;
+/// Ed25519 minisign public key shared by the main app updater and official `.mtdplug` bundles.
+pub const OFFICIAL_PLUGIN_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4MjU5QzJBMjMwMjJCNUMKUldSY0t3SWpLcHdsZUNQS1daVUw1aUNvYlRuMGt4QW1ONWZkL2JLVXAzWUlLWThqN0dEVlM0eFcK";
 const GITHUB_PAT_HOSTS: &[&str] = &["github.com", "api.github.com", "raw.githubusercontent.com"];
+
+fn decode_base64_str(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return Err("invalid base64 character in signature".to_string()),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Verifies a minisign Ed25519 signature (raw text OR Tauri base64 `.sig`) against `data`.
+pub fn verify_minisign_signature(data: &[u8], sig_raw: &str, pubkey_b64: &str) -> Result<(), String> {
+    let pub_text = String::from_utf8(decode_base64_str(pubkey_b64.trim())?)
+        .map_err(|_| "invalid UTF-8 in public key".to_string())?;
+    let pk = minisign_verify::PublicKey::decode(&pub_text)
+        .map_err(|e| format!("invalid minisign public key: {e}"))?;
+    let sig_trimmed = sig_raw.trim();
+    let sig_decoded = if sig_trimmed.starts_with("untrusted comment:") {
+        sig_trimmed.to_string()
+    } else {
+        String::from_utf8(decode_base64_str(sig_trimmed)?)
+            .map_err(|_| "invalid UTF-8 in decoded signature".to_string())?
+    };
+    let sig = minisign_verify::Signature::decode(&sig_decoded)
+        .map_err(|e| format!("invalid minisign signature: {e}"))?;
+    pk.verify(data, &sig, false)
+        .map_err(|e| format!("Ed25519 signature verification failed: {e}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

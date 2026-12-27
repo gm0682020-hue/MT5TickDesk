@@ -8,6 +8,7 @@ pub mod host_api;
 pub mod plugin_pkg;
 pub mod state;
 pub mod trace;
+pub mod updater;
 pub mod win32_anchor;
 pub mod windows_mgr;
 pub mod workspace;
@@ -132,6 +133,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -148,6 +150,21 @@ pub fn run() {
             let rec_notes = plugin_pkg::recover_interrupted_transactions(&state.shared.plugins_dir);
             for note in rec_notes {
                 state.shared.logger.warn("plugin_pkg", note);
+            }
+            // Clear pending_update health marker cleanly if we are now running the target version
+            if let Some(pending) = updater::read_pending_update(&state.shared.config_dir) {
+                let cur_ver = env!("CARGO_PKG_VERSION");
+                if cur_ver == pending.to_version {
+                    updater::clear_pending_update(&state.shared.config_dir);
+                    if let Ok(updated_terms) = updater::sync_bundled_mt5_ex5(None) {
+                        if !updated_terms.is_empty() {
+                            state.shared.logger.info(
+                                "updater",
+                                format!("Synced MT5TickDesk.ex5 v{cur_ver} into {} terminal(s)", updated_terms.len()),
+                            );
+                        }
+                    }
+                }
             }
 
             // Spawn focus-scoped CapsLock & Journal Enter hook (swallows ONLY when armed + focused + not text input)
@@ -364,6 +381,15 @@ pub fn run() {
             commands::replay_snapshot,
             commands::app_settings_get,
             commands::app_settings_update,
+            commands::app_update_status,
+            commands::app_confirm_update_healthy,
+            commands::app_check_update,
+            commands::app_install_update,
+            commands::app_rollback_update,
+            commands::plugins_check_official_updates,
+            commands::plugins_update_official,
+            commands::plugin_set_pinned,
+            commands::ea_sync_bundled,
             commands::replay_set_timezone,
             commands::logs_list,
             commands::logs_clear,

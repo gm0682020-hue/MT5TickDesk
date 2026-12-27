@@ -374,6 +374,12 @@ pub struct AppSettings {
     pub auto_pause_on_high_news: bool,
     #[serde(default)]
     pub last_start_date: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_update_official_plugins: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub pinned_plugins: Vec<String>,
 }
 
 fn default_language() -> String {
@@ -423,6 +429,9 @@ impl Default for AppSettings {
             auto_pause_utc_sec: None,
             auto_pause_on_high_news: false,
             last_start_date: None,
+            auto_update_official_plugins: true,
+            auto_check_updates: true,
+            pinned_plugins: Vec::new(),
         }
     }
 }

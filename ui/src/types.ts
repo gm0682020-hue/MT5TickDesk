@@ -146,6 +146,62 @@ export interface AppSettings {
   autoPauseUtcSec?: number | null;
   autoPauseOnHighNews?: boolean;
   lastStartDate?: string | null;
+  autoUpdateOfficialPlugins?: boolean;
+  autoCheckUpdates?: boolean;
+  pinnedPlugins?: string[];
+}
+
+export interface OfficialPluginUpdateItem {
+  id: string;
+  name: string;
+  installedVersion: string | null;
+  availableVersion: string;
+  packageUrl: string;
+  signatureUrl: string;
+  sha256: string;
+  pinned: boolean;
+  requiresApproval: boolean;
+  newPermissions: string[];
+  changelog: string | null;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  available: boolean;
+  version: string | null;
+  body: string | null;
+  date: string | null;
+}
+
+export interface PendingUpdateState {
+  fromVersion: string;
+  toVersion: string;
+  backupDir: string;
+  createdAtUtcMs: number;
+  lastError: string | null;
+}
+
+export interface BackupSummary {
+  backupDir: string;
+  version: string;
+  createdAtUtcMs: number;
+  pluginsCount: number;
+}
+
+export interface UpdateStatusDto {
+  currentVersion: string;
+  hasBackup: boolean;
+  latestBackupVersion: string | null;
+  pendingUpdate: PendingUpdateState | null;
+  eaOutdated: boolean;
+  eaVersion: string | null;
+}
+
+export interface EaSyncStatus {
+  appVersion: string;
+  eaVersion: string | null;
+  outdated: boolean;
+  updatedTerminals: string[];
 }
 
 export interface CtfProfileDto {

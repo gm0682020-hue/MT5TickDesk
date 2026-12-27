@@ -739,6 +739,8 @@ pub struct BridgeHeartbeat {
     pub last_cmd_seq: Option<u64>,
     #[serde(default)]
     pub last_evt_seq: Option<u64>,
+    #[serde(default)]
+    pub ea_version: Option<String>,
 }
 
 fn validate_rel_mailbox_path(field: &str, value: &str, required_subdir: &str) -> Result<()> {

@@ -1,0 +1,68 @@
+name: One-Click Hotfix / Version Bump
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      note:
+        description: "Short changelog note (optional)"
+        required: false
+        default: "Automated hotfix release"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  bump-and-tag:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Bump versions & push release tag
+        run: |
+          CUR=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          NEXT=$(node -e "
+            const [a,b,c] = '$CUR'.split('.').map(Number);
+            const t = '${{ inputs.bump }}';
+            if (t === 'major') console.log(\`\${a+1}.0.0\`);
+            else if (t === 'minor') console.log(\`\${a}.\${b+1}.0\`);
+            else console.log(\`\${a}.\${b}.\${c+1}\`);
+          ")
+          echo "Bumping $CUR -> $NEXT"
+          sed -i "s/^version = \"$CUR\"/version = \"$NEXT\"/" src-tauri/Cargo.toml
+          sed -i "s/\"version\": \"$CUR\"/\"version\": \"$NEXT\"/" src-tauri/tauri.conf.json ui/package.json
+          sed -i "s/#define CR_EA_VERSION    \"$CUR\"/#define CR_EA_VERSION    \"$NEXT\"/" mt5/MQL5/Experts/MT5TickDesk.mq5
+          TODAY=$(date -u +%Y-%m-%d)
+          NOTE="${{ inputs.note }}"
+          node -e "
+            const fs = require('fs');
+            const p = 'CHANGELOG.md';
+            const txt = fs.readFileSync(p, 'utf8');
+            const entry = '## [$NEXT] - $TODAY\n\n### Fixed\n- $NOTE\n\n';
+            const idx = txt.indexOf('## [');
+            const out = idx >= 0 ? txt.slice(0, idx) + entry + txt.slice(idx) : txt + '\n' + entry;
+            fs.writeFileSync(p, out, 'utf8');
+          "
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src-tauri/Cargo.toml src-tauri/tauri.conf.json ui/package.json mt5/MQL5/Experts/MT5TickDesk.mq5 CHANGELOG.md
+          git commit -m "chore(release): bump version to $NEXT"
+          git tag -a "v$NEXT" -m "MT5TickDesk v$NEXT — $NOTE"
+          git push origin main
+          git push origin "v$NEXT"

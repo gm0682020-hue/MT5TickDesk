@@ -2,6 +2,18 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [2.1.4] - 2026-12-27
+
+### Added
+- **In-App Signed Updates (`Ed25519`):** Added `tauri-plugin-updater` (`latest.json`) for the main app and `registry.json` + `minisign-verify` `.sig` verification for all 15 official `.mtdplug` plugins. Non-official plugins remain on HTTPS + SHA-256 + explicit permission approval.
+- **Pre-Update Backup, Rollback & Retry (`src-tauri/src/updater.rs`):** Saves settings, plugin snapshot, active workspace checkpoint, and bundled `.ex5` files before every update; tracks `pending_update.json` health status and exposes Retry / Rollback buttons in **Plugins**.
+- **Per-Plugin Pin & Auto-Update Toggle:** Default-ON `autoUpdateOfficialPlugins` with per-plugin `Pin` button to keep a specific plugin version. Never updates mid-playback (`Playing`).
+- **MT5 EA Version Sync (`ea_version`):** `MT5TickDesk.mq5` reports `ea_version` in heartbeat; app detects mismatches and syncs bundled `.ex5` files into detected MT5 terminals.
+- **Automated CI/CD:** Dual-OS (`windows-latest` + `ubuntu-22.04`) CI with `OrderSend = 0` check, automated `Ed25519` signing + `registry.json` + `latest.json` generation (`scripts/build-release-manifests.mjs`), conditional auto-publish only when all jobs pass, `.github/workflows/hotfix.yml`, and `.github/dependabot.yml`.
+
+### Changed
+- **Simplified `README.md` & `README.en.md`:** Plain everyday instructions for Soft4FX `.ctf` compatibility, auto-detect install, MT5 close/reopen activation, all 15 plugins, and automatic updates; moved build-from-source and CI/CD details to the bottom.
+
 ## [2.1.3] - 2026-12-27
 
 ### Fixed

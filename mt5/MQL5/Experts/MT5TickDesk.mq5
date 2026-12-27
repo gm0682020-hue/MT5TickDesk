@@ -13,6 +13,7 @@
 
 #define CR_LOG_FILE      "CleanReplay\\mt5_bridge.log"
 #define CR_LOG_PREV_FILE "CleanReplay\\mt5_bridge.prev.log"
+#define CR_EA_VERSION    "2.1.4"
 
 #import "shell32.dll"
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);
@@ -547,6 +548,7 @@ void CrWriteHeartbeat()
    json += StringFormat("\"last_evt_seq\":%I64d,", g_evt_seq);
    json += StringFormat("\"current_epoch\":%I64u,", g_current_epoch);
    json += StringFormat("\"last_applied_batch_seq\":%I64d,", g_last_applied_batch_seq);
+   json += StringFormat("\"ea_version\":\"%s\",", CR_EA_VERSION);
    json += StringFormat("\"bridge_chart_id\":%I64d", ChartID());
    json += "}";
 
