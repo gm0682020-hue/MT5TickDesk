@@ -22,9 +22,8 @@ Offline tick-by-tick chart replay and manual backtesting tool for **MetaTrader 5
 
 1. Download `MT5TickDesk_<version>_x64-setup.exe` from [Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases).
 2. Run the installer:
-   - Keep **MetaTrader 5 Bridge Setup** checked (click **Browse...** for portable MT5 installs).
-   - Pick the plugins you want on **Official Plugins Pack** (you can toggle them later inside the app).
-   - Click **Next** and **Finish**. Existing accounts, indicators, and EAs are untouched.
+   - During setup, the installer **automatically detects** where MetaTrader 5 is installed. If it doesn't detect yours (for example, a portable install), click **Browse...** and select your MT5 folder manually.
+   - After that, just click **Next** through each step and finish with **Finish**. Existing accounts, indicators, and EAs are untouched.
 
 ### Linux (Wine / Bottles)
 
@@ -125,6 +124,44 @@ cargo test --workspace
 - **Core, MT5 bridge, UI & packaging:** [PolyForm Noncommercial 1.0.0](./LICENSE) + Brand / Anti-Promotion / Official-Link-Only Addendum ([NOTICE](./NOTICE) · verbatim: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). Only link directly to `https://github.com/gm0682020-hue/MT5TickDesk`.
 - **Plugin kernel, SDK, schemas & all 15 official plugins:** [MIT License](./crates/plugins/LICENSE).
 - **Technical docs:** [Architecture](./docs/ARCHITECTURE.md) · [Bidirectional Sockets](./docs/SOCKETS.md) · [Plugins Technical Guide](./docs/PLUGINS_TECHNICAL_GUIDE.md) · [Packaging & Updates](./docs/PLUGIN_PACKAGING_AND_UPDATES.md) · [Journal FSM & Dock](./docs/JOURNAL_FSM_AND_DOCK.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+
+---
+
+## Building the `.exe` Installer from Source
+
+If you want to compile the app yourself and generate the Windows installer (`setup.exe` / `.msi`):
+
+### Prerequisites
+- **Rust** (`rustup` + `cargo`) and **MSVC Build Tools** (C++ workload)
+- **Node.js 20+** and `npm`
+- **Tauri CLI**: `cargo install tauri-cli` (or run via `npx @tauri-apps/cli`)
+- *(Optional, only if you modify `mt5/MQL5/`)* **MetaEditor64.exe** (included with MetaTrader 5)
+
+### Build Steps
+1. Clone the repository:
+   ```powershell
+   git clone https://github.com/gm0682020-hue/MT5TickDesk.git
+   cd MT5TickDesk
+   ```
+2. Install UI dependencies and build the frontend:
+   ```powershell
+   npm --prefix ui install
+   npm --prefix ui run build
+   ```
+3. *(Optional)* Recompile MQL5 bridge binaries into `src-tauri/resources/mt5/`:
+   ```powershell
+   & "C:\Program Files\MetaTrader 5\MetaEditor64.exe" /compile:"mt5\MQL5\Experts\MT5TickDesk.mq5" /inc:"mt5\MQL5" /log:"mt5_ea.log"
+   & "C:\Program Files\MetaTrader 5\MetaEditor64.exe" /compile:"mt5\MQL5\Indicators\CleanReplay\CleanReplayHelper.mq5" /inc:"mt5\MQL5" /log:"mt5_helper.log"
+   Copy-Item "mt5\MQL5\Experts\MT5TickDesk.ex5" "src-tauri\resources\mt5\MT5TickDesk.ex5" -Force
+   Copy-Item "mt5\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5" "src-tauri\resources\mt5\CleanReplayHelper.ex5" -Force
+   ```
+4. Build the Windows installer with Tauri:
+   ```powershell
+   cargo tauri build
+   ```
+   The generated installers will be located at:
+   - `target\release\bundle\nsis\MT5TickDesk_<version>_x64-setup.exe`
+   - `target\release\bundle\msi\MT5TickDesk_<version>_x64_en-US.msi`
 
 ---
 

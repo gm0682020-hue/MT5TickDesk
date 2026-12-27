@@ -24,9 +24,8 @@
 
 1. از [صفحه Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases) فایل `MT5TickDesk_<version>_x64-setup.exe` را دانلود کنید.
 2. فایل نصبی را اجرا کنید:
-   - در صفحه **MetaTrader 5 Bridge Setup**، تیک نصب خودکار را روشن بگذارید (برای متاتریدر پرتابل با **Browse...** پوشه آن را انتخاب کنید).
-   - در صفحه **Official Plugins Pack**، پلاگین‌های دلخواهتان را تیک بزنید (بعداً داخل برنامه هم قابل تغییر هستند).
-   - **Next** و **Finish** را بزنید. حساب‌ها، اندیکاتورها و اکسپرت‌های قبلی شما هیچ تغییری نمی‌کنند.
+   - نرم‌افزار در زمان نصب، محل نصب متاتریدر ۵ شما را **به‌صورت خودکار تشخیص می‌دهد**. اگر به هر دلیلی تشخیص نداد (مثلاً نسخه‌ی پرتابل)، با دکمه‌ی **Browse...** خودتان پوشه‌ی متاتریدر را به آن بدهید.
+   - بعد از آن کافی است پشت سر هم **Next** بزنید و در آخر **Finish** را کلیک کنید. حساب‌ها، اندیکاتورها و اکسپرت‌های قبلی شما هیچ تغییری نمی‌کنند.
 
 ### لینوکس (Wine / Bottles)
 
@@ -185,6 +184,44 @@ cargo test --workspace
 - **هسته اصلی، پل MT5، UI و نصاب:** [PolyForm Noncommercial 1.0.0](./LICENSE) + متمم منع استفاده تجاری/تبلیغاتی و بازتوزیع ([NOTICE](./NOTICE) · متن خام: [PolyForm-Noncommercial-1.0.0.txt](./docs/licenses/PolyForm-Noncommercial-1.0.0.txt)). تنها راه مجاز معرفی عمومی، لینک مستقیم به `https://github.com/gm0682020-hue/MT5TickDesk` است.
 - **هسته پلاگین، SDK، اسکیماها و هر ۱۵ پلاگین رسمی:** [لایسنس MIT](./crates/plugins/LICENSE).
 - **مستندات فنی:** [معماری](./docs/ARCHITECTURE.fa.md) · [پریزهای دوطرفه (`SOCKETS`)](./docs/SOCKETS.md) · [راهنمای شروع سریع](./docs/QUICKSTART_FA.md) · [راهنمای فنی پلاگین‌ها](./docs/PLUGINS_TECHNICAL_GUIDE.fa.md) · [بسته‌بندی `.mtdplug`](./docs/PLUGIN_PACKAGING_AND_UPDATES.fa.md) · [ژورنال FSM و داک](./docs/JOURNAL_FSM_AND_DOCK.fa.md) · [Event Trace](./docs/EVENT_TRACE_AND_DIAGNOSTICS.fa.md) · [CHANGELOG](./CHANGELOG.md) · [CONTRIBUTING](./CONTRIBUTING.md) · [SECURITY](./SECURITY.md)
+
+---
+
+## ساخت فایل نصبی `.exe` از سورس‌کد
+
+اگر می‌خواهید خودتان پروژه را کامپایل کنید و از سورس‌کد به فایل نصبی ویندوز (`setup.exe` / `.msi`) برسید:
+
+### پیش‌نیازها
+- **Rust** (`rustup` + `cargo`) و **MSVC Build Tools** (Visual Studio Build Tools با C++)
+- **Node.js 20+** و `npm`
+- **Tauri CLI**: `cargo install tauri-cli` (یا اجرای مستقیم با `npx @tauri-apps/cli`)
+- *(اختیاری، اگر کدهای `mt5/MQL5/` را تغییر داده‌اید)* **MetaEditor64.exe** که همراه متاتریدر ۵ نصب می‌شود.
+
+### مراحل بیلد
+1. کلون کردن مخزن:
+   ```powershell
+   git clone https://github.com/gm0682020-hue/MT5TickDesk.git
+   cd MT5TickDesk
+   ```
+2. نصب وابستگی‌های رابط کاربری و بیلد UI:
+   ```powershell
+   npm --prefix ui install
+   npm --prefix ui run build
+   ```
+3. *(اختیاری)* کامپایل مجدد فایل‌های MQL5 و قرار دادن خروجی در `src-tauri/resources/mt5/`:
+   ```powershell
+   & "C:\Program Files\MetaTrader 5\MetaEditor64.exe" /compile:"mt5\MQL5\Experts\MT5TickDesk.mq5" /inc:"mt5\MQL5" /log:"mt5_ea.log"
+   & "C:\Program Files\MetaTrader 5\MetaEditor64.exe" /compile:"mt5\MQL5\Indicators\CleanReplay\CleanReplayHelper.mq5" /inc:"mt5\MQL5" /log:"mt5_helper.log"
+   Copy-Item "mt5\MQL5\Experts\MT5TickDesk.ex5" "src-tauri\resources\mt5\MT5TickDesk.ex5" -Force
+   Copy-Item "mt5\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5" "src-tauri\resources\mt5\CleanReplayHelper.ex5" -Force
+   ```
+4. ساخت فایل نصبی نهایی ویندوز با Tauri:
+   ```powershell
+   cargo tauri build
+   ```
+   پس از پایان بیلد، فایل نصبی آماده در مسیر زیر ساخته می‌شود:
+   - `target\release\bundle\nsis\MT5TickDesk_<version>_x64-setup.exe`
+   - `target\release\bundle\msi\MT5TickDesk_<version>_x64_en-US.msi`
 
 ---
 
