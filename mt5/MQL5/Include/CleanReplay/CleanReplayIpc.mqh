@@ -120,8 +120,13 @@ bool CrNormalizeRelPath(const string rawInput, const string defaultSubdir, strin
 
    if(StringLen(p) == 0)
       return false;
-   if(StringFind(p, "..") >= 0 || StringFind(p, ":") >= 0)
+   if(StringFind(p, ":") >= 0)
       return false;
+   for(int ci = 0; ci < StringLen(p); ci++)
+   {
+      if(StringGetCharacter(p, ci) < 0x20)
+         return false;
+   }
 
    string cleanPrefix = CR_ROOT_DIR + "\\";
    if(StringFind(p, cleanPrefix) == 0)
@@ -130,17 +135,32 @@ bool CrNormalizeRelPath(const string rawInput, const string defaultSubdir, strin
    if(StringLen(p) == 0)
       return false;
 
+   string segs[];
+   int segCount = StringSplit(p, '\\', segs);
+   if(segCount <= 0)
+      return false;
+   for(int si = 0; si < segCount; si++)
+   {
+      if(StringLen(segs[si]) == 0 || segs[si] == "." || segs[si] == "..")
+         return false;
+   }
+
    if(StringLen(defaultSubdir) > 0)
    {
-      bool hasKnownSub = (StringFind(p, "batches\\") == 0 ||
-                          StringFind(p, "drawings\\") == 0 ||
-                          StringFind(p, "templates\\") == 0 ||
-                          StringFind(p, "screenshots\\") == 0 ||
-                          StringFind(p, "sprites\\") == 0 ||
-                          StringFind(p, "cmds\\") == 0 ||
-                          StringFind(p, "evts\\") == 0);
-      if(!hasKnownSub)
-         p = defaultSubdir + "\\" + p;
+      string expectedPrefix = defaultSubdir + "\\";
+      if(StringFind(p, expectedPrefix) == 0)
+      {
+         // Already under the required subdirectory
+      }
+      else if(segCount == 1)
+      {
+         p = expectedPrefix + p;
+      }
+      else
+      {
+         // Reject cross-subdirectory paths (e.g. sprites\x passed when batches expected)
+         return false;
+      }
    }
 
    outCommonPath = cleanPrefix + p;
@@ -195,7 +215,7 @@ bool CrReadFileUtf8(const string commonRelPath, string &outContent)
    for(int attempt = 0; attempt < 5; attempt++)
    {
       ResetLastError();
-      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
+      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_BIN | FILE_COMMON);
       if(h != INVALID_HANDLE)
          break;
 #ifdef CR_IS_EXPERT
@@ -383,7 +403,7 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
    for(int attempt = 0; attempt < 5; attempt++)
    {
       ResetLastError();
-      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
+      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_BIN | FILE_COMMON);
       if(h != INVALID_HANDLE)
          break;
 #ifdef CR_IS_EXPERT
@@ -499,6 +519,32 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
       for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 52 + k];
       volReal = CrBytesToDoubleLE(b8.b);
 
+      if(tMsc <= 0)
+      {
+         outErr = StringFormat("invalid tick[%u] time_msc=%I64d <= 0", ti, tMsc);
+         return false;
+      }
+      if(!MathIsValidNumber(bid) || !MathIsValidNumber(ask) || !MathIsValidNumber(last) || !MathIsValidNumber(volReal))
+      {
+         outErr = StringFormat("non-finite tick[%u] price/volume", ti);
+         return false;
+      }
+      if(bid <= 0.0 || ask < bid)
+      {
+         outErr = StringFormat("invalid tick[%u] quote bid=%.10g ask=%.10g", ti, bid, ask);
+         return false;
+      }
+      if(fl == 0)
+      {
+         outErr = StringFormat("invalid tick[%u] zero flags", ti);
+         return false;
+      }
+      if(ti > 0 && tMsc < outTicks[(int)ti - 1].time_msc)
+      {
+         outErr = StringFormat("non-monotonic tick[%u] time_msc=%I64d < prev=%I64d", ti, tMsc, outTicks[(int)ti - 1].time_msc);
+         return false;
+      }
+
       outTicks[(int)ti].time        = (datetime)tSec;
       outTicks[(int)ti].bid         = bid;
       outTicks[(int)ti].ask         = ask;
@@ -507,6 +553,154 @@ bool CrReadVerifiedBatch(const string commonRelPath, MqlTick &outTicks[], uint &
       outTicks[(int)ti].time_msc    = tMsc;
       outTicks[(int)ti].flags       = fl;
       outTicks[(int)ti].volume_real = volReal;
+   }
+
+   outCount = count;
+   return true;
+}
+
+//+------------------------------------------------------------------+
+//| Read and verify CRRB rates_*.bin into MqlRates[] (60B)           |
+//+------------------------------------------------------------------+
+bool CrReadVerifiedRates(const string commonRelPath, MqlRates &outRates[], uint &outCount, string &outErr)
+{
+   outCount = 0;
+   outErr = "";
+   ArrayResize(outRates, 0);
+
+   if((int)sizeof(MqlRates) != 60)
+   {
+      outErr = StringFormat("sizeof(MqlRates)=%d != 60", (int)sizeof(MqlRates));
+      return false;
+   }
+
+   int h = INVALID_HANDLE;
+   for(int attempt = 0; attempt < 5; attempt++)
+   {
+      ResetLastError();
+      h = FileOpen(commonRelPath, FILE_READ | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_BIN | FILE_COMMON);
+      if(h != INVALID_HANDLE)
+         break;
+#ifdef CR_IS_EXPERT
+      Sleep(2);
+#endif
+   }
+   if(h == INVALID_HANDLE)
+   {
+      outErr = StringFormat("FileOpen failed err=%d", GetLastError());
+      return false;
+   }
+
+   long fsize = (long)FileSize(h);
+   if(fsize < 16)
+   {
+      FileClose(h);
+      outErr = StringFormat("rates file too small (%I64d bytes)", fsize);
+      return false;
+   }
+
+   uchar hdr[16];
+   uint gotHdr = FileReadArray(h, hdr, 0, 16);
+   if(gotHdr != 16 || hdr[0] != 'C' || hdr[1] != 'R' || hdr[2] != 'R' || hdr[3] != 'B')
+   {
+      FileClose(h);
+      outErr = "invalid CRRB header";
+      return false;
+   }
+
+   uint version = CrReadU32LE(hdr, 4);
+   uint count   = CrReadU32LE(hdr, 8);
+   uint crcExp  = CrReadU32LE(hdr, 12);
+   if(version != 1)
+   {
+      FileClose(h);
+      outErr = StringFormat("unsupported CRRB version=%u", version);
+      return false;
+   }
+   if(count > 500000)
+   {
+      FileClose(h);
+      outErr = StringFormat("rates count %u exceeds 500,000 cap", count);
+      return false;
+   }
+   long expectedSize = 16 + (long)count * 60;
+   if(fsize != expectedSize)
+   {
+      FileClose(h);
+      outErr = StringFormat("rates size mismatch file=%I64d expected=%I64d", fsize, expectedSize);
+      return false;
+   }
+   if(count == 0)
+   {
+      FileClose(h);
+      return true;
+   }
+
+   int payloadBytes = (int)(count * 60);
+   uchar raw[];
+   ArrayResize(raw, payloadBytes);
+   uint gotRaw = FileReadArray(h, raw, 0, payloadBytes);
+   FileClose(h);
+   if((int)gotRaw != payloadBytes)
+   {
+      outErr = "short read on rates payload";
+      return false;
+   }
+
+   uint crcGot = CrCrc32(raw, 0, payloadBytes);
+   if(crcGot != crcExp)
+   {
+      outErr = StringFormat("CRRB CRC32 mismatch got=0x%08X exp=0x%08X", crcGot, crcExp);
+      return false;
+   }
+
+   ArrayResize(outRates, (int)count);
+   for(uint ri = 0; ri < count; ri++)
+   {
+      int off = (int)(ri * 60);
+      struct _B8 { uchar b[8]; } b8;
+      struct _B4 { uchar b[4]; } b4;
+      ZeroMemory(b8); ZeroMemory(b4);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + k];
+      long rTime = (long)CrReadU64LE(b8.b, 0);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 8 + k];
+      double rOpen = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 16 + k];
+      double rHigh = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 24 + k];
+      double rLow = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 32 + k];
+      double rClose = CrBytesToDoubleLE(b8.b);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 40 + k];
+      long rTickVol = (long)CrReadU64LE(b8.b, 0);
+      for(int k = 0; k < 4; k++) b4.b[k] = raw[off + 48 + k];
+      int rSpread = (int)CrReadU32LE(b4.b, 0);
+      for(int k = 0; k < 8; k++) b8.b[k] = raw[off + 52 + k];
+      long rRealVol = (long)CrReadU64LE(b8.b, 0);
+
+      if(rTime <= 0 || !MathIsValidNumber(rOpen) || !MathIsValidNumber(rHigh) ||
+         !MathIsValidNumber(rLow) || !MathIsValidNumber(rClose) ||
+         rLow <= 0.0 || rHigh < rLow || rOpen > rHigh || rOpen < rLow || rClose > rHigh || rClose < rLow)
+      {
+         outErr = StringFormat("invalid rate bar[%u] time=%I64d", ri, rTime);
+         ArrayResize(outRates, 0);
+         return false;
+      }
+      if(ri > 0 && rTime <= (long)outRates[(int)ri - 1].time)
+      {
+         outErr = StringFormat("non-monotonic rate bar[%u] time=%I64d", ri, rTime);
+         ArrayResize(outRates, 0);
+         return false;
+      }
+
+      outRates[(int)ri].time        = (datetime)rTime;
+      outRates[(int)ri].open        = rOpen;
+      outRates[(int)ri].high        = rHigh;
+      outRates[(int)ri].low         = rLow;
+      outRates[(int)ri].close       = rClose;
+      outRates[(int)ri].tick_volume = rTickVol;
+      outRates[(int)ri].spread      = (rSpread < 0) ? 0 : rSpread;
+      outRates[(int)ri].real_volume = rRealVol;
    }
 
    outCount = count;
@@ -655,11 +849,11 @@ string CrJsonEscape(const string s)
 bool CrWriteNextEvent(long &ioEvtSeq, const long ackCmdSeq, const string eventName, const string payloadJson, const long eaInstanceId = 0)
 {
    if(ioEvtSeq < 0) ioEvtSeq = 0;
-   ioEvtSeq++;
+   long nextSeq = ioEvtSeq + 1;
    string payload = (StringLen(payloadJson) > 0) ? payloadJson : "{}";
    string json = "{";
    json += StringFormat("\"protocol\":%d,", CR_IPC_PROTOCOL);
-   json += StringFormat("\"seq\":%I64d,", ioEvtSeq);
+   json += StringFormat("\"seq\":%I64d,", nextSeq);
    if(ackCmdSeq >= 0)
       json += StringFormat("\"ack_cmd_seq\":%I64d,", ackCmdSeq);
    if(eaInstanceId > 0)
@@ -669,8 +863,11 @@ bool CrWriteNextEvent(long &ioEvtSeq, const long ackCmdSeq, const string eventNa
    json += "\"payload\":" + payload;
    json += "}";
 
-   string evtPath = StringFormat("%s\\evt_%I64d.json", CR_EVTS_DIR, ioEvtSeq);
-   return CrWriteFileAtomicUtf8(evtPath, json);
+   string evtPath = StringFormat("%s\\evt_%I64d.json", CR_EVTS_DIR, nextSeq);
+   if(!CrWriteFileAtomicUtf8(evtPath, json))
+      return false;
+   ioEvtSeq = nextSeq;
+   return true;
 }
 
 void CrJsonSkipWs(const string &s, int &pos, const int len)
@@ -922,8 +1119,19 @@ bool CrJsonGetLong(const string &objJson, const string key, long &outVal, const 
    string raw;
    if(!CrJsonExtractRaw(objJson, key, raw))
       return false;
-   if(raw == "null" || StringGetCharacter(raw, 0) == '"')
+   if(raw == "null" || StringLen(raw) == 0 || StringGetCharacter(raw, 0) == '"')
       return false;
+   int start = 0;
+   if(StringGetCharacter(raw, 0) == '-')
+      start = 1;
+   if(start >= StringLen(raw))
+      return false;
+   for(int i = start; i < StringLen(raw); i++)
+   {
+      ushort ch = StringGetCharacter(raw, i);
+      if(ch < '0' || ch > '9')
+         return false;
+   }
    outVal = StringToInteger(raw);
    return true;
 }
@@ -1146,7 +1354,6 @@ string CrVkToKeyName(const int vk)
 
 bool CrLoadHotkeys(CrHotkeyBinding &outBindings[])
 {
-   ArrayResize(outBindings, 0);
    string content;
    if(!CrReadFileUtf8(CR_HOTKEYS_FILE, content))
       return false;
@@ -1161,6 +1368,7 @@ bool CrLoadHotkeys(CrHotkeyBinding &outBindings[])
    if(!CrJsonSplitArray(arrJson, items))
       return false;
 
+   CrHotkeyBinding parsed[];
    int count = ArraySize(items);
    for(int i = 0; i < count; i++)
    {
@@ -1172,10 +1380,14 @@ bool CrLoadHotkeys(CrHotkeyBinding &outBindings[])
       CrJsonGetBool(items[i], "shift", b.shift, false);
       CrJsonGetBool(items[i], "alt", b.alt, false);
 
-      int idx = ArraySize(outBindings);
-      ArrayResize(outBindings, idx + 1);
-      outBindings[idx] = b;
+      int idx = ArraySize(parsed);
+      ArrayResize(parsed, idx + 1);
+      parsed[idx] = b;
    }
+   int pn = ArraySize(parsed);
+   ArrayResize(outBindings, pn);
+   for(int i = 0; i < pn; i++)
+      outBindings[i] = parsed[i];
    return true;
 }
 

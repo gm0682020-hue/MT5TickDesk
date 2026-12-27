@@ -329,6 +329,11 @@ impl HostApi for AppHostApi {
     }
 
     fn replay_play(&self) -> Result<(), PluginError> {
+        if self.shared.outbox_halted.load(Ordering::Acquire) {
+            return Err(PluginError::HostError(
+                "playback halted on failed MT5 batch; retry or reset first".into(),
+            ));
+        }
         {
             let mut r = self.shared.replay.lock().unwrap();
             r.play().map_err(|e| PluginError::HostError(e.to_string()))?;
@@ -357,16 +362,24 @@ impl HostApi for AppHostApi {
     }
 
     fn replay_step_ticks(&self, ticks: u32) -> Result<(), PluginError> {
+        if self.shared.outbox_halted.load(Ordering::Acquire) {
+            return Err(PluginError::HostError(
+                "playback halted on failed MT5 batch; retry or reset first".into(),
+            ));
+        }
         {
             let _io_guard = self.shared.replay_io_lock.lock().unwrap();
-            let batches = {
+            let (batches, snap) = {
                 let mut r = self.shared.replay.lock().unwrap();
-                r.step_ticks(ticks)
-                    .map_err(|e| PluginError::HostError(e.to_string()))?
+                let bs = r
+                    .step_ticks(ticks)
+                    .map_err(|e| PluginError::HostError(e.to_string()))?;
+                (bs, r.snapshot())
             };
             self.shared
                 .dispatch_batches(&batches)
                 .map_err(PluginError::HostError)?;
+            self.shared.record_step_extremes(&batches, &snap);
         }
         self.shared
             .plugin_sync_dirty
@@ -376,16 +389,24 @@ impl HostApi for AppHostApi {
     }
 
     fn replay_step_bars(&self, bars: u32, tf_seconds: u32) -> Result<(), PluginError> {
+        if self.shared.outbox_halted.load(Ordering::Acquire) {
+            return Err(PluginError::HostError(
+                "playback halted on failed MT5 batch; retry or reset first".into(),
+            ));
+        }
         {
             let _io_guard = self.shared.replay_io_lock.lock().unwrap();
-            let batches = {
+            let (batches, snap) = {
                 let mut r = self.shared.replay.lock().unwrap();
-                r.step_bars(bars, tf_seconds)
-                    .map_err(|e| PluginError::HostError(e.to_string()))?
+                let bs = r
+                    .step_bars(bars, tf_seconds)
+                    .map_err(|e| PluginError::HostError(e.to_string()))?;
+                (bs, r.snapshot())
             };
             self.shared
                 .dispatch_batches(&batches)
                 .map_err(PluginError::HostError)?;
+            self.shared.record_step_extremes(&batches, &snap);
         }
         self.shared
             .plugin_sync_dirty
@@ -414,21 +435,25 @@ impl HostApi for AppHostApi {
                 let snap = r.snapshot();
                 (snap.utc_sec, snap.symbol)
             };
-            let res = {
+            let (res, epoch) = {
                 let mut r = self.shared.replay.lock().unwrap();
-                r.seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
-                    .map_err(|e| PluginError::HostError(e.to_string()))?
+                let res = r
+                    .seek_utc_with_warmup(utc_sec, warmup_days, seek_opts)
+                    .map_err(|e| PluginError::HostError(e.to_string()))?;
+                (res, r.symbol_epoch())
             };
-            if res.is_rewind {
+            *self.shared.pending_tick_extremes.lock().unwrap() = None;
+            *self.shared.last_auto_pause_bid.lock().unwrap() = None;
+            if res.requires_mt5_reset {
                 self.shared.outbox.lock().unwrap().clear();
+                self.shared.outbox_halted.store(false, Ordering::Release);
                 *self.shared.last_outbox_error.lock().unwrap() = None;
-                *self.shared.last_auto_pause_bid.lock().unwrap() = None;
                 self.shared.last_dispatched_ms.store(0, Ordering::SeqCst);
                 if let Some(sym) = symbol {
                     self.shared.logger.log(
                         "INFO",
                         "replay",
-                        format!("Plugin seek rewind reset_symbol -> {sym} (from={from_utc_sec} -> target={utc_sec}, warmup={warmup_days})"),
+                        format!("Plugin seek rewind reset_symbol -> {sym} (from={from_utc_sec} -> target={utc_sec}, warmup={warmup_days}, epoch={epoch})"),
                         None,
                     );
                     self.shared
@@ -436,12 +461,12 @@ impl HostApi for AppHostApi {
                             IpcAction::ResetSymbol,
                             &cleanreplay_bridge::ResetSymbolPayload {
                                 symbol: crate::state::mt5_symbol_name(&sym),
+                                epoch: Some(epoch),
                             },
                         )
                         .map_err(PluginError::HostError)?;
                 }
             } else {
-                *self.shared.last_auto_pause_bid.lock().unwrap() = None;
                 self.shared.logger.log(
                     "INFO",
                     "replay",
@@ -479,8 +504,10 @@ impl HostApi for AppHostApi {
                     .map_err(|e| PluginError::HostError(e.to_string()))?
             };
             self.shared.outbox.lock().unwrap().clear();
+            self.shared.outbox_halted.store(false, Ordering::Release);
             *self.shared.last_outbox_error.lock().unwrap() = None;
             *self.shared.last_auto_pause_bid.lock().unwrap() = None;
+            *self.shared.pending_tick_extremes.lock().unwrap() = None;
             if let Some(sym) = sym_opt {
                 self.shared
                     .notify_mt5_init_symbol(&sym, digits)
@@ -892,8 +919,10 @@ impl HostApi for AppHostApi {
             let bridge_connected = *self.shared.last_bridge_status.lock().unwrap()
                 == cleanreplay_bridge::BridgeStatus::Connected;
             self.shared.outbox.lock().unwrap().clear();
+            self.shared.outbox_halted.store(false, Ordering::Release);
             *self.shared.last_outbox_error.lock().unwrap() = None;
             *self.shared.last_auto_pause_bid.lock().unwrap() = None;
+            *self.shared.pending_tick_extremes.lock().unwrap() = None;
             {
                 let mut r = self.shared.replay.lock().unwrap();
                 r.open_source(provider_arc)
@@ -983,23 +1012,26 @@ impl HostApi for AppHostApi {
         };
 
         if !self.shared.suppress_tz_plugin_feedback.load(Ordering::SeqCst) {
-            let _ = self.shared.apply_timezone(mode_id, fixed_mins);
-        }
-        // Always ensure exact requested projector (e.g. custom IANA zone / extra_mins) is active
-        {
+            let updated_settings = self
+                .shared
+                .apply_timezone_with_projector(mode_id, fixed_mins, projector)
+                .map_err(PluginError::HostError)?;
+            self.shared.emit_json("settings:changed", json!(updated_settings));
+        } else {
             let mut r = self.shared.replay.lock().unwrap();
-            r.set_time_projector(projector);
+            r.set_time_projector(projector)
+                .map_err(|e| PluginError::HostError(e.to_string()))?;
+            let updated_settings = {
+                let mut s = self.shared.settings.lock().unwrap();
+                s.tz_mode = mode_id.to_string();
+                if mode_id == "CUSTOM_OFFSET" {
+                    s.custom_tz_offset_minutes = fixed_mins;
+                }
+                s.clone()
+            };
+            self.shared.save_app_settings();
+            self.shared.emit_json("settings:changed", json!(updated_settings));
         }
-        let updated_settings = {
-            let mut s = self.shared.settings.lock().unwrap();
-            s.tz_mode = mode_id.to_string();
-            if mode_id == "CUSTOM_OFFSET" {
-                s.custom_tz_offset_minutes = fixed_mins;
-            }
-            s.clone()
-        };
-        self.shared.save_app_settings();
-        self.shared.emit_json("settings:changed", json!(updated_settings));
         self.shared.logger.log(
             "INFO",
             "tz",

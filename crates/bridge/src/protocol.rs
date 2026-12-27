@@ -140,6 +140,16 @@ impl IpcCommand {
                 "command payload must be a JSON object".to_string(),
             ));
         }
+        for (key, req_dir) in [
+            ("batch_file", "batches"),
+            ("dump_file", "drawings"),
+            ("tpl_file", "templates"),
+            ("out_file", "screenshots"),
+        ] {
+            if let Some(rel) = self.payload.get(key).and_then(|v| v.as_str()) {
+                validate_rel_mailbox_path(key, rel, req_dir)?;
+            }
+        }
         Ok(())
     }
 }
@@ -161,16 +171,22 @@ pub struct InitSymbolPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResetSymbolPayload {
     pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 /// Payload for `IpcAction::LoadBatch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadBatchPayload {
     pub symbol: String,
-    /// Path relative to `Common/Files/CleanReplay/`, e.g. `batches/batch_1.bin`.
+    /// Path relative to `Common/Files/CleanReplay/`, e.g. `batches/batch_1_1_a1.bin`.
     pub batch_file: String,
     pub seq: u64,
     pub bulk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
 }
 
 /// Payload for `IpcAction::OpenChart`.
@@ -432,9 +448,12 @@ impl SetScenePayload {
                 }
             }
             if let Some(txt) = obj.get("text").and_then(|v| v.as_str()) {
-                if txt.len() > 128 || txt.contains('|') {
+                if txt.len() > 128
+                    || txt.contains('|')
+                    || txt.chars().any(|c| c.is_control())
+                {
                     return Err(BridgeError::InvalidPayload(
-                        "primitive.text exceeds 128 bytes or contains '|'".to_string(),
+                        "primitive.text exceeds 128 bytes or contains '|' / control chars".to_string(),
                     ));
                 }
             }
@@ -613,7 +632,6 @@ pub enum IpcEventKind {
 /// Event envelope written by MT5 to `Common/Files/CleanReplay/evts/evt_<seq>.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IpcEvent {
-    #[serde(default = "default_protocol")]
     pub protocol: u32,
     pub seq: u64,
     #[serde(default)]
@@ -692,12 +710,13 @@ pub struct ErrorEventPayload {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 /// Heartbeat snapshot written periodically by `CleanReplayBridge.mq5` to `state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeHeartbeat {
-    #[serde(default = "default_protocol")]
     pub protocol: u32,
     pub ts_utc_ms: i64,
     #[serde(default)]
@@ -720,6 +739,27 @@ pub struct BridgeHeartbeat {
     pub last_cmd_seq: Option<u64>,
     #[serde(default)]
     pub last_evt_seq: Option<u64>,
+}
+
+fn validate_rel_mailbox_path(field: &str, value: &str, required_subdir: &str) -> Result<()> {
+    let norm = value.replace('\\', "/");
+    if norm.is_empty()
+        || norm.starts_with('/')
+        || norm.contains(':')
+        || norm.chars().any(|c| c.is_control())
+        || norm.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(BridgeError::InvalidPayload(format!(
+            "{field} contains unsafe relative path: {value}"
+        )));
+    }
+    let prefix = format!("{required_subdir}/");
+    if norm.contains('/') && !norm.starts_with(&prefix) {
+        return Err(BridgeError::InvalidPayload(format!(
+            "{field} must live under {prefix}: {value}"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_ident(field: &str, value: &str) -> Result<()> {

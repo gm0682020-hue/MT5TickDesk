@@ -7,13 +7,16 @@ use std::sync::{Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use chrono::{DateTime, Offset};
+use chrono::{DateTime, NaiveDate, NaiveTime, Offset};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
 use crate::ctf::{derive_symbol_from_path, CtfReader, RawTick};
 use crate::error::{SeamError, TzError};
-use crate::tz_guard::{parse_iana, utc_to_chart_ms, TzMode};
+use crate::tz_guard::{
+    chart_day_utc_bounds, chart_day_utc_bounds_iana, paced_intra_sec_ms, parse_iana,
+    utc_to_chart_ms, utc_to_chart_ms_paced, TzMode,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TickCursor {
@@ -25,6 +28,18 @@ pub struct TickCursor {
     pub last_emitted_ms: Option<i64>,
     pub symbol: String,
     pub digits: u8,
+    #[serde(default)]
+    pub clamped_5310_count: u64,
+    #[serde(default)]
+    pub session_start_utc: Option<i64>,
+    #[serde(default)]
+    pub chart_tf: Option<String>,
+    #[serde(default)]
+    pub warmup_days: Option<u32>,
+    #[serde(default)]
+    pub tz_mode: Option<String>,
+    #[serde(default)]
+    pub custom_tz_offset_minutes: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,8 +100,26 @@ pub trait TimeProjector: Send + Sync {
     fn mode_id(&self) -> &str;
     fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError>;
 
+    /// Uniformly spaces ticks inside the same UTC second (`ms = i * 1000 / n`, clamped to `0..=999`).
+    fn project_ms_paced(
+        &self,
+        utc_sec: i64,
+        seq_in_sec: u16,
+        count_in_sec: u32,
+    ) -> Result<i64, TzError> {
+        let base_sec = self.project_sec(utc_sec)?;
+        Ok(base_sec * 1000 + paced_intra_sec_ms(u32::from(seq_in_sec), count_in_sec))
+    }
+
     fn project_sec(&self, utc_sec: i64) -> Result<i64, TzError> {
         Ok(self.project_ms(utc_sec, 0)?.div_euclid(1000))
+    }
+
+    /// Returns `(start_utc_sec, end_utc_sec)` for chart-timezone calendar date `date`.
+    fn day_utc_bounds(&self, date: NaiveDate) -> Result<(i64, i64), TzError> {
+        let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid midnight");
+        let start = chrono::NaiveDateTime::new(date, midnight).and_utc().timestamp();
+        Ok((start, start + 86_399))
     }
 }
 
@@ -100,6 +133,19 @@ impl TimeProjector for UtcTimeProjector {
 
     fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError> {
         Ok(utc_sec * 1000 + (seq_in_sec.min(999) as i64))
+    }
+
+    fn project_ms_paced(
+        &self,
+        utc_sec: i64,
+        seq_in_sec: u16,
+        count_in_sec: u32,
+    ) -> Result<i64, TzError> {
+        Ok(utc_sec * 1000 + paced_intra_sec_ms(u32::from(seq_in_sec), count_in_sec))
+    }
+
+    fn day_utc_bounds(&self, date: NaiveDate) -> Result<(i64, i64), TzError> {
+        chart_day_utc_bounds(date, TzMode::Utc)
     }
 }
 
@@ -123,6 +169,19 @@ impl TimeProjector for TzModeTimeProjector {
     fn project_ms(&self, utc_sec: i64, seq_in_sec: u16) -> Result<i64, TzError> {
         utc_to_chart_ms(utc_sec, seq_in_sec, self.mode)
     }
+
+    fn project_ms_paced(
+        &self,
+        utc_sec: i64,
+        seq_in_sec: u16,
+        count_in_sec: u32,
+    ) -> Result<i64, TzError> {
+        utc_to_chart_ms_paced(utc_sec, seq_in_sec, count_in_sec, self.mode)
+    }
+
+    fn day_utc_bounds(&self, date: NaiveDate) -> Result<(i64, i64), TzError> {
+        chart_day_utc_bounds(date, self.mode)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -139,11 +198,18 @@ impl IanaTimeProjector {
         extra_offset_minutes: i32,
     ) -> Result<Self, TzError> {
         if !(-720..=840).contains(&extra_offset_minutes) {
-            return Err(TzError::InvalidOffset(extra_offset_minutes as i16));
+            return Err(TzError::InvalidOffset(
+                extra_offset_minutes.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            ));
         }
         let zone = match iana_zone {
-            Some(z) if !z.trim().is_empty() => Some(parse_iana(z)?),
-            _ => None,
+            Some(z) => {
+                if z.trim().is_empty() {
+                    return Err(TzError::UnknownIanaZone(z.to_string()));
+                }
+                Some(parse_iana(z)?)
+            }
+            None => None,
         };
         Ok(Self {
             mode_id: mode_id.into(),
@@ -168,6 +234,10 @@ impl TimeProjector for IanaTimeProjector {
         };
         let chart_sec = utc_sec + base_offset_sec + (self.extra_offset_minutes as i64) * 60;
         Ok(chart_sec * 1000 + (seq_in_sec.min(999) as i64))
+    }
+
+    fn day_utc_bounds(&self, date: NaiveDate) -> Result<(i64, i64), TzError> {
+        chart_day_utc_bounds_iana(date, self.zone.as_ref(), self.extra_offset_minutes)
     }
 }
 
@@ -308,8 +378,15 @@ impl StitchedDataProvider {
             return Err(SeamError::InvalidPlan("StitchPlan has no segments".into()));
         }
 
+        if plan.digits > 6 {
+            return Err(SeamError::InvalidPlan(format!(
+                "StitchPlan digits {} exceeds maximum 6",
+                plan.digits
+            )));
+        }
+
         let mut sorted = plan.segments;
-        sorted.sort_by_key(|s| (s.from_day, s.to_day));
+        sorted.sort_by_key(|s| (s.from_day, std::cmp::Reverse(s.to_day)));
 
         let mut opened = Vec::with_capacity(sorted.len());
         let mut gaps = Vec::new();
@@ -326,7 +403,28 @@ impl StitchedDataProvider {
             let hdr = reader.header().clone();
 
             let mut eff_from = seg.from_day.max(hdr.start_day);
-            let eff_to = seg.to_day.min(hdr.end_day);
+            let mut eff_to = seg.to_day.min(hdr.end_day);
+
+            // Narrow to actual active tick range inside this segment so empty trailing days
+            // in an earlier segment do not trim real ticks from a later overlapping segment!
+            if eff_from <= eff_to {
+                if let Some(first_active) = reader.next_non_empty_day(eff_from)? {
+                    if first_active > eff_to {
+                        continue;
+                    }
+                    eff_from = first_active;
+                    let mut last_active = first_active;
+                    for d in (first_active + 1..=eff_to).rev() {
+                        if reader.has_ticks_on_day(d)? {
+                            last_active = d;
+                            break;
+                        }
+                    }
+                    eff_to = last_active;
+                } else {
+                    continue;
+                }
+            }
 
             if let Some(pe) = prev_end {
                 if eff_from <= pe {
@@ -452,9 +550,10 @@ impl DataProvider for StitchedDataProvider {
         };
         if seg.digits != self.digits {
             let scale = 10f64.powi(self.digits as i32);
+            let min_tick = 1.0 / scale;
             for t in out.iter_mut() {
-                t.bid = (t.bid * scale).round() / scale;
-                t.ask = (t.ask * scale).round() / scale;
+                t.bid = ((t.bid * scale).round() / scale).max(min_tick);
+                t.ask = ((t.ask * scale).round() / scale).max(t.bid);
             }
         }
         Ok(count)
@@ -547,18 +646,20 @@ impl FsAskTokenRegistry {
     pub fn register_write_file(&self, path: impl Into<PathBuf>) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let token = format!("ftok_w_{id}");
-        if let Ok(mut map) = self.tokens.write() {
-            map.insert(token.clone(), FsAskTokenKind::WriteFile(path.into()));
-        }
+        self.tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token.clone(), FsAskTokenKind::WriteFile(path.into()));
         token
     }
 
     pub fn register_dir(&self, path: impl Into<PathBuf>) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let token = format!("dtok_{id}");
-        if let Ok(mut map) = self.tokens.write() {
-            map.insert(token.clone(), FsAskTokenKind::Directory(path.into()));
-        }
+        self.tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token.clone(), FsAskTokenKind::Directory(path.into()));
         token
     }
 
@@ -601,13 +702,15 @@ impl FsAskTokenRegistry {
     }
 
     pub fn read_slice(&self, file_token: &str, offset: u64, len: usize) -> Result<Vec<u8>, SeamError> {
+        const MAX_SLICE_BYTES: usize = 32 * 1024 * 1024;
         let path = self.resolve_read_file_path(file_token)?;
         let mut f = File::open(path)?;
         let file_len = f.metadata()?.len();
         if offset >= file_len || len == 0 {
             return Ok(Vec::new());
         }
-        let to_read = usize::min(len, (file_len - offset) as usize);
+        let avail = (file_len - offset).min(MAX_SLICE_BYTES as u64) as usize;
+        let to_read = usize::min(len.min(MAX_SLICE_BYTES), avail);
         f.seek(SeekFrom::Start(offset))?;
         let mut buf = vec![0u8; to_read];
         f.read_exact(&mut buf)?;
@@ -675,10 +778,14 @@ impl FsAskTokenRegistry {
     pub fn remove_in_dir(&self, dir_token: &str, rel_path: &str) -> Result<(), SeamError> {
         let root = self.resolve_dir_path(dir_token)?;
         let target = safe_join_relative(&root, rel_path)?;
-        if !target.exists() {
-            return Ok(());
-        }
-        if target.is_dir() {
+        let meta = match fs::symlink_metadata(&target) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(SeamError::Io(e)),
+        };
+        if meta.file_type().is_symlink() {
+            fs::remove_file(target)?;
+        } else if meta.is_dir() {
             fs::remove_dir_all(target)?;
         } else {
             fs::remove_file(target)?;
@@ -849,9 +956,8 @@ pub fn safe_join_relative(root: &Path, rel_path: &str) -> Result<PathBuf, SeamEr
 /// Ensures neither an existing target nor any existing ancestor resolves via symlink/junction
 /// outside `root`.
 fn verify_no_symlink_escape(root: &Path, target: &Path, raw: &str) -> Result<(), SeamError> {
-    let Ok(canon_root) = fs::canonicalize(root) else {
-        return Ok(());
-    };
+    let canon_root = fs::canonicalize(root)
+        .map_err(|_| SeamError::PathTraversal(raw.to_string()))?;
     let mut probe = target.to_path_buf();
     while !probe.exists() && fs::symlink_metadata(&probe).is_err() {
         if !probe.pop() {

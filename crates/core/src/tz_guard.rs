@@ -147,6 +147,31 @@ pub fn utc_to_chart_ms(utc_sec: i64, seq_in_sec: u16, mode: TzMode) -> Result<i6
     Ok(chart_sec * 1000 + (seq_in_sec.min(999) as i64))
 }
 
+/// Uniform intra-second pacing: distributes `count_in_sec` ticks evenly across `[0..999]` ms
+/// so candles progress smoothly instead of clumping at `0, 1, 2, 3 ms` or spilling into next second.
+pub fn paced_intra_sec_ms(seq_in_sec: u32, count_in_sec: u32) -> i64 {
+    let n = count_in_sec.max(1) as u64;
+    let i = (seq_in_sec as u64).min(n.saturating_sub(1));
+    if n <= 1 {
+        return 0;
+    }
+    if n <= 1000 {
+        ((i * 1000) / n).min(999) as i64
+    } else {
+        ((i * 999) / (n - 1)).min(999) as i64
+    }
+}
+
+pub fn utc_to_chart_ms_paced(
+    utc_sec: i64,
+    seq_in_sec: u16,
+    count_in_sec: u32,
+    mode: TzMode,
+) -> Result<i64, TzError> {
+    let chart_sec = utc_to_chart_sec(utc_sec, mode)?;
+    Ok(chart_sec * 1000 + paced_intra_sec_ms(u32::from(seq_in_sec), count_in_sec))
+}
+
 pub fn chart_sec_to_naive(chart_sec: i64) -> Result<NaiveDateTime, TzError> {
     DateTime::from_timestamp(chart_sec, 0)
         .map(|dt| dt.naive_utc())
@@ -159,7 +184,7 @@ pub fn convert_iana(
     extra_offset_minutes: i32,
 ) -> Result<TzConversionResult, TzError> {
     if !(-720..=840).contains(&extra_offset_minutes) {
-        return Err(TzError::InvalidOffset(extra_offset_minutes as i16));
+        return Err(TzError::InvalidOffset(extra_offset_minutes.clamp(i16::MIN as i32, i16::MAX as i32) as i16));
     }
     let tz = parse_iana(iana_zone)?;
     let dt_utc = DateTime::from_timestamp(utc_sec, 0).ok_or(TzError::InvalidTimestamp(utc_sec))?;
@@ -216,6 +241,47 @@ pub fn chart_day_utc_bounds(chart_date: NaiveDate, mode: TzMode) -> Result<(i64,
         .succ_opt()
         .ok_or_else(|| TzError::InvalidTimeOfDay(chart_date.to_string()))?;
     let (next_start_utc, _) = chart_tod_to_utc_range(next_date, midnight, mode)?;
+    if next_start_utc <= start_utc {
+        return Err(TzError::InvalidTimeOfDay(format!(
+            "calendar date {chart_date} does not exist in zone {}",
+            mode.mode_id()
+        )));
+    }
+    Ok((start_utc, next_start_utc - 1))
+}
+
+/// Resolves a full calendar date `(00:00:00 .. next 00:00:00 - 1)` for an arbitrary IANA zone + extra offset.
+pub fn chart_day_utc_bounds_iana(
+    chart_date: NaiveDate,
+    tz: Option<&Tz>,
+    extra_offset_minutes: i32,
+) -> Result<(i64, i64), TzError> {
+    if !(-720..=840).contains(&extra_offset_minutes) {
+        return Err(TzError::InvalidOffset(
+            extra_offset_minutes.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+        ));
+    }
+    let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid midnight");
+    let next_date = chart_date
+        .succ_opt()
+        .ok_or_else(|| TzError::InvalidTimeOfDay(chart_date.to_string()))?;
+    let start_naive = NaiveDateTime::new(chart_date, midnight)
+        - Duration::minutes(i64::from(extra_offset_minutes));
+    let next_naive = NaiveDateTime::new(next_date, midnight)
+        - Duration::minutes(i64::from(extra_offset_minutes));
+    let start_utc = match tz {
+        Some(z) => resolve_tz_local(z, start_naive)?.0,
+        None => start_naive.and_utc().timestamp(),
+    };
+    let next_start_utc = match tz {
+        Some(z) => resolve_tz_local(z, next_naive)?.0,
+        None => next_naive.and_utc().timestamp(),
+    };
+    if next_start_utc <= start_utc {
+        return Err(TzError::InvalidTimeOfDay(format!(
+            "calendar date {chart_date} skipped or inverted in zone"
+        )));
+    }
     Ok((start_utc, next_start_utc - 1))
 }
 

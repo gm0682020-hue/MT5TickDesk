@@ -38,8 +38,8 @@ pub const DEFAULT_WATCHDOG_STALE_MS: i64 = 2_000;
 /// Heartbeat age threshold (`10,000 ms`) beyond which `Reconnecting` transitions to `Disconnected`.
 pub const DEFAULT_WATCHDOG_DISCONNECT_MS: i64 = 10_000;
 
-/// Retry delays (`2, 4, 6, 8, 10 ms`) for transient Windows AV/indexer file locks.
-const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [2, 4, 6, 8, 10];
+/// Retry delays (~110 ms total) for transient Windows AV/indexer/Wine file locks.
+const WINDOWS_RETRY_DELAYS_MS: [u64; 6] = [2, 5, 10, 18, 30, 45];
 
 /// Connection health derived from `state.json` heartbeat age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +418,25 @@ impl Mailbox {
         Ok(rel)
     }
 
+    /// Law 3: writes an immutable epoch-and-attempt-scoped batch file so retries/partial resends
+    /// NEVER overwrite a file MT5 may still be reading (`batches/batch_<epoch>_<seq>_a<attempt>.bin`).
+    pub fn write_batch_attempt(
+        &self,
+        epoch: u64,
+        seq: u64,
+        attempt: u32,
+        ticks: &[RawMqlTickWire],
+    ) -> Result<String> {
+        if seq == 0 {
+            return Err(BridgeError::InvalidSeq(seq));
+        }
+        let rel = format!("{BATCHES_DIR}/batch_{epoch}_{seq}_a{attempt}.bin");
+        let dst = self.root.join(&rel);
+        let bytes = encode_batch(ticks)?;
+        atomic_write_bytes(&dst, &bytes)?;
+        Ok(rel)
+    }
+
     /// Writes `cmd` atomically as UTF-8 JSON to `cmds/cmd_<seq>.json`.
     ///
     /// If `cmd.seq == 0`, the next monotonic sequence number is assigned automatically.
@@ -455,11 +474,34 @@ impl Mailbox {
         for (seq, path) in numbered {
             let bytes = match read_bytes_if_present_with_retry(&path) {
                 Ok(Some(b)) => b,
-                Ok(None) | Err(_) => continue, // Don't drop already-ingested events on a transient AV lock
+                Ok(None) => continue,
+                // Stop advancing last_evt_seq if a file is transiently locked so it is NEVER skipped!
+                Err(_) => break,
             };
-            let event: IpcEvent = match serde_json::from_slice(&bytes) {
-                Ok(ev) => ev,
-                Err(e) => {
+            let mut event_opt: Option<IpcEvent> = None;
+            let mut parse_err: Option<serde_json::Error> = None;
+            for retry in 0..3 {
+                let raw = if retry == 0 {
+                    bytes.clone()
+                } else {
+                    thread::sleep(Duration::from_millis(5 * retry as u64));
+                    match read_bytes_if_present_with_retry(&path) {
+                        Ok(Some(b)) => b,
+                        _ => break,
+                    }
+                };
+                match serde_json::from_slice::<IpcEvent>(&raw) {
+                    Ok(ev) => {
+                        event_opt = Some(ev);
+                        break;
+                    }
+                    Err(e) => parse_err = Some(e),
+                }
+            }
+            let event: IpcEvent = match event_opt {
+                Some(ev) => ev,
+                None => {
+                    let e = parse_err.expect("parse error recorded");
                     let msg = format!(
                         "quarantined unreadable event {}: {e}",
                         path.file_name().and_then(|s| s.to_str()).unwrap_or("evt")
@@ -526,11 +568,9 @@ impl Mailbox {
             });
         }
         if let Some(inst) = hb.ea_instance_id {
-            // Only lower last_evt_seq on heartbeat when the new EA explicitly reports a smaller counter.
-            let next_evt_floor = hb
-                .last_evt_seq
-                .filter(|&s| s < self.last_evt_seq);
-            if !self.observe_ea_instance(inst, next_evt_floor) {
+            // ALWAYS reset last_evt_seq to 0 when observing a brand-new non-retired EA instance!
+            // Using hb.last_evt_seq (highest written, not consumed) silently drops evt_1..evt_N!
+            if !self.observe_ea_instance(inst, Some(0)) {
                 return Ok(self.last_heartbeat.clone());
             }
         }
@@ -623,8 +663,8 @@ fn is_retryable_windows_lock(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::PermissionDenied {
         return true;
     }
-    // ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33), ERROR_ACCESS_DENIED (5)
-    matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33), ERROR_USER_MAPPED_FILE (1224)
+    matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))
 }
 
 fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
@@ -1044,5 +1084,77 @@ mod tests {
         assert_eq!(polled[0].seq, 1);
         assert!(mbox.take_ea_restarted());
         assert!(!mbox.take_ea_restarted());
+    }
+
+    #[test]
+    fn test_wave5_heartbeat_new_ea_keeps_evt1_and_batch_attempt_filename() {
+        let tmp = TempDir::new("wave5_hb_evt1");
+        let mut mbox = Mailbox::open(&tmp.path).expect("open mailbox");
+
+        let hb1 = json!({
+            "protocol": 1,
+            "ts_utc_ms": 10_000,
+            "symbol": "RPL_EURUSD",
+            "ea_instance_id": 1001,
+            "last_cmd_seq": 10,
+            "last_evt_seq": 50
+        });
+        atomic_write_bytes(&mbox.state_path(), &serde_json::to_vec(&hb1).unwrap()).unwrap();
+        mbox.read_heartbeat().unwrap();
+        // Simulate polling evt_50 on old EA
+        atomic_write_bytes(
+            &mbox.evts_dir().join("evt_50.json"),
+            br#"{"protocol":1,"seq":50,"ea_instance_id":1001,"ts_utc_ms":10001,"event":"ack","payload":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(mbox.poll_events().unwrap().len(), 1);
+
+        // Now heartbeat reports new EA instance (2002) with fresh evt_1 already written
+        let hb2 = json!({
+            "protocol": 1,
+            "ts_utc_ms": 11_000,
+            "symbol": "RPL_EURUSD",
+            "ea_instance_id": 2002,
+            "last_cmd_seq": 0,
+            "last_evt_seq": 1
+        });
+        atomic_write_bytes(&mbox.state_path(), &serde_json::to_vec(&hb2).unwrap()).unwrap();
+        atomic_write_bytes(
+            &mbox.evts_dir().join("evt_1.json"),
+            br#"{"protocol":1,"seq":1,"ea_instance_id":2002,"ts_utc_ms":11001,"event":"ack","payload":{"batch_seq":1}}"#,
+        )
+        .unwrap();
+        mbox.read_heartbeat().unwrap();
+        assert!(mbox.take_ea_restarted());
+        let polled = mbox.poll_events().unwrap();
+        assert_eq!(polled.len(), 1, "evt_1 after heartbeat EA restart must NOT be dropped");
+        assert_eq!(polled[0].seq, 1);
+
+        // Law 3 batch attempt naming & CRC integrity
+        let ticks = vec![RawMqlTickWire::quote(1_730_000_000, 1_730_000_000_000, 1.10, 1.11)];
+        let rel = mbox.write_batch_attempt(7, 42, 3, &ticks).unwrap();
+        assert_eq!(rel, "batches/batch_7_42_a3.bin");
+        let raw = fs::read(mbox.root().join(&rel)).unwrap();
+        assert_eq!(decode_batch(&raw).unwrap(), ticks);
+    }
+
+    #[test]
+    fn test_wave5_strict_protocol_and_mailbox_traversal_reject() {
+        // Missing protocol field on incoming event/heartbeat must fail deserialization
+        let missing_evt = br#"{"seq":1,"ts_utc_ms":100,"event":"ack","payload":{}}"#;
+        assert!(serde_json::from_slice::<IpcEvent>(missing_evt).is_err());
+        let missing_hb = br#"{"ts_utc_ms":100}"#;
+        assert!(serde_json::from_slice::<BridgeHeartbeat>(missing_hb).is_err());
+
+        // Path traversal in batch_file/dump_file/tpl_file/out_file must fail validate()
+        for bad in ["../secret.bin", "batches/../../evil.bin", "C:\\abs.bin", "other/file.bin"] {
+            let cmd = IpcCommand::new(
+                1,
+                1000,
+                IpcAction::LoadBatch,
+                json!({ "symbol": "RPL_EURUSD", "batch_file": bad, "seq": 1, "bulk": false }),
+            );
+            assert!(cmd.validate().is_err(), "expected traversal rejection for {bad}");
+        }
     }
 }

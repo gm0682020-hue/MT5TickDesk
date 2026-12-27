@@ -44,9 +44,15 @@ pub struct CtfProfile {
 pub struct RawTick {
     pub unix_sec: u32,
     pub seq_in_sec: u16,
+    #[serde(default = "default_count_in_sec")]
+    pub count_in_sec: u32,
     pub bid: f64,
     pub ask: f64,
     pub flags: u8,
+}
+
+fn default_count_in_sec() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +95,32 @@ impl CtfReader {
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]);
             offsets.push(off);
+        }
+
+        // Validate monotonic non-decreasing non-zero offsets within [start_day..=end_day]
+        let mut prev_nonzero: Option<(u32, u64)> = None;
+        for d in header.start_day..=header.end_day {
+            let off = offsets[d as usize];
+            if off == 0 {
+                continue;
+            }
+            if off < CTF_DATA_START || off > file_len {
+                return Err(CtfError::OffsetOutOfRange {
+                    day: d,
+                    offset: off,
+                    file_len,
+                });
+            }
+            if let Some((_pd, po)) = prev_nonzero {
+                if off < po {
+                    return Err(CtfError::CorruptChunk {
+                        day: d,
+                        offset: off,
+                        reason: "day offset table is non-monotonic",
+                    });
+                }
+            }
+            prev_nonzero = Some((d, off));
         }
 
         Ok(Self {
@@ -182,6 +214,15 @@ impl CtfReader {
 
     pub fn read_day_ticks(&mut self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, CtfError> {
         out.clear();
+        let res = self.read_day_ticks_inner(day, out);
+        if res.is_err() {
+            // Never leave partial corrupt day ticks visible in caller's buffer
+            out.clear();
+        }
+        res
+    }
+
+    fn read_day_ticks_inner(&mut self, day: u32, out: &mut Vec<RawTick>) -> Result<usize, CtfError> {
         let Some((off0, off1)) = self.day_byte_range(day)? else {
             return Ok(0);
         };
@@ -250,11 +291,11 @@ impl CtfReader {
             let bb = (fl >> 3) & 0x07;
             let ab = fl & 0x07;
 
-            if first_tick && tb != 3 {
+            if first_tick && (tb != 3 || bb != 7 || ab != 7) {
                 return Err(CtfError::CorruptChunk {
                     day,
                     offset: record_offset,
-                    reason: "first tick in day chunk must encode full u32 timestamp (tb == 3)",
+                    reason: "first tick in day chunk must encode full u32 timestamp, bid, and ask (tb==3, bb==7, ab==7)",
                 });
             }
 
@@ -329,6 +370,7 @@ impl CtfReader {
             out.push(RawTick {
                 unix_sec: ts,
                 seq_in_sec,
+                count_in_sec: 1,
                 bid: (bid_raw as f64) / scale,
                 ask: (ask_raw as f64) / scale,
                 flags: 0x06, // TICK_FLAG_BID | TICK_FLAG_ASK
@@ -348,6 +390,21 @@ impl CtfReader {
                 offset: off0 + bytes_consumed,
                 reason: "consumed byte count does not match day chunk length",
             });
+        }
+
+        // Populate exact per-second tick counts for smooth uniform intra-second pacing
+        let mut run_start = 0usize;
+        while run_start < out.len() {
+            let sec = out[run_start].unix_sec;
+            let mut run_end = run_start + 1;
+            while run_end < out.len() && out[run_end].unix_sec == sec {
+                run_end += 1;
+            }
+            let cnt = (run_end - run_start) as u32;
+            for item in &mut out[run_start..run_end] {
+                item.count_in_sec = cnt;
+            }
+            run_start = run_end;
         }
 
         Ok(out.len())
@@ -375,10 +432,14 @@ impl CtfReader {
         let ts = u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
         let bid_raw = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
         let ask_raw = u32::from_le_bytes([buf[9], buf[10], buf[11], buf[12]]);
+        if bid_raw == 0 || bid_raw > ask_raw {
+            return Ok(None);
+        }
         let scale = 10f64.powi(self.header.digits as i32);
         Ok(Some(RawTick {
             unix_sec: ts,
             seq_in_sec: 0,
+            count_in_sec: 1,
             bid: (bid_raw as f64) / scale,
             ask: (ask_raw as f64) / scale,
             flags: 0x06,
@@ -398,6 +459,7 @@ impl CtfReader {
         let mut winter_sun_hours: Vec<u32> = Vec::new();
         let mut summer_sun_hours: Vec<u32> = Vec::new();
 
+        let mut counts_sat_non_rollover = 0u32;
         for d in self.header.start_day..=self.header.end_day {
             if !self.has_ticks_on_day(d)? {
                 continue;
@@ -410,7 +472,23 @@ impl CtfReader {
 
             if let Some(date) = NaiveDate::from_num_days_from_ce_opt(719_163 + d as i32) {
                 match date.weekday() {
-                    Weekday::Sat => saturday_days += 1,
+                    Weekday::Sat => {
+                        saturday_days += 1;
+                        if let Ok(Some(t)) = self.peek_first_tick_of_day(d) {
+                            let hr = (t.unix_sec % 86_400) / 3600;
+                            // Crypto trades across the full Saturday; broker-shifted FX only spills into Sat 00:00..01:59
+                            if hr >= 3 {
+                                counts_sat_non_rollover += 1;
+                            }
+                        }
+                        if saturday_days == 1 && counts_sat_non_rollover == 0 {
+                            if let Some((off0, off1)) = self.day_byte_range(d).ok().flatten() {
+                                if off1 - off0 > 2000 {
+                                    counts_sat_non_rollover += 1;
+                                }
+                            }
+                        }
+                    }
                     Weekday::Sun => {
                         let m = date.month();
                         if matches!(m, 1 | 2 | 12) && winter_sun_hours.len() < 12 {
@@ -452,14 +530,17 @@ impl CtfReader {
             if hrs.is_empty() {
                 return None;
             }
-            let mut counts = std::collections::HashMap::<u32, usize>::new();
+            let mut counts = std::collections::BTreeMap::<u32, usize>::new();
             for &h in hrs {
                 *counts.entry(h).or_insert(0) += 1;
             }
-            counts.into_iter().max_by_key(|(_, c)| *c).map(|(h, _)| h)
+            counts
+                .into_iter()
+                .max_by(|(ha, ca), (hb, cb)| ca.cmp(cb).then_with(|| hb.cmp(ha)))
+                .map(|(h, _)| h)
         };
 
-        let is_24_7 = saturday_days >= 2;
+        let is_24_7 = saturday_days >= 2 || counts_sat_non_rollover >= 1;
         let w_hr = mode_hour(&winter_sun_hours);
         let s_hr = mode_hour(&summer_sun_hours);
 
@@ -569,11 +650,15 @@ pub fn derive_symbol_from_path(path: &Path) -> String {
         .or_else(|| stem.strip_prefix("ticks_"))
         .unwrap_or(stem);
 
-    // Strip common split suffixes like _2, _3, _part1
+    // Strip common split suffixes like _2, _3, _part1 while preserving index symbols (US_30, NAS_100, SPX_500)
     if let Some((base, suffix)) = stripped.rsplit_once('_') {
+        let is_index_base = matches!(
+            base.to_ascii_uppercase().as_str(),
+            "US" | "NAS" | "SPX" | "UK" | "DE" | "FR" | "EU" | "JP" | "HK" | "AU" | "NL" | "ES" | "CH"
+        );
         if !base.is_empty()
-            && (suffix.chars().all(|c| c.is_ascii_digit())
-                || suffix.to_ascii_lowercase().starts_with("part"))
+            && (suffix.to_ascii_lowercase().starts_with("part")
+                || (!is_index_base && !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())))
         {
             return base.to_string();
         }

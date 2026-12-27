@@ -126,7 +126,14 @@ impl From<io::Error> for SeamError {
 pub enum ReplayError {
     NoDataLoaded,
     BridgeDisconnected,
+    Halted(String),
     InvalidSpeed(f64),
+    InvalidSpeedRange {
+        speed: f64,
+        min: f64,
+        max: f64,
+        mode: &'static str,
+    },
     InvalidTimeframe(u32),
     InvalidCursor(String),
     SeekOutOfRange(i64),
@@ -139,7 +146,11 @@ impl fmt::Display for ReplayError {
         match self {
             ReplayError::NoDataLoaded => write!(f, "no tick data source loaded"),
             ReplayError::BridgeDisconnected => write!(f, "MT5 bridge disconnected"),
+            ReplayError::Halted(reason) => write!(f, "replay halted pending recovery: {reason}"),
             ReplayError::InvalidSpeed(s) => write!(f, "invalid replay speed: {s} (expected 0.25..=500.0)"),
+            ReplayError::InvalidSpeedRange { speed, min, max, mode } => {
+                write!(f, "invalid replay speed for {mode} mode: {speed} (expected {min}..={max})")
+            }
             ReplayError::InvalidTimeframe(tf) => write!(f, "invalid timeframe seconds: {tf}"),
             ReplayError::InvalidCursor(m) => write!(f, "invalid replay cursor: {m}"),
             ReplayError::SeekOutOfRange(ts) => write!(f, "seek timestamp {ts} out of data range"),
@@ -190,7 +201,16 @@ impl fmt::Display for CoreError {
     }
 }
 
-impl std::error::Error for CoreError {}
+impl std::error::Error for CoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CoreError::Ctf(e) => Some(e),
+            CoreError::Tz(e) => Some(e),
+            CoreError::Seam(e) => Some(e),
+            CoreError::Replay(e) => Some(e),
+        }
+    }
+}
 
 impl From<CtfError> for CoreError {
     fn from(value: CtfError) -> Self {

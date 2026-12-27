@@ -260,28 +260,41 @@ fn test_host_api_stitch_plan_5310_guard_and_60b_mailbox_batch() {
     assert_eq!(snap.total_ticks_emitted, 3);
     assert_eq!(snap.clamped_5310_count, 1);
 
-    // Verify 60B CRTB binary batch was written cleanly to Common/Files/CleanReplay/batches/batch_1.bin
-    let batch_path = common_files
-        .join("CleanReplay")
-        .join("batches")
-        .join("batch_1.bin");
-    assert!(batch_path.is_file());
-    let batch_bytes = fs::read(&batch_path).unwrap();
-    let decoded = decode_batch(&batch_bytes).expect("decode CRTB 60B batch");
-    assert_eq!(decoded.len(), 3);
-    assert!(decoded[1].time_msc >= decoded[0].time_msc, "5310 monotonic invariant on wire");
-    assert!(decoded[2].time_msc > decoded[1].time_msc);
-
-    // Verify LoadBatch IPC command exists in cmds/
+    // Verify 60B CRTB binary batch(es) written cleanly via Law-3 attempt filenames & Law-1 day splitting
     let cmds_dir = common_files.join("CleanReplay").join("cmds");
     let mut cmd_actions = Vec::new();
+    let mut load_batches: Vec<(u64, String)> = Vec::new();
     for entry in fs::read_dir(&cmds_dir).unwrap() {
         let bytes = fs::read(entry.unwrap().path()).unwrap();
         let cmd: IpcCommand = serde_json::from_slice(&bytes).unwrap();
+        if cmd.action == IpcAction::LoadBatch {
+            let bseq = cmd.payload.get("seq").and_then(|v| v.as_u64()).unwrap_or(cmd.seq);
+            let bf = cmd
+                .payload
+                .get("batch_file")
+                .and_then(|v| v.as_str())
+                .expect("LoadBatch command must carry batch_file")
+                .to_string();
+            load_batches.push((bseq, bf));
+        }
         cmd_actions.push(cmd.action);
     }
     assert!(cmd_actions.contains(&IpcAction::InitSymbol));
     assert!(cmd_actions.contains(&IpcAction::LoadBatch));
+    assert!(!load_batches.is_empty());
+    load_batches.sort_by_key(|(s, _)| *s);
+
+    let mut decoded = Vec::new();
+    for (_bseq, rel_batch) in load_batches {
+        assert!(rel_batch.starts_with("batches/batch_") && rel_batch.contains("_a1.bin"), "unexpected batch_file: {rel_batch}");
+        let batch_path = common_files.join("CleanReplay").join(&rel_batch);
+        assert!(batch_path.is_file(), "missing batch file {}", batch_path.display());
+        let batch_bytes = fs::read(&batch_path).unwrap();
+        decoded.extend(decode_batch(&batch_bytes).expect("decode CRTB 60B batch"));
+    }
+    assert_eq!(decoded.len(), 3);
+    assert!(decoded[1].time_msc >= decoded[0].time_msc, "5310 monotonic invariant on wire");
+    assert!(decoded[2].time_msc > decoded[1].time_msc);
 
     // Verify chart.setObject + storage roundtrip
     host.chart_set_object(
@@ -1266,4 +1279,74 @@ fn test_app_settings_last_ctf_dir_roundtrip() {
         serde_json::from_str(&serde_json::to_string(&with_dir).unwrap()).unwrap();
     assert_eq!(rt.last_ctf_dir.as_deref(), Some(r"E:\data\ticks"));
     assert!(rt.journal_compact);
+}
+
+#[test]
+fn test_wave5_outbox_halt_blocks_play_step_and_stale_epoch_ack_ignored() {
+    let tmp = TempDir::new("wave5_outbox_epoch");
+    let app_data = tmp.path.join("appdata");
+    let plugins_dir = tmp.path.join("plugins");
+    let common_files = tmp.path.join("common_files");
+    let ctf_path = tmp.path.join("sim_ticks_EURUSD.ctf");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::create_dir_all(&common_files).unwrap();
+
+    let t0 = 1_730_000_000u32;
+    write_synthetic_ctf(
+        &ctf_path,
+        5,
+        &[
+            (t0, 110_000, 110_010),
+            (t0 + 1, 110_005, 110_015),
+            (t0 + 2, 110_010, 110_020),
+        ],
+    );
+
+    let state = AppState::new(plugins_dir, app_data);
+    state.shared.set_common_path(&common_files).unwrap();
+    *state.shared.last_bridge_status.lock().unwrap() = cleanreplay_bridge::BridgeStatus::Connected;
+    state.shared.open_ctf_file(&ctf_path).unwrap();
+
+    let host = AppHostApi::new(state.shared.clone());
+    state
+        .shared
+        .record_outbox_failure_and_pause(999, 1, 3, "injected MT5 failure".to_string());
+    assert!(state.shared.outbox_halted.load(Ordering::Acquire));
+    assert!(host.replay_play().is_err(), "Play must be rejected while outbox is halted");
+    assert!(host.replay_step_ticks(1).is_err(), "Step must be rejected while outbox is halted");
+
+    // Clear halt and dispatch a batch in current epoch, then feed a stale-epoch ack -> must NOT clear outbox!
+    state.shared.outbox_halted.store(false, Ordering::Release);
+    state.shared.replay.lock().unwrap().clear_halt();
+    let batch = state.shared.replay.lock().unwrap().step_ticks(1).unwrap();
+    let cur_epoch = state.shared.replay.lock().unwrap().symbol_epoch();
+    state.shared.dispatch_batches(&batch).unwrap();
+    assert_eq!(state.shared.outbox.lock().unwrap().len(), 1);
+
+    let stale_evt = serde_json::json!({
+        "protocol": 1,
+        "seq": 1,
+        "ts_utc_ms": 1_730_000_000_100i64,
+        "event": "ack",
+        "payload": { "epoch": cur_epoch.saturating_add(99), "batch_seq": batch[0].batch_seq, "added": 1 }
+    });
+    fs::write(
+        common_files.join("CleanReplay").join("evts").join("evt_1.json"),
+        serde_json::to_vec(&stale_evt).unwrap(),
+    )
+    .unwrap();
+    state.tick_pump_step(0.05);
+    assert_eq!(state.shared.outbox.lock().unwrap().len(), 1, "stale/wrong epoch ack must not clear live outbox");
+}
+
+#[test]
+fn test_wave5_chart_tz_start_midnight_bounds() {
+    let proj = crate::state::build_time_projector("NY_CLOSE_EET", 0).unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2024, 11, 4).unwrap();
+    let (start_utc, end_utc) = proj.day_utc_bounds(date).unwrap();
+    // In winter EET (UTC+2), 2024-11-04 00:00 EET is 2024-11-03 22:00 UTC (NOT 2024-11-04 00:00 UTC!)
+    let utc_midnight = date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    assert_eq!(start_utc, utc_midnight - 7_200, "chart-TZ midnight must start 2h before UTC midnight in winter EET");
+    assert_eq!(end_utc - start_utc, 86_399);
 }

@@ -212,36 +212,17 @@ pub async fn replay_start_simulation(
     create_new_session: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
     let shared = state.shared.clone();
-    if let Some(tz) = tz_mode.as_ref().filter(|s| !s.trim().is_empty()) {
-        let off = custom_tz_offset_minutes.unwrap_or(0);
-        let needs_tz_apply = {
-            let s = shared.settings.lock().unwrap();
-            s.tz_mode != *tz || s.custom_tz_offset_minutes != off
-        };
-        if needs_tz_apply {
-            let _ = shared.apply_timezone(tz, off);
-        }
+    // Apply timezone strictly before opening/seeking, failing loudly on invalid zone
+    let resolved_tz = tz_mode
+        .as_ref()
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+    let resolved_off = custom_tz_offset_minutes.unwrap_or_else(|| {
+        shared.settings.lock().unwrap().custom_tz_offset_minutes
+    });
+    if let Some(ref tz) = resolved_tz {
+        shared.apply_timezone(tz, resolved_off)?;
     }
-    {
-        let mut s = shared.settings.lock().unwrap();
-        s.last_ctf_path = Some(path.clone());
-        if let Some(parent) = Path::new(&path).parent() {
-            let pstr = parent.to_string_lossy().to_string();
-            if !pstr.trim().is_empty() {
-                s.last_ctf_dir = Some(pstr);
-            }
-        }
-        if let Some(ref tf) = timeframe.clone().filter(|t| !t.trim().is_empty()) {
-            s.last_timeframe = tf.clone();
-        }
-        if let Some(wu) = warmup_days {
-            s.last_warmup_days = wu.min(60);
-        }
-        if let Some(ref sd) = start_date.clone().filter(|d| !d.trim().is_empty()) {
-            s.last_start_date = Some(sd.clone());
-        }
-    }
-    shared.save_app_settings();
     shared.logger.log(
         "INFO",
         "replay",
@@ -252,37 +233,71 @@ pub async fn replay_start_simulation(
         None,
     );
     let sd_for_session = start_date.clone();
+    let tf_for_settings = timeframe.clone();
+    let path_for_settings = path.clone();
     let should_create_session = create_new_session.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
+        // Refresh bridge heartbeat once before opening so we don't hit a stale initial Disconnected race!
+        {
+            let mut mb_guard = shared.mailbox.lock().unwrap();
+            if let Some(mb) = mb_guard.as_mut() {
+                let _ = mb.read_heartbeat();
+                let st = mb.watchdog_status(crate::state::now_utc_ms());
+                *shared.last_bridge_status.lock().unwrap() = st;
+            }
+        }
         let snap = {
             let _io_guard = shared.replay_io_lock.lock().unwrap();
             let mut snap = shared.open_ctf_file_unlocked(Path::new(&path))?;
+            if snap.start_day > snap.end_day {
+                return Err("archive has invalid day bounds (start_day > end_day)".to_string());
+            }
             let sym = snap
                 .symbol
                 .clone()
                 .ok_or_else(|| "opened .ctf has no symbol".to_string())?;
-            // Immediately create a real standalone session folder so snapshots/trades live in it from tick 0
+            // Persist settings only AFTER archive opens and validates cleanly
+            {
+                let mut s = shared.settings.lock().unwrap();
+                s.last_ctf_path = Some(path_for_settings.clone());
+                if let Some(parent) = Path::new(&path_for_settings).parent() {
+                    let pstr = parent.to_string_lossy().to_string();
+                    if !pstr.trim().is_empty() {
+                        s.last_ctf_dir = Some(pstr);
+                    }
+                }
+                if let Some(ref tf) = tf_for_settings.clone().filter(|t| !t.trim().is_empty()) {
+                    s.last_timeframe = tf.clone();
+                }
+                if let Some(wu) = warmup_days {
+                    s.last_warmup_days = wu.min(60);
+                }
+                if let Some(ref sd) = sd_for_session.clone().filter(|d| !d.trim().is_empty()) {
+                    s.last_start_date = Some(sd.clone());
+                }
+            }
+            shared.save_app_settings();
+
             if should_create_session {
                 let mut ws = shared.workspace.lock().unwrap();
-                if let Ok(summary) = ws.create_unique_session(
+                let summary = ws.create_unique_session(
                     session_name.as_deref(),
                     &sym,
                     sd_for_session.as_deref(),
-                ) {
-                    let st = ws.status();
-                    drop(ws);
-                    shared.emit_json("workspace:changed", json!(st));
-                    shared.pending_kernel_events.lock().unwrap().push_back((
-                        "workspace.saveChanged".to_string(),
-                        json!({ "activeSave": summary.name }),
-                    ));
-                    shared.logger.log(
-                        "INFO",
-                        "workspace",
-                        format!("Created new session folder '{}'", summary.name),
-                        Some(json!({ "path": summary.path })),
-                    );
-                }
+                )?;
+                let st = ws.status();
+                drop(ws);
+                shared.emit_json("workspace:changed", json!(st));
+                shared.pending_kernel_events.lock().unwrap().push_back((
+                    "workspace.saveChanged".to_string(),
+                    json!({ "activeSave": summary.name }),
+                ));
+                shared.logger.log(
+                    "INFO",
+                    "workspace",
+                    format!("Created new session folder '{}'", summary.name),
+                    Some(json!({ "path": summary.path })),
+                );
             }
             shared
                 .pending_on_session_open
@@ -295,20 +310,28 @@ pub async fn replay_start_simulation(
             if let Some(date_str) = start_date.filter(|s| !s.trim().is_empty()) {
                 if let Some(target_day_raw) = iso_to_days(&date_str) {
                     let target_day = target_day_raw.clamp(snap.start_day, snap.end_day);
-                    let warmup_day = target_day.saturating_sub(wu).max(snap.start_day);
-                    let target_utc = i64::from(target_day) * 86_400;
+                    let target_date = chrono::NaiveDate::from_num_days_from_ce_opt(719_163 + target_day as i32)
+                        .ok_or_else(|| format!("invalid target date '{date_str}'"))?;
+                    // Bug #2 fix: compute chart-TZ midnight (NOT UTC midnight!) via TimeProjector::day_utc_bounds
+                    let (target_utc, warmup_start_utc) = {
+                        let proj = shared.replay.lock().unwrap().projector();
+                        let (t_start, _) = proj
+                            .day_utc_bounds(target_date)
+                            .map_err(|e| e.to_string())?;
+                        let wu_date = target_date - chrono::Duration::days(i64::from(wu));
+                        let (w_start, _) = proj
+                            .day_utc_bounds(wu_date)
+                            .unwrap_or((t_start - i64::from(wu) * 86_400, t_start));
+                        (t_start.max(0), w_start.max(i64::from(snap.start_day) * 86_400))
+                    };
 
-                    let batches = {
-                        let mut r = shared.replay.lock().unwrap();
-                        if let Some(mut cur) = r.get_cursor() {
-                            cur.day = warmup_day;
-                            cur.tick_in_day = 0;
-                            cur.unix_sec = 0;
-                            cur.seq_in_sec = 0;
-                            cur.last_emitted_ms = None;
-                            let _ = r.restore_cursor(cur);
-                        }
-                        let bs = r
+                    let has_mb = shared.mailbox.lock().unwrap().is_some();
+                    let bridge_ok = *shared.last_bridge_status.lock().unwrap()
+                        == cleanreplay_bridge::BridgeStatus::Connected;
+                    let mut r = shared.replay.lock().unwrap();
+                    r.set_session_start_utc(Some(warmup_start_utc));
+                    if !has_mb || bridge_ok {
+                        let res = r
                             .seek_utc_with_warmup(
                                 target_utc,
                                 wu,
@@ -317,23 +340,25 @@ pub async fn replay_start_simulation(
                                     bulk: true,
                                 },
                             )
-                            .map(|res| res.batches)
-                            .unwrap_or_default();
+                            .map_err(|e| e.to_string())?;
                         snap = r.snapshot();
-                        bs
-                    };
-                    let _ = shared.dispatch_batches(&batches);
+                        let bs = res.batches;
+                        drop(r);
+                        shared.dispatch_batches(&bs)?;
+                    } else {
+                        snap = r.snapshot();
+                    }
                 }
             }
 
-            let _ = shared.send_ipc_command(
+            shared.send_ipc_command(
                 cleanreplay_bridge::IpcAction::OpenChart,
                 &cleanreplay_bridge::OpenChartPayload {
                     symbol: mt5_symbol_name(&sym),
                     timeframe: tf,
                     template_opt: None,
                 },
-            );
+            )?;
             snap
         };
         shared
@@ -479,7 +504,19 @@ pub fn replay_play_pause(state: State<'_, AppState>) -> Result<ReplaySnapshot, S
         let mut r = state.shared.replay.lock().unwrap();
         match r.state() {
             cleanreplay_core::ReplayState::Playing => r.pause(),
-            _ => r.play().map_err(|e| e.to_string())?,
+            _ => {
+                if state
+                    .shared
+                    .outbox_halted
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Err(
+                        "Playback is halted on a failed MT5 batch. Retry or reset before pressing Play."
+                            .to_string(),
+                    );
+                }
+                r.play().map_err(|e| e.to_string())?;
+            }
         }
         r.snapshot()
     };
@@ -495,6 +532,15 @@ pub fn replay_step(
     tf_seconds: Option<u32>,
     bar_end: Option<bool>,
 ) -> Result<ReplaySnapshot, String> {
+    if state
+        .shared
+        .outbox_halted
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(
+            "Playback is halted on a failed MT5 batch. Retry or reset before stepping.".to_string(),
+        );
+    }
     let at_bar_end = bar_end.unwrap_or_else(|| state.shared.settings.lock().unwrap().bar_step_at_end);
     if bars == Some(0) || (bars.is_none() && ticks == Some(0)) {
         return Ok(state.shared.replay.lock().unwrap().snapshot());
@@ -512,7 +558,18 @@ pub fn replay_step(
             };
             (batches, r.snapshot())
         };
-        state.shared.dispatch_batches(&batches)?;
+        if let Err((failing_seq, err)) = state.shared.dispatch_batches_detailed(&batches) {
+            let cnt = batches
+                .iter()
+                .find(|b| b.batch_seq == failing_seq)
+                .map(|b| b.ticks.len())
+                .unwrap_or(0);
+            state
+                .shared
+                .record_outbox_failure_and_pause(failing_seq, cnt, 3, err.clone());
+            return Err(err);
+        }
+        state.shared.record_step_extremes(&batches, &snap);
         snap
     };
     state
@@ -596,10 +653,15 @@ pub fn replay_seek_utc(
                 .map_err(|e| e.to_string())?
         };
         let snap = state.shared.replay.lock().unwrap().snapshot();
-        if res.is_rewind {
+        *state.shared.pending_tick_extremes.lock().unwrap() = None;
+        *state.shared.last_auto_pause_bid.lock().unwrap() = None;
+        if res.requires_mt5_reset {
             state.shared.outbox.lock().unwrap().clear();
+            state
+                .shared
+                .outbox_halted
+                .store(false, std::sync::atomic::Ordering::Release);
             *state.shared.last_outbox_error.lock().unwrap() = None;
-            *state.shared.last_auto_pause_bid.lock().unwrap() = None;
             state
                 .shared
                 .last_dispatched_ms
@@ -609,7 +671,8 @@ pub fn replay_seek_utc(
                     "INFO",
                     "replay",
                     format!(
-                        "Rewind reset_symbol -> {sym} (from_utc={from_utc_sec} -> target_utc={utc_sec}, warmup_days={warmup_days})"
+                        "Rewind/reset reset_symbol -> {sym} (from_utc={from_utc_sec} -> target_utc={utc_sec}, warmup_days={warmup_days}, epoch={})",
+                        snap.symbol_epoch
                     ),
                     None,
                 );
@@ -617,11 +680,11 @@ pub fn replay_seek_utc(
                     cleanreplay_bridge::IpcAction::ResetSymbol,
                     &cleanreplay_bridge::ResetSymbolPayload {
                         symbol: mt5_symbol_name(&sym),
+                        epoch: Some(snap.symbol_epoch),
                     },
                 )?;
             }
         } else {
-            *state.shared.last_auto_pause_bid.lock().unwrap() = None;
             state.shared.logger.log(
                 "INFO",
                 "replay",
@@ -635,11 +698,28 @@ pub fn replay_seek_utc(
         state.shared.dispatch_batches(&res.batches)?;
         snap
     };
-    state
-        .shared
-        .plugin_sync_dirty
-        .store(true, std::sync::atomic::Ordering::Release);
     state.shared.emit_snapshot_if_due(true);
+    // Emit sync tick.batch BEFORE after.seek so plugins never see stale pre-seek quote!
+    let cur_bid = snap.bid.unwrap_or(0.0);
+    let cur_ask = snap.ask.unwrap_or(cur_bid);
+    state.kernel.emit_action(
+        "tick.batch",
+        &json!({
+            "symbol": snap.symbol.clone().unwrap_or_default(),
+            "digits": snap.digits,
+            "count": 0,
+            "first_utc_sec": snap.utc_sec,
+            "last_utc_sec": snap.utc_sec,
+            "last_chart_ms": snap.chart_ms,
+            "last_bid": cur_bid,
+            "last_ask": cur_ask,
+            "min_bid": cur_bid,
+            "max_bid": cur_bid,
+            "min_ask": cur_ask,
+            "max_ask": cur_ask,
+            "state": snap.state,
+        }),
+    );
     state.kernel.emit_action(
         cleanreplay_plugins::hooks::canonical::AFTER_SEEK,
         &json!({
@@ -676,8 +756,13 @@ pub fn replay_restore_cursor(
         };
         let (sym_opt, digits) = sym_digits;
         state.shared.outbox.lock().unwrap().clear();
+        state
+            .shared
+            .outbox_halted
+            .store(false, std::sync::atomic::Ordering::Release);
         *state.shared.last_outbox_error.lock().unwrap() = None;
         *state.shared.last_auto_pause_bid.lock().unwrap() = None;
+        *state.shared.pending_tick_extremes.lock().unwrap() = None;
         if let Some(sym) = sym_opt {
             state.shared.notify_mt5_init_symbol(&sym, digits)?;
         }
@@ -1313,10 +1398,7 @@ pub fn replay_set_timezone(
     let updated = state.shared.apply_timezone(&mode, off)?;
     // Sync timezone-presets plugin without feedback-looping back into apply_timezone
     if state.kernel.is_active("timezone-presets") {
-        state
-            .shared
-            .suppress_tz_plugin_feedback
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _tz_guard = crate::state::SuppressTzGuard::acquire(&state.shared.suppress_tz_plugin_feedback);
         let _ = state.kernel.dispatch_ui_message(
             "timezone-presets",
             "tz-settings",
@@ -1329,10 +1411,6 @@ pub fn replay_set_timezone(
                 }
             }),
         );
-        state
-            .shared
-            .suppress_tz_plugin_feedback
-            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
     Ok(updated)
 }

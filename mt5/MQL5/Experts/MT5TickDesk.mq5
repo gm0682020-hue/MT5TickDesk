@@ -20,6 +20,7 @@ int ShellExecuteW(long hwnd, string operation, string file, string parameters, s
 
 input bool   EnableAutoLaunch = true;  // Auto-launch standard %LOCALAPPDATA%\MT5TickDesk\cleanreplay.exe (or InpAppExePath) when Allow DLL imports is ON
 input string InpAppExePath    = "";    // Optional explicit local path to cleanreplay.exe (UNC paths rejected; install_path.txt is ignored)
+input bool   InpUseRatesSync  = false; // Default false: MT5 native tick-to-bar builder is single source of truth; toggle true only for A/B oracle test
 
 struct CrManagedChart
 {
@@ -35,29 +36,60 @@ struct CrPendingTplAttach
    ulong  ready_at_ms;
 };
 
+struct CrPendingCmd
+{
+   long   seq;
+   string rel_path;
+};
+
+struct CrSymbolSnapshot
+{
+   bool   valid;
+   string group;
+   long   digits;
+   double point;
+   double tick_size;
+   double tick_value;
+   double contract_size;
+   double vol_min;
+   double vol_max;
+   double vol_step;
+   long   stops_level;
+   long   spread_float;
+   long   chart_mode;
+   long   calc_mode;
+   string cur_base;
+   string cur_profit;
+   string cur_margin;
+};
+
 CrManagedChart     g_charts[];
 CrPendingTplAttach g_pending_tpl[];
 CrHotkeyBinding    g_hotkeys[];
-long               g_last_cmd_seq      = 0;
-long               g_unreadable_seq    = -1;
-int                g_unreadable_tries  = 0;
-long               g_evt_seq           = 0;
-long            g_ea_instance_id    = 0;
-bool            g_ticks_dirty       = false;
-string          g_active_symbol     = "";
-double          g_active_point      = 0.0;
-string          g_cur_bar_symbol    = "";
-bool            g_has_cur_bar       = false;
-MqlRates        g_cur_bar;
-MqlRates        g_m1_history[];
-long            g_last_time_msc     = 0;
-int             g_timer_ms          = 200;
-ulong           g_last_batch_ms     = 0;
-ulong           g_last_heartbeat_ms = 0;
+long               g_last_cmd_seq           = 0;
+long               g_unreadable_seq         = -1;
+ulong              g_unreadable_first_ms    = 0;
+long               g_evt_seq                = 0;
+long               g_ea_instance_id         = 0;
+ulong              g_current_epoch          = 0;
+long               g_last_applied_batch_seq = 0;
+string             g_last_applied_symbol    = "";
+bool               g_ticks_dirty            = false;
+string             g_active_symbol          = "";
+double             g_active_point           = 0.0;
+string             g_cur_bar_symbol         = "";
+bool               g_has_cur_bar            = false;
+MqlRates           g_cur_bar;
+MqlRates           g_m1_history[];
+long               g_last_time_msc          = 0;
+int                g_timer_ms               = 200;
+ulong              g_last_batch_ms          = 0;
+ulong              g_last_heartbeat_ms      = 0;
 
 void CrResetM1Accumulator(const string sym)
 {
    g_cur_bar_symbol = sym;
+   g_active_point = 0.0;
    g_has_cur_bar = false;
    ArrayResize(g_m1_history, 0);
 }
@@ -111,7 +143,7 @@ void CrSyncM1RatesFromTicks(const string sym, const MqlTick &ticks[], const uint
       long barSec = (ticks[(int)ti].time_msc / 60000) * 60;
       datetime barTime = (datetime)barSec;
       int spPts = 0;
-      if(ticks[(int)ti].ask >= px)
+      if(ticks[(int)ti].ask > 0.0 && ticks[(int)ti].ask >= px)
          spPts = (int)MathRound((ticks[(int)ti].ask - px) / pt);
       if(spPts < 0) spPts = 0;
 
@@ -197,9 +229,12 @@ bool CrEmitEvt(const long cmdSeq, const string eventName, const string payloadJs
 
 void CrLogBridge(const string level, const string msg)
 {
-   int h = FileOpen(CR_LOG_FILE, FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(CR_LOG_FILE, FILE_READ | FILE_WRITE | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
-      h = FileOpen(CR_LOG_FILE, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   {
+      if(!FileIsExist(CR_LOG_FILE, FILE_COMMON))
+         h = FileOpen(CR_LOG_FILE, FILE_WRITE | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
+   }
    if(h == INVALID_HANDLE)
       return;
 
@@ -209,7 +244,7 @@ void CrLogBridge(const string level, const string msg)
       FileClose(h);
       FileDelete(CR_LOG_PREV_FILE, FILE_COMMON);
       FileMove(CR_LOG_FILE, FILE_COMMON, CR_LOG_PREV_FILE, FILE_COMMON | FILE_REWRITE);
-      h = FileOpen(CR_LOG_FILE, FILE_WRITE | FILE_BIN | FILE_COMMON);
+      h = FileOpen(CR_LOG_FILE, FILE_WRITE | FILE_SHARE_READ | FILE_BIN | FILE_COMMON);
       if(h == INVALID_HANDLE)
          return;
    }
@@ -287,6 +322,9 @@ void CrPruneClosedCharts()
 {
    int n = ArraySize(g_charts);
    int writeIdx = 0;
+   long closedIds[];
+   string closedSyms[];
+   ENUM_TIMEFRAMES closedTfs[];
    for(int i = 0; i < n; i++)
    {
       string sym = ChartSymbol(g_charts[i].chart_id);
@@ -295,10 +333,35 @@ void CrPruneClosedCharts()
          g_charts[writeIdx] = g_charts[i];
          writeIdx++;
       }
+      else
+      {
+         int cn = ArraySize(closedIds);
+         ArrayResize(closedIds, cn + 1);
+         ArrayResize(closedSyms, cn + 1);
+         ArrayResize(closedTfs, cn + 1);
+         closedIds[cn] = g_charts[i].chart_id;
+         closedSyms[cn] = g_charts[i].symbol;
+         closedTfs[cn] = g_charts[i].tf;
+      }
    }
    if(writeIdx != n)
    {
       ArrayResize(g_charts, writeIdx);
+      for(int ci = 0; ci < ArraySize(closedIds); ci++)
+      {
+         CrEmitEvt(-1, "chart_lifecycle",
+                   StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"event\":\"closed\"}",
+                                closedIds[ci], CrJsonEscape(closedSyms[ci]), CrTimeframeToStr(closedTfs[ci])));
+      }
+      int kp = 0;
+      for(int pi = 0; pi < ArraySize(g_pending_tpl); pi++)
+      {
+         if(StringLen(ChartSymbol(g_pending_tpl[pi].chart_id)) > 0)
+            g_pending_tpl[kp++] = g_pending_tpl[pi];
+         else
+            FileDelete(g_pending_tpl[pi].local_tmp);
+      }
+      ArrayResize(g_pending_tpl, kp);
       int kh = 0;
       for(int hi = 0; hi < ArraySize(g_hitboxes); hi++)
       {
@@ -345,11 +408,12 @@ long CrGetDefaultReplayChartId()
 
 bool CrIsHelperAttached(const long cid)
 {
+   string want = StringFormat("CleanReplayHelper[%I64d]", ChartID());
    int total = ChartIndicatorsTotal(cid, 0);
    for(int i = 0; i < total; i++)
    {
       string name = ChartIndicatorName(cid, 0, i);
-      if(StringFind(name, "CleanReplayHelper") >= 0)
+      if(name == want)
          return true;
    }
    return false;
@@ -359,6 +423,15 @@ bool CrEnsureHelperAttached(const long cid, const string sym, const ENUM_TIMEFRA
 {
    if(CrIsHelperAttached(cid))
       return true;
+
+   // Remove any stale helper pointing to a different bridge ChartID
+   int total = ChartIndicatorsTotal(cid, 0);
+   for(int i = total - 1; i >= 0; i--)
+   {
+      string name = ChartIndicatorName(cid, 0, i);
+      if(StringFind(name, "CleanReplayHelper") >= 0)
+         ChartIndicatorDelete(cid, 0, name);
+   }
 
    int handle = iCustom(sym, tf, "CleanReplay\\CleanReplayHelper", (long)ChartID());
    if(handle == INVALID_HANDLE)
@@ -425,7 +498,7 @@ void CrProcessPendingTemplateAttaches()
          {
             CrEnsureHelperAttached(g_pending_tpl[i].chart_id, sym, tf);
             string tp = StringFormat("{\"chart_id\":%I64d,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"event\":\"template_applied\"}",
-                                     g_pending_tpl[i].chart_id, CrJsonEscape(sym), CrTfToString(tf));
+                                     g_pending_tpl[i].chart_id, CrJsonEscape(sym), CrTimeframeToStr(tf));
             CrEmitEvt(-1, "chart_lifecycle", tp);
          }
       }
@@ -472,6 +545,8 @@ void CrWriteHeartbeat()
    json += StringFormat("\"ea_instance_id\":%I64d,", g_ea_instance_id);
    json += StringFormat("\"last_cmd_seq\":%I64d,", g_last_cmd_seq);
    json += StringFormat("\"last_evt_seq\":%I64d,", g_evt_seq);
+   json += StringFormat("\"current_epoch\":%I64u,", g_current_epoch);
+   json += StringFormat("\"last_applied_batch_seq\":%I64d,", g_last_applied_batch_seq);
    json += StringFormat("\"bridge_chart_id\":%I64d", ChartID());
    json += "}";
 
@@ -488,7 +563,7 @@ void CrSetTimerCadence(const int ms)
    }
 }
 
-void CrEmitError(const long cmdSeq, const string action, const int errCode, const string msg, const long batchSeq = -1)
+void CrEmitError(const long cmdSeq, const string action, const int errCode, const string msg, const long batchSeq = -1, const ulong epoch = 0)
 {
    string payload = "{";
    payload += StringFormat("\"action\":\"%s\",", CrJsonEscape(action));
@@ -496,8 +571,120 @@ void CrEmitError(const long cmdSeq, const string action, const int errCode, cons
    payload += StringFormat("\"message\":\"%s\"", CrJsonEscape(msg));
    if(batchSeq >= 0)
       payload += StringFormat(",\"batch_seq\":%I64d", batchSeq);
+   if(epoch > 0)
+      payload += StringFormat(",\"epoch\":%I64u", epoch);
    payload += "}";
    CrEmitEvt(cmdSeq, "error", payload);
+}
+
+CrSymbolSnapshot CrSnapshotCustomSymbol(const string sym)
+{
+   CrSymbolSnapshot snap;
+   snap.valid = false;
+   if(StringLen(sym) == 0 || !SymbolInfoInteger(sym, SYMBOL_CUSTOM))
+      return snap;
+   snap.valid = true;
+   string path = SymbolInfoString(sym, SYMBOL_PATH);
+   snap.group = "CleanReplay";
+   if(StringFind(path, "Custom\\") == 0)
+   {
+      string rest = StringSubstr(path, 7);
+      string tail = "\\" + sym;
+      int pos = StringLen(rest) - StringLen(tail);
+      if(pos > 0 && StringSubstr(rest, pos) == tail)
+         snap.group = StringSubstr(rest, 0, pos);
+   }
+   snap.digits        = SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   snap.point         = SymbolInfoDouble(sym, SYMBOL_POINT);
+   snap.tick_size     = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   snap.tick_value    = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   snap.contract_size = SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE);
+   snap.vol_min       = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+   snap.vol_max       = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   snap.vol_step      = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   snap.stops_level   = SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL);
+   snap.spread_float  = SymbolInfoInteger(sym, SYMBOL_SPREAD_FLOAT);
+   snap.chart_mode    = SymbolInfoInteger(sym, SYMBOL_CHART_MODE);
+   snap.calc_mode     = SymbolInfoInteger(sym, SYMBOL_TRADE_CALC_MODE);
+   snap.cur_base      = SymbolInfoString(sym, SYMBOL_CURRENCY_BASE);
+   snap.cur_profit    = SymbolInfoString(sym, SYMBOL_CURRENCY_PROFIT);
+   snap.cur_margin    = SymbolInfoString(sym, SYMBOL_CURRENCY_MARGIN);
+   return snap;
+}
+
+bool CrApplySymbolSnapshot(const string sym, const CrSymbolSnapshot &snap)
+{
+   bool ok = true;
+   ok &= CustomSymbolSetInteger(sym, SYMBOL_DIGITS, (int)snap.digits);
+   if(snap.point > 0.0)         ok &= CustomSymbolSetDouble(sym, SYMBOL_POINT, snap.point);
+   if(snap.tick_size > 0.0)     ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_SIZE, snap.tick_size);
+   ok &= CustomSymbolSetInteger(sym, SYMBOL_CHART_MODE, (int)snap.chart_mode);
+   ok &= CustomSymbolSetInteger(sym, SYMBOL_SPREAD_FLOAT, (int)snap.spread_float);
+   if(snap.contract_size > 0.0) ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE, snap.contract_size);
+   if(snap.tick_value > 0.0)    ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_VALUE, snap.tick_value);
+   if(snap.vol_min > 0.0)       ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MIN, snap.vol_min);
+   if(snap.vol_max > 0.0)       ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MAX, snap.vol_max);
+   if(snap.vol_step > 0.0)      ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_STEP, snap.vol_step);
+   if(snap.stops_level >= 0)    ok &= CustomSymbolSetInteger(sym, SYMBOL_TRADE_STOPS_LEVEL, (int)snap.stops_level);
+   if(snap.calc_mode >= 0)      ok &= CustomSymbolSetInteger(sym, SYMBOL_TRADE_CALC_MODE, (int)snap.calc_mode);
+   if(StringLen(snap.cur_base) > 0)   ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_BASE, snap.cur_base);
+   if(StringLen(snap.cur_profit) > 0) ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_PROFIT, snap.cur_profit);
+   if(StringLen(snap.cur_margin) > 0) ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_MARGIN, snap.cur_margin);
+   return ok;
+}
+
+bool CrRebuildCustomSymbol(const string sym, string &outErr)
+{
+   outErr = "";
+   CrSymbolSnapshot snap = CrSnapshotCustomSymbol(sym);
+   if(!snap.valid)
+   {
+      outErr = "symbol is not a custom symbol";
+      return false;
+   }
+   // Close charts bound to sym so MT5 releases the symbol handle before CustomSymbolDelete
+   long cid = ChartFirst();
+   while(cid >= 0)
+   {
+      long nextCid = ChartNext(cid);
+      if(ChartSymbol(cid) == sym)
+         ChartClose(cid);
+      cid = nextCid;
+   }
+   SymbolSelect(sym, false);
+   bool deleted = false;
+   for(int attempt = 0; attempt < 10; attempt++)
+   {
+      ResetLastError();
+      if(CustomSymbolDelete(sym))
+      {
+         deleted = true;
+         break;
+      }
+      Sleep(50);
+   }
+   if(!deleted)
+   {
+      outErr = StringFormat("CustomSymbolDelete failed err=%d", GetLastError());
+      return false;
+   }
+   ResetLastError();
+   if(!CustomSymbolCreate(sym, snap.group))
+   {
+      outErr = StringFormat("CustomSymbolCreate failed err=%d", GetLastError());
+      return false;
+   }
+   if(!CrApplySymbolSnapshot(sym, snap))
+   {
+      outErr = StringFormat("reapply symbol snapshot failed err=%d", GetLastError());
+      return false;
+   }
+   if(!SymbolSelect(sym, true))
+   {
+      outErr = StringFormat("SymbolSelect failed err=%d", GetLastError());
+      return false;
+   }
+   return true;
 }
 
 //+------------------------------------------------------------------+
@@ -562,37 +749,78 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       CrJsonGetDouble(payload, "tick_size", tickSize, point);
 
       bool created = false;
+      bool wipeDetected = false;
       if(!SymbolInfoInteger(sym, SYMBOL_CUSTOM))
+      {
+         ResetLastError();
          created = CustomSymbolCreate(sym, group);
+         if(!created)
+         {
+            int err = GetLastError();
+            CrEmitError(cmdSeq, action, err, StringFormat("CustomSymbolCreate failed err=%d", err));
+            return;
+         }
+         wipeDetected = true;
+      }
+      else
+      {
+         long oldDigits = SymbolInfoInteger(sym, SYMBOL_DIGITS);
+         double oldPt = SymbolInfoDouble(sym, SYMBOL_POINT);
+         double oldTs = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+         if(oldDigits != digits || MathAbs(oldPt - point) > 1e-12 || MathAbs(oldTs - tickSize) > 1e-12)
+            wipeDetected = true;
+      }
 
-      CustomSymbolSetInteger(sym, SYMBOL_DIGITS, (int)digits);
-      CustomSymbolSetDouble(sym, SYMBOL_POINT, point);
-      CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_SIZE, tickSize);
-      CustomSymbolSetInteger(sym, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID);
-      CustomSymbolSetInteger(sym, SYMBOL_SPREAD_FLOAT, (spreadMode > 0) ? 1 : 0);
+      bool ok = true;
+      ResetLastError();
+      ok &= CustomSymbolSetInteger(sym, SYMBOL_DIGITS, (int)digits);
+      ok &= CustomSymbolSetDouble(sym, SYMBOL_POINT, point);
+      ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_SIZE, tickSize);
+      ok &= CustomSymbolSetInteger(sym, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID);
+      ok &= CustomSymbolSetInteger(sym, SYMBOL_SPREAD_FLOAT, (spreadMode > 0) ? 1 : 0);
       double contractSize = 0.0, tickVal = 0.0, volMin = 0.0, volMax = 0.0, volStep = 0.0;
-      long stopsLvl = 0;
+      long stopsLvl = 0, calcMode = -1;
+      string curBase = "", curProfit = "", curMargin = "";
       CrJsonGetDouble(payload, "contract_size", contractSize, 0.0);
       CrJsonGetDouble(payload, "tick_value", tickVal, 0.0);
       CrJsonGetDouble(payload, "volume_min", volMin, 0.0);
       CrJsonGetDouble(payload, "volume_max", volMax, 0.0);
       CrJsonGetDouble(payload, "volume_step", volStep, 0.0);
       CrJsonGetLong(payload, "stops_level", stopsLvl, 0);
-      if(contractSize > 0.0) CustomSymbolSetDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE, contractSize);
-      if(tickVal > 0.0)      CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_VALUE, tickVal);
-      if(volMin > 0.0)       CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MIN, volMin);
-      if(volMax > 0.0)       CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MAX, volMax);
-      if(volStep > 0.0)      CustomSymbolSetDouble(sym, SYMBOL_VOLUME_STEP, volStep);
-      if(stopsLvl >= 0)      CustomSymbolSetInteger(sym, SYMBOL_TRADE_STOPS_LEVEL, (int)stopsLvl);
-      SymbolSelect(sym, true);
+      CrJsonGetLong(payload, "calc_mode", calcMode, -1);
+      CrJsonGetString(payload, "currency_base", curBase, "");
+      CrJsonGetString(payload, "currency_profit", curProfit, "");
+      CrJsonGetString(payload, "currency_margin", curMargin, "");
+      if(contractSize > 0.0) ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE, contractSize);
+      if(tickVal > 0.0)      ok &= CustomSymbolSetDouble(sym, SYMBOL_TRADE_TICK_VALUE, tickVal);
+      if(volMin > 0.0)       ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MIN, volMin);
+      if(volMax > 0.0)       ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_MAX, volMax);
+      if(volStep > 0.0)      ok &= CustomSymbolSetDouble(sym, SYMBOL_VOLUME_STEP, volStep);
+      if(stopsLvl >= 0)      ok &= CustomSymbolSetInteger(sym, SYMBOL_TRADE_STOPS_LEVEL, (int)stopsLvl);
+      if(calcMode >= 0)      ok &= CustomSymbolSetInteger(sym, SYMBOL_TRADE_CALC_MODE, (int)calcMode);
+      if(StringLen(curBase) > 0)   ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_BASE, curBase);
+      if(StringLen(curProfit) > 0) ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_PROFIT, curProfit);
+      if(StringLen(curMargin) > 0) ok &= CustomSymbolSetString(sym, SYMBOL_CURRENCY_MARGIN, curMargin);
+      bool selOk = SymbolSelect(sym, true);
+      if(!ok || !selOk)
+      {
+         int err = GetLastError();
+         CrEmitError(cmdSeq, action, err, StringFormat("init_symbol property/select failed err=%d ok=%s sel=%s", err, ok ? "true" : "false", selOk ? "true" : "false"));
+         return;
+      }
+      if(sym != g_active_symbol || wipeDetected)
+      {
+         g_last_time_msc = 0;
+         g_last_applied_batch_seq = 0;
+         g_last_applied_symbol = "";
+         CrResetM1Accumulator(sym);
+      }
       g_active_symbol = sym;
       g_active_point = point;
-      if(sym != g_cur_bar_symbol)
-         CrResetM1Accumulator(sym);
 
       string ackP = StringFormat("{\"symbol\":\"%s\",\"created\":%s,\"digits\":%I64d}",
                                  CrJsonEscape(sym), created ? "true" : "false", digits);
-      CrLogBridge("INFO", StringFormat("init_symbol sym=%s created=%s digits=%I64d point=%.8f", sym, created ? "true" : "false", digits, point));
+      CrLogBridge("INFO", StringFormat("init_symbol sym=%s created=%s digits=%I64d point=%.8f wipe=%s", sym, created ? "true" : "false", digits, point, wipeDetected ? "true" : "false"));
       CrEmitEvt(cmdSeq, "ack", ackP);
       CrEmitSymbolSpec(sym);
       CrEmitAccountInfo();
@@ -603,50 +831,179 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
    if(action == "reset_symbol")
    {
       string sym = g_active_symbol;
+      long rawEpoch = 0;
       CrJsonGetString(payload, "symbol", sym, g_active_symbol);
+      CrJsonGetLong(payload, "epoch", rawEpoch, 0);
+      ulong reqEpoch = (rawEpoch > 0) ? (ulong)rawEpoch : 0;
       if(StringLen(sym) == 0)
       {
-         CrEmitError(cmdSeq, action, -1, "missing symbol");
+         CrEmitError(cmdSeq, action, -1, "missing symbol", -1, reqEpoch);
          return;
       }
+      if(!SymbolInfoInteger(sym, SYMBOL_CUSTOM))
+      {
+         CrEmitError(cmdSeq, action, -1, "reset_symbol requires a custom symbol", -1, reqEpoch);
+         return;
+      }
+      if(reqEpoch > 0 && reqEpoch > g_current_epoch)
+         g_current_epoch = reqEpoch;
+      else if(reqEpoch == 0)
+         g_current_epoch++;
+
+      ResetLastError();
       int delT = CustomTicksDelete(sym, 0, LONG_MAX);
-      int delR = CustomRatesDelete(sym, 0, LONG_MAX);
-      g_last_time_msc = 0;
-      CrResetM1Accumulator(sym);
-      g_ticks_dirty = true;
+      int errT = (delT < 0) ? GetLastError() : 0;
+      ResetLastError();
+      int delR = CustomRatesDelete(sym, 0, D'3000.12.31 23:59:59');
+      int errR = (delR < 0) ? GetLastError() : 0;
       MqlTick afterTick;
       long residualMs = 0;
       if(SymbolInfoTick(sym, afterTick))
          residualMs = afterTick.time_msc;
-      CrLogBridge(residualMs > 0 ? "WARN" : "INFO",
-                  StringFormat("reset_symbol sym=%s del_ticks=%d del_rates=%d residual_tick_ms=%I64d", sym, delT, delR, residualMs));
-      string ackP = StringFormat("{\"symbol\":\"%s\",\"deleted_ticks\":%d,\"deleted_rates\":%d}",
-                                 CrJsonEscape(sym), delT, delR);
+
+      bool rebuilt = false;
+      if(delT < 0 || delR < 0 || residualMs > 0)
+      {
+         CrLogBridge("WARN", StringFormat("reset_symbol trying rebuild sym=%s delT=%d(err=%d) delR=%d(err=%d) residual_ms=%I64d",
+                                          sym, delT, errT, delR, errR, residualMs));
+         string rebuildErr = "";
+         if(!CrRebuildCustomSymbol(sym, rebuildErr))
+         {
+            CrLogBridge("ERROR", StringFormat("reset_symbol rebuild failed sym=%s err=%s", sym, rebuildErr));
+            CrEmitError(cmdSeq, action, GetLastError(), rebuildErr, -1, g_current_epoch);
+            return;
+         }
+         rebuilt = true;
+         residualMs = 0;
+         if(SymbolInfoTick(sym, afterTick))
+            residualMs = afterTick.time_msc;
+         if(residualMs > 0)
+         {
+            CrEmitError(cmdSeq, action, -1, StringFormat("residual tick %I64d remained after rebuild", residualMs), -1, g_current_epoch);
+            return;
+         }
+      }
+
+      g_last_time_msc = 0;
+      g_last_applied_batch_seq = 0;
+      g_last_applied_symbol = "";
+      CrResetM1Accumulator(sym);
+      g_ticks_dirty = true;
+      CrLogBridge("INFO", StringFormat("reset_symbol sym=%s epoch=%I64u del_ticks=%d del_rates=%d rebuilt=%s residual_tick_ms=%I64d",
+                                       sym, g_current_epoch, delT, delR, rebuilt ? "true" : "false", residualMs));
+      string ackP = StringFormat("{\"symbol\":\"%s\",\"epoch\":%I64u,\"deleted_ticks\":%d,\"deleted_rates\":%d,\"rebuilt\":%s,\"residual_tick_ms\":%I64d}",
+                                 CrJsonEscape(sym), g_current_epoch, delT, delR, rebuilt ? "true" : "false", residualMs);
       CrEmitEvt(cmdSeq, "ack", ackP);
       CrWriteHeartbeat();
+      return;
+   }
+
+   if(action == "load_rates")
+   {
+      string sym = g_active_symbol, ratesFile = "";
+      long rawEpoch = 0;
+      CrJsonGetString(payload, "symbol", sym, g_active_symbol);
+      CrJsonGetString(payload, "rates_file", ratesFile, "");
+      CrJsonGetLong(payload, "epoch", rawEpoch, 0);
+      ulong reqEpoch = (rawEpoch > 0) ? (ulong)rawEpoch : g_current_epoch;
+      if(StringLen(sym) == 0 || StringLen(ratesFile) == 0)
+      {
+         CrEmitError(cmdSeq, action, -1, "missing symbol or rates_file", -1, reqEpoch);
+         return;
+      }
+      if(reqEpoch > 0 && g_current_epoch > 0 && reqEpoch < g_current_epoch)
+      {
+         CrEmitError(cmdSeq, action, -1, "stale epoch on load_rates", -1, reqEpoch);
+         return;
+      }
+      string relRates = "";
+      if(!CrNormalizeRelPath(ratesFile, "batches", relRates))
+      {
+         CrEmitError(cmdSeq, action, -1, "invalid rates_file path", -1, reqEpoch);
+         return;
+      }
+      MqlRates rates[];
+      uint count = 0;
+      string ratesErr = "";
+      if(!CrReadVerifiedRates(relRates, rates, count, ratesErr))
+      {
+         CrEmitError(cmdSeq, action, -1, ratesErr, -1, reqEpoch);
+         return;
+      }
+      int added = 0;
+      if(count > 0)
+      {
+         SymbolSelect(sym, true);
+         ResetLastError();
+         added = CustomRatesReplace(sym, rates[0].time, rates[(int)count - 1].time, rates);
+         if(added < 0)
+         {
+            int err = GetLastError();
+            FileDelete(relRates, FILE_COMMON);
+            CrEmitError(cmdSeq, action, err, StringFormat("CustomRatesReplace failed err=%d", err), -1, reqEpoch);
+            return;
+         }
+         g_ticks_dirty = true;
+      }
+      FileDelete(relRates, FILE_COMMON);
+      g_active_symbol = sym;
+      int m1Bars = Bars(sym, PERIOD_M1);
+      CrEmitEvt(cmdSeq, "ack", StringFormat("{\"symbol\":\"%s\",\"epoch\":%I64u,\"added\":%d,\"m1_bars\":%d}",
+                                            CrJsonEscape(sym), reqEpoch, added, m1Bars));
       return;
    }
 
    if(action == "load_batch")
    {
       string sym = g_active_symbol, batchFile = "";
-      long batchSeq = cmdSeq;
+      long batchSeq = -1;
+      long rawEpoch = 0;
       bool bulk = false;
       CrJsonGetString(payload, "symbol", sym, g_active_symbol);
       CrJsonGetString(payload, "batch_file", batchFile, "");
-      CrJsonGetLong(payload, "seq", batchSeq, cmdSeq);
+      bool hasSeq = CrJsonGetLong(payload, "seq", batchSeq, -1);
+      CrJsonGetLong(payload, "epoch", rawEpoch, 0);
       CrJsonGetBool(payload, "bulk", bulk, false);
+      ulong batchEpoch = (rawEpoch > 0) ? (ulong)rawEpoch : g_current_epoch;
 
+      if(!hasSeq || batchSeq < 0)
+      {
+         CrEmitError(cmdSeq, action, -1, "missing explicit batch seq", -1, batchEpoch);
+         return;
+      }
       if(StringLen(sym) == 0 || StringLen(batchFile) == 0)
       {
-         CrEmitError(cmdSeq, action, -1, "missing symbol or batch_file", batchSeq);
+         CrEmitError(cmdSeq, action, -1, "missing symbol or batch_file", batchSeq, batchEpoch);
          return;
       }
 
       string relBatch = "";
       if(!CrNormalizeRelPath(batchFile, "batches", relBatch))
       {
-         CrEmitError(cmdSeq, action, -1, "invalid batch_file path", batchSeq);
+         CrEmitError(cmdSeq, action, -1, "invalid batch_file path", batchSeq, batchEpoch);
+         return;
+      }
+
+      // Law 3: Reject stale epoch & deduplicate (symbol, epoch, batch_seq)
+      if(batchEpoch > 0 && g_current_epoch > 0 && batchEpoch < g_current_epoch)
+      {
+         FileDelete(relBatch, FILE_COMMON);
+         CrEmitError(cmdSeq, action, -1, StringFormat("stale epoch %I64u < %I64u", batchEpoch, g_current_epoch), batchSeq, batchEpoch);
+         return;
+      }
+      if(batchEpoch > g_current_epoch)
+      {
+         g_current_epoch = batchEpoch;
+         g_last_applied_batch_seq = 0;
+         g_last_applied_symbol = "";
+      }
+      if(sym == g_last_applied_symbol && batchEpoch == g_current_epoch && g_last_applied_batch_seq > 0 && batchSeq <= g_last_applied_batch_seq)
+      {
+         FileDelete(relBatch, FILE_COMMON);
+         int m1Dup = Bars(sym, PERIOD_M1);
+         string dupAck = StringFormat("{\"symbol\":\"%s\",\"epoch\":%I64u,\"batch_seq\":%I64d,\"added\":0,\"duplicate\":true,\"last_time_msc\":%I64d,\"m1_bars\":%d}",
+                                      CrJsonEscape(sym), g_current_epoch, batchSeq, g_last_time_msc, m1Dup);
+         CrEmitEvt(cmdSeq, "ack", dupAck);
          return;
       }
 
@@ -655,7 +1012,8 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       string batchErr = "";
       if(!CrReadVerifiedBatch(relBatch, ticks, count, batchErr))
       {
-         CrEmitError(cmdSeq, action, -1, batchErr, batchSeq);
+         FileDelete(relBatch, FILE_COMMON);
+         CrEmitError(cmdSeq, action, -1, batchErr, batchSeq, g_current_epoch);
          return;
       }
 
@@ -665,52 +1023,62 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
       int added = 0;
       if(count > 0)
       {
+         SymbolSelect(sym, true);
          for(uint ti = 0; ti < count; ti++)
          {
             long expSec = ticks[(int)ti].time_msc / 1000;
             if(ticks[(int)ti].time != expSec)
                ticks[(int)ti].time = (datetime)expSec;
          }
-         if(g_last_time_msc > 0 && ticks[0].time_msc < g_last_time_msc)
+         if(!bulk && g_last_time_msc > 0 && ticks[0].time_msc < g_last_time_msc)
          {
-            CrLogBridge("WARN", StringFormat("out_of_order_batch sym=%s seq=%I64d first_ms=%I64d last_ms=%I64d prev_last_ms=%I64d count=%u",
-                                             sym, batchSeq, ticks[0].time_msc, ticks[(int)count - 1].time_msc, g_last_time_msc, count));
+            CrLogBridge("WARN", StringFormat("out_of_order_batch sym=%s epoch=%I64u seq=%I64d first_ms=%I64d prev_last_ms=%I64d count=%u",
+                                             sym, g_current_epoch, batchSeq, ticks[0].time_msc, g_last_time_msc, count));
          }
          ResetLastError();
-         added = CustomTicksAdd(sym, ticks);
+         if(bulk)
+            added = CustomTicksReplace(sym, ticks[0].time_msc, ticks[(int)count - 1].time_msc, ticks);
+         else
+            added = CustomTicksAdd(sym, ticks);
          if(added < 0)
          {
             int mt5Err = GetLastError();
-            CrLogBridge("ERROR", StringFormat("CustomTicksAdd failed sym=%s seq=%I64d err=%d count=%u first_ms=%I64d",
-                                              sym, batchSeq, mt5Err, count, ticks[0].time_msc));
+            CrLogBridge("ERROR", StringFormat("%s failed sym=%s epoch=%I64u seq=%I64d err=%d count=%u first_ms=%I64d",
+                                              bulk ? "CustomTicksReplace" : "CustomTicksAdd",
+                                              sym, g_current_epoch, batchSeq, mt5Err, count, ticks[0].time_msc));
             FileDelete(relBatch, FILE_COMMON);
-            CrEmitError(cmdSeq, action, mt5Err, StringFormat("CustomTicksAdd failed err=%d", mt5Err), batchSeq);
+            CrEmitError(cmdSeq, action, mt5Err, StringFormat("%s failed err=%d", bulk ? "CustomTicksReplace" : "CustomTicksAdd", mt5Err), batchSeq, g_current_epoch);
             return;
          }
-         if(added < (int)count)
+         if(added == 0 || added < (int)count)
          {
             int mt5Err = GetLastError();
-            CrLogBridge("WARN", StringFormat("CustomTicksAdd partial sym=%s seq=%I64d added=%d/%u err=%d first_ms=%I64d last_ms=%I64d prev_ms=%I64d",
-                                             sym, batchSeq, added, count, mt5Err, ticks[0].time_msc, ticks[(int)count - 1].time_msc, g_last_time_msc));
-            PrintFormat("MT5TickDesk: CustomTicksAdd added %d/%u ticks for %s (err=%d, first_ms=%I64d, last_ms=%I64d)",
-                        added, count, sym, mt5Err, ticks[0].time_msc, ticks[(int)count - 1].time_msc);
+            CrLogBridge("ERROR", StringFormat("%s partial/zero sym=%s epoch=%I64u seq=%I64d added=%d/%u err=%d first_ms=%I64d last_ms=%I64d prev_ms=%I64d",
+                                              bulk ? "CustomTicksReplace" : "CustomTicksAdd",
+                                              sym, g_current_epoch, batchSeq, added, count, mt5Err, ticks[0].time_msc, ticks[(int)count - 1].time_msc, g_last_time_msc));
+            FileDelete(relBatch, FILE_COMMON);
+            CrEmitError(cmdSeq, action, mt5Err,
+                        StringFormat("%s partial/zero added=%d/%u err=%d", bulk ? "CustomTicksReplace" : "CustomTicksAdd", added, count, mt5Err),
+                        batchSeq, g_current_epoch);
+            return;
          }
-         if(added > 0)
+         if(ticks[(int)count - 1].time_msc > g_last_time_msc)
+            g_last_time_msc = ticks[(int)count - 1].time_msc;
+         if(InpUseRatesSync)
          {
-            int useCount = (added < (int)count) ? added : (int)count;
-            if(ticks[useCount - 1].time_msc > g_last_time_msc)
-               g_last_time_msc = ticks[useCount - 1].time_msc;
             int expectedM1 = 0;
-            CrSyncM1RatesFromTicks(sym, ticks, (uint)useCount, expectedM1);
-            g_ticks_dirty = true;
+            CrSyncM1RatesFromTicks(sym, ticks, count, expectedM1);
          }
+         g_ticks_dirty = true;
       }
       FileDelete(relBatch, FILE_COMMON);
       g_active_symbol = sym;
+      g_last_applied_batch_seq = batchSeq;
+      g_last_applied_symbol = sym;
 
       int m1Bars = Bars(sym, PERIOD_M1);
-      string ackP = StringFormat("{\"symbol\":\"%s\",\"batch_seq\":%I64d,\"added\":%d,\"last_time_msc\":%I64d,\"m1_bars\":%d}",
-                                 CrJsonEscape(sym), batchSeq, added, g_last_time_msc, m1Bars);
+      string ackP = StringFormat("{\"symbol\":\"%s\",\"epoch\":%I64u,\"batch_seq\":%I64d,\"added\":%d,\"duplicate\":false,\"last_time_msc\":%I64d,\"m1_bars\":%d}",
+                                 CrJsonEscape(sym), g_current_epoch, batchSeq, added, g_last_time_msc, m1Bars);
       CrEmitEvt(cmdSeq, "ack", ackP);
       return;
    }
@@ -975,7 +1343,9 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          return;
       }
 
-      string localTmp = "cr_tmp_save.tpl";
+      static ulong s_tpl_save_seq = 0;
+      s_tpl_save_seq++;
+      string localTmp = StringFormat("cr_tmp_save_%I64d_%I64u.tpl", cid, s_tpl_save_seq);
       if(!ChartSaveTemplate(cid, "\\Files\\" + localTmp))
       {
          int err = GetLastError();
@@ -1083,7 +1453,9 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
          return;
       }
 
-      string localTmp = "cr_tmp_shot.png";
+      static ulong s_shot_seq = 0;
+      s_shot_seq++;
+      string localTmp = StringFormat("cr_tmp_shot_%I64d_%I64u.png", cid, s_shot_seq);
       if(!ChartScreenShot(cid, localTmp, (int)w, (int)h, ALIGN_RIGHT))
       {
          int err = GetLastError();
@@ -1197,8 +1569,12 @@ void CrDispatchCommand(const string &cmdJson, const long cmdSeq)
    {
       bool closeCharts = false;
       CrJsonGetBool(payload, "close_charts", closeCharts, false);
+      for(int pi = 0; pi < ArraySize(g_pending_tpl); pi++)
+         FileDelete(g_pending_tpl[pi].local_tmp);
+      ArrayResize(g_pending_tpl, 0);
       if(closeCharts)
       {
+         CrClearAllPluginScenes();
          CrPruneClosedCharts();
          int n = ArraySize(g_charts);
          for(int i = 0; i < n; i++)
@@ -1370,19 +1746,7 @@ ulong             g_last_account_emit_ms = 0;
 
 string CrTfToString(const ENUM_TIMEFRAMES tf)
 {
-   switch(tf)
-   {
-      case PERIOD_M1:  return "M1";
-      case PERIOD_M5:  return "M5";
-      case PERIOD_M15: return "M15";
-      case PERIOD_M30: return "M30";
-      case PERIOD_H1:  return "H1";
-      case PERIOD_H4:  return "H4";
-      case PERIOD_D1:  return "D1";
-      case PERIOD_W1:  return "W1";
-      case PERIOD_MN1: return "MN1";
-      default:         return EnumToString(tf);
-   }
+   return CrTimeframeToStr(tf);
 }
 
 void CrEmitChartViewport(const long cid)
@@ -1515,6 +1879,10 @@ void CrDrawFilledRectArgb(uint &buf[], const int bw, const int bh, const int rx,
 
 void CrApplyScene(const long cid, const string ns, const uint layerMask, const long sceneHash, const long genId, const string primArrJson)
 {
+   if(StringLen(ChartSymbol(cid)) == 0)
+      return;
+   int chartW = (int)ChartGetInteger(cid, CHART_WIDTH_IN_PIXELS);
+   int chartH = (int)ChartGetInteger(cid, CHART_HEIGHT_IN_PIXELS);
    string nsTag = StringFormat("%08X", CrCrc32String(ns));
    string hudObj = StringFormat("CR_HUD_%I64d_%s", cid, nsTag);
    string resName = StringFormat("::cr_hud_%I64d_%s", cid, nsTag);
@@ -1536,17 +1904,6 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
    string items[];
    if(!CrJsonSplitArray(primArrJson, items))
       return; // Do NOT poison cache on parse failure
-
-   if(cacheIdx < 0)
-   {
-      cacheIdx = ArraySize(g_scene_cache);
-      ArrayResize(g_scene_cache, cacheIdx + 1);
-      g_scene_cache[cacheIdx].chart_id = cid;
-      g_scene_cache[cacheIdx].ns = ns;
-      g_scene_cache[cacheIdx].has_hud = false;
-   }
-   g_scene_cache[cacheIdx].scene_hash = sceneHash;
-   g_scene_cache[cacheIdx].gen_id = genId;
 
    double dpi = (double)TerminalInfoInteger(TERMINAL_SCREEN_DPI) / 96.0;
    if(dpi <= 0.0) dpi = 1.0;
@@ -1619,15 +1976,24 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
          hasHud = true;
          if(StringLen(hitboxId) > 0)
          {
-            int hn = ArraySize(g_hitboxes);
-            ArrayResize(g_hitboxes, hn + 1);
-            g_hitboxes[hn].chart_id = cid;
-            g_hitboxes[hn].ns = ns;
-            g_hitboxes[hn].element_id = hitboxId;
-            g_hitboxes[hn].x = dx + anchorX;
-            g_hitboxes[hn].y = dy + anchorY;
-            g_hitboxes[hn].w = dw;
-            g_hitboxes[hn].h = dh;
+            int hx = dx + anchorX;
+            int hy = dy + anchorY;
+            int hw = dw;
+            int hh = dh;
+            if(chartW > 0 && hx + hw > chartW) hw = chartW - hx;
+            if(chartH > 0 && hy + hh > chartH) hh = chartH - hy;
+            if(hw > 0 && hh > 0)
+            {
+               int hn = ArraySize(g_hitboxes);
+               ArrayResize(g_hitboxes, hn + 1);
+               g_hitboxes[hn].chart_id = cid;
+               g_hitboxes[hn].ns = ns;
+               g_hitboxes[hn].element_id = hitboxId;
+               g_hitboxes[hn].x = hx;
+               g_hitboxes[hn].y = hy;
+               g_hitboxes[hn].w = hw;
+               g_hitboxes[hn].h = hh;
+            }
          }
          continue;
       }
@@ -1658,6 +2024,12 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
       else if(pType == "hline")      otype = OBJ_HLINE;
       else continue;
 
+      if(ObjectFind(cid, objName) >= 0)
+      {
+         ENUM_OBJECT curType = (ENUM_OBJECT)ObjectGetInteger(cid, objName, OBJPROP_TYPE);
+         if(curType != otype)
+            ObjectDelete(cid, objName);
+      }
       if(ObjectFind(cid, objName) < 0)
       {
          if(otype == OBJ_TREND)
@@ -1706,15 +2078,21 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
          ObjectDelete(cid, nm);
    }
 
-   g_scene_cache[cacheIdx].has_hud = hasHud;
+   bool sceneOk = true;
    if(hasHud)
    {
       if(!ResourceCreate(resName, hudBuf, (uint)hudW, (uint)hudH, 0, 0, (uint)hudW, COLOR_FORMAT_ARGB_NORMALIZE))
+      {
          CrLogBridge("ERROR", StringFormat("ResourceCreate failed for %s err=%d", resName, GetLastError()));
+         sceneOk = false;
+      }
       if(ObjectFind(cid, hudObj) < 0)
       {
          if(!ObjectCreate(cid, hudObj, OBJ_BITMAP_LABEL, 0, 0, 0))
+         {
             CrLogBridge("ERROR", StringFormat("ObjectCreate failed for %s err=%d", hudObj, GetLastError()));
+            sceneOk = false;
+         }
       }
       ObjectSetInteger(cid, hudObj, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(cid, hudObj, OBJPROP_XDISTANCE, anchorX);
@@ -1724,38 +2102,196 @@ void CrApplyScene(const long cid, const string ns, const uint layerMask, const l
       ObjectSetInteger(cid, hudObj, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(cid, hudObj, OBJPROP_HIDDEN, true);
       if(!ObjectSetString(cid, hudObj, OBJPROP_BMPFILE, resName))
+      {
          CrLogBridge("ERROR", StringFormat("OBJPROP_BMPFILE failed for %s err=%d", hudObj, GetLastError()));
+         sceneOk = false;
+      }
    }
    else
    {
       if(ObjectFind(cid, hudObj) >= 0) ObjectDelete(cid, hudObj);
       ResourceFree(resName);
    }
+   // Commit cache ONLY after rendering succeeds (never poison cache on transient error)
+   if(sceneOk)
+   {
+      if(cacheIdx < 0)
+      {
+         cacheIdx = ArraySize(g_scene_cache);
+         ArrayResize(g_scene_cache, cacheIdx + 1);
+         g_scene_cache[cacheIdx].chart_id = cid;
+         g_scene_cache[cacheIdx].ns = ns;
+      }
+      g_scene_cache[cacheIdx].scene_hash = sceneHash;
+      g_scene_cache[cacheIdx].gen_id = genId;
+      g_scene_cache[cacheIdx].has_hud = hasHud;
+   }
    ChartRedraw(cid);
+}
+
+string CrRuntimeStatePath()
+{
+   return StringFormat("%s\\ea_runtime_%I64d.json", CR_ROOT_DIR, ChartID());
+}
+
+string CrChartChangeGvName()
+{
+   return StringFormat("CR_TFCHG_%I64d", ChartID());
+}
+
+void CrSaveRuntimeState()
+{
+   string json = "{";
+   json += StringFormat("\"instance_id\":%I64d,", g_ea_instance_id);
+   json += StringFormat("\"last_cmd_seq\":%I64d,", g_last_cmd_seq);
+   json += StringFormat("\"evt_seq\":%I64d,", g_evt_seq);
+   json += StringFormat("\"current_epoch\":%I64u,", g_current_epoch);
+   json += StringFormat("\"last_applied_batch_seq\":%I64d,", g_last_applied_batch_seq);
+   json += StringFormat("\"last_applied_symbol\":\"%s\",", CrJsonEscape(g_last_applied_symbol));
+   json += StringFormat("\"active_symbol\":\"%s\",", CrJsonEscape(g_active_symbol));
+   json += StringFormat("\"last_time_msc\":%I64d,", g_last_time_msc);
+   json += StringFormat("\"timer_ms\":%d", g_timer_ms);
+   json += "}";
+   CrWriteFileAtomicUtf8(CrRuntimeStatePath(), json);
+}
+
+bool CrRestoreRuntimeStateIfChartChange()
+{
+   string gv = CrChartChangeGvName();
+   if(!GlobalVariableCheck(gv))
+      return false;
+   GlobalVariableDel(gv);
+   string path = CrRuntimeStatePath();
+   string json = "";
+   bool ok = CrReadFileUtf8(path, json);
+   FileDelete(path, FILE_COMMON);
+   if(!ok || !CrJsonValidate(json))
+      return false;
+
+   long instId = 0, lastCmd = 0, evtSeq = 0, rawEpoch = 0, lastBatch = 0, lastMs = 0, timerMs = 200;
+   string lastSym = "", activeSym = "";
+   CrJsonGetLong(json, "instance_id", instId, 0);
+   CrJsonGetLong(json, "last_cmd_seq", lastCmd, 0);
+   CrJsonGetLong(json, "evt_seq", evtSeq, 0);
+   CrJsonGetLong(json, "current_epoch", rawEpoch, 0);
+   CrJsonGetLong(json, "last_applied_batch_seq", lastBatch, 0);
+   CrJsonGetString(json, "last_applied_symbol", lastSym, "");
+   CrJsonGetString(json, "active_symbol", activeSym, "");
+   CrJsonGetLong(json, "last_time_msc", lastMs, 0);
+   CrJsonGetLong(json, "timer_ms", timerMs, 200);
+   if(instId <= 0)
+      return false;
+
+   g_ea_instance_id = instId;
+   g_last_cmd_seq = lastCmd;
+   long maxEvt = CrFindMaxEvtSeq();
+   g_evt_seq = (evtSeq > maxEvt) ? evtSeq : maxEvt;
+   g_current_epoch = (rawEpoch > 0) ? (ulong)rawEpoch : 0;
+   g_last_applied_batch_seq = lastBatch;
+   g_last_applied_symbol = lastSym;
+   g_active_symbol = activeSym;
+   g_last_time_msc = lastMs;
+   g_timer_ms = (timerMs >= 16 && timerMs <= 2000) ? (int)timerMs : 200;
+   return true;
+}
+
+void CrCollectPendingCmds(const long lastCmdSeq, CrPendingCmd &outCmds[])
+{
+   ArrayResize(outCmds, 0);
+   string stale[];
+   string fname = "";
+   long search = FileFindFirst(CR_CMDS_DIR + "\\cmd_*.json", fname, FILE_COMMON);
+   if(search == INVALID_HANDLE)
+      return;
+
+   do
+   {
+      long seq = -1;
+      if(!CrParseCmdSeqFromName(fname, seq))
+         continue;
+      if(seq > lastCmdSeq)
+      {
+         int cn = ArraySize(outCmds);
+         ArrayResize(outCmds, cn + 1, 32);
+         outCmds[cn].seq = seq;
+         outCmds[cn].rel_path = CR_CMDS_DIR + "\\" + fname;
+      }
+      else
+      {
+         int sn = ArraySize(stale);
+         ArrayResize(stale, sn + 1, 32);
+         stale[sn] = CR_CMDS_DIR + "\\" + fname;
+      }
+   }
+   while(FileFindNext(search, fname));
+   FileFindClose(search);
+
+   // Delete stale files strictly AFTER FileFindClose
+   for(int si = 0; si < ArraySize(stale); si++)
+      FileDelete(stale[si], FILE_COMMON);
+
+   // Insertion sort numerically by seq (single O(n) directory scan per OnTimer!)
+   int n = ArraySize(outCmds);
+   for(int i = 1; i < n; i++)
+   {
+      CrPendingCmd key = outCmds[i];
+      int j = i - 1;
+      while(j >= 0 && outCmds[j].seq > key.seq)
+      {
+         outCmds[j + 1] = outCmds[j];
+         j--;
+      }
+      outCmds[j + 1] = key;
+   }
 }
 
 int OnInit()
 {
    CrEnsureMailboxDirs();
    CrLoadHotkeys(g_hotkeys);
-   g_ea_instance_id = CrNowUtcMs() ^ (ChartID() & 0xFFFFF);
-   if(g_ea_instance_id <= 0) g_ea_instance_id = 1;
-   g_last_cmd_seq = 0;
-   g_evt_seq = CrFindMaxEvtSeq();
+   bool restored = CrRestoreRuntimeStateIfChartChange();
+   if(!restored)
+   {
+      long prevInst = 0;
+      string oldState = "";
+      if(CrReadFileUtf8(CR_STATE_FILE, oldState) && CrJsonValidate(oldState))
+         CrJsonGetLong(oldState, "ea_instance_id", prevInst, 0);
+      long tsPart = CrNowUtcMs() & (long)0x0007FFFFFFFFFFFF;
+      long tickPart = (long)(GetTickCount64() & 0x3FF);
+      long chartPart = ChartID() & 0x3FF;
+      long cand = (tsPart << 10) ^ tickPart ^ chartPart;
+      if(cand <= 0) cand = CrNowUtcMs();
+      if(cand == prevInst) cand++;
+      g_ea_instance_id = cand;
+      g_last_cmd_seq = 0;
+      g_evt_seq = CrFindMaxEvtSeq();
+      g_current_epoch = 0;
+      g_last_applied_batch_seq = 0;
+      g_last_applied_symbol = "";
+      g_timer_ms = 200;
+   }
    g_ticks_dirty = false;
-   g_timer_ms = 200;
    CrRecoverOpenReplayCharts();
-   CrLogBridge("INFO", StringFormat("OnInit ea_instance_id=%I64d active_sym=%s charts=%d build=%d", g_ea_instance_id, g_active_symbol, ArraySize(g_charts), (int)TerminalInfoInteger(TERMINAL_BUILD)));
+   CrLogBridge("INFO", StringFormat("OnInit restored=%s ea_instance_id=%I64d active_sym=%s charts=%d build=%d use_rates_sync=%s",
+                                    restored ? "true" : "false", g_ea_instance_id, g_active_symbol, ArraySize(g_charts),
+                                    (int)TerminalInfoInteger(TERMINAL_BUILD), InpUseRatesSync ? "true" : "false"));
    CrWriteHeartbeat();
    CrEmitAccountInfo();
    if(StringLen(g_active_symbol) > 0) CrEmitSymbolSpec(g_active_symbol);
-   CrMaybeAutoLaunchDesktop();
+   if(!restored)
+      CrMaybeAutoLaunchDesktop();
    EventSetMillisecondTimer(g_timer_ms);
    return(INIT_SUCCEEDED);
 }
 
 void OnDeinit(const int reason)
 {
+   if(reason == REASON_CHARTCHANGE)
+   {
+      CrSaveRuntimeState();
+      GlobalVariableTemp(CrChartChangeGvName());
+      GlobalVariableSet(CrChartChangeGvName(), 1.0);
+   }
    EventKillTimer();
 }
 
@@ -1780,33 +2316,33 @@ void OnTimer()
       if(defCid > 0) ChartSetInteger(defCid, CHART_MOUSE_SCROLL, true);
    }
 
+   // Law / Bug #12: single directory scan per OnTimer, sorted numerically by seq
+   CrPendingCmd cmds[];
+   CrCollectPendingCmds(g_last_cmd_seq, cmds);
    int processed = 0;
    int bulkProcessed = 0;
-   while(processed < 16 && bulkProcessed < 4)
+   int totalCmds = ArraySize(cmds);
+   for(int ci = 0; ci < totalCmds && processed < 16 && bulkProcessed < 4; ci++)
    {
-      string cmdPath = "";
-      long cmdSeq = -1;
-      if(!CrFindNextCmdFile(g_last_cmd_seq, cmdPath, cmdSeq))
-         break;
+      string cmdPath = cmds[ci].rel_path;
+      long cmdSeq = cmds[ci].seq;
 
       string cmdJson = "";
       bool readOk = CrReadFileUtf8(cmdPath, cmdJson);
       if(!readOk)
       {
+         ulong curMs = GetTickCount64();
          if(g_unreadable_seq != cmdSeq)
          {
             g_unreadable_seq = cmdSeq;
-            g_unreadable_tries = 1;
-            break; // retry on next timer tick before deleting
+            g_unreadable_first_ms = curMs;
+            break; // time-based backoff (500ms) for antivirus/sharing locks
          }
-         if(g_unreadable_tries < 3)
-         {
-            g_unreadable_tries++;
+         if(curMs - g_unreadable_first_ms < 500)
             break;
-         }
       }
       g_unreadable_seq = -1;
-      g_unreadable_tries = 0;
+      g_unreadable_first_ms = 0;
       FileDelete(cmdPath, FILE_COMMON);
       g_last_cmd_seq = cmdSeq;
 
@@ -1814,7 +2350,11 @@ void OnTimer()
          CrEmitError(cmdSeq, "parse", -1, "invalid or unreadable command JSON");
       else
       {
-         if(StringFind(cmdJson, "\"bulk\":true") >= 0)
+         string pObj = "{}";
+         bool isBulk = false;
+         if(CrJsonGetObject(cmdJson, "payload", pObj))
+            CrJsonGetBool(pObj, "bulk", isBulk, false);
+         if(isBulk)
             bulkProcessed++;
          CrDispatchCommand(cmdJson, cmdSeq);
       }
@@ -1850,7 +2390,7 @@ void OnChartEvent(const int id,
       bool ctrl  = ((lparam & 0x10000) != 0);
       bool shift = ((lparam & 0x20000) != 0);
       bool alt   = ((lparam & 0x40000) != 0);
-      int bindIdx = (int)((lparam >> 24) & 0xFF);
+      int bindIdx = (int)((lparam >> 24) & 0xFFFF);
 
       string keyName = CrVkToKeyName(vk);
       long srcChartId = (long)dparam;
@@ -1877,6 +2417,8 @@ void OnChartEvent(const int id,
 
    if(id == CHARTEVENT_CUSTOM + CR_EVT_CHART_VIEWPORT)
    {
+      if(StringLen(ChartSymbol(lparam)) == 0)
+         return;
       ENUM_TIMEFRAMES curTf = ChartPeriod(lparam);
       for(int ci = 0; ci < ArraySize(g_charts); ci++)
       {

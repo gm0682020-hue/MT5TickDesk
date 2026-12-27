@@ -33,7 +33,7 @@ bool CrIsEditingChartText(const long cid)
    {
       string name = ObjectName(cid, i, -1, -1);
       ENUM_OBJECT t = (ENUM_OBJECT)ObjectGetInteger(cid, name, OBJPROP_TYPE);
-      if(t == OBJ_EDIT || t == OBJ_TEXT)
+      if(t == OBJ_EDIT)
       {
          if(ObjectGetInteger(cid, name, OBJPROP_SELECTED) != 0)
             return true;
@@ -44,6 +44,8 @@ bool CrIsEditingChartText(const long cid)
 
 string CrNormalizeKeyName(const string k)
 {
+   if(k == " ")
+      return "Space";
    string trimmed = k;
    StringTrimLeft(trimmed);
    StringTrimRight(trimmed);
@@ -54,7 +56,7 @@ string CrNormalizeKeyName(const string k)
    }
    string low = trimmed;
    StringToLower(low);
-   if(low == "space" || low == " ") return "Space";
+   if(low == "space") return "Space";
    if(low == "enter" || low == "return") return "Enter";
    if(low == "escape" || low == "esc") return "Escape";
    if(low == "tab") return "Tab";
@@ -85,6 +87,7 @@ string CrNormalizeKeyName(const string k)
 
 int OnInit()
 {
+   IndicatorSetString(INDICATOR_SHORTNAME, StringFormat("CleanReplayHelper[%I64d]", InpBridgeChartId));
    CrLoadHotkeys(g_bindings);
    ChartSetInteger(ChartID(), CHART_EVENT_OBJECT_DELETE, true);
    ChartSetInteger(ChartID(), CHART_EVENT_MOUSE_MOVE, true);
@@ -219,7 +222,7 @@ void OnChartEvent(const int id,
             if(ctrl)  packed |= 0x10000;
             if(shift) packed |= 0x20000;
             if(alt)   packed |= 0x40000;
-            packed |= (((long)(i & 0xFF)) << 24);
+            packed |= (((long)(i & 0xFFFF)) << 24);
             string meta = StringFormat("%I64d|%s", ChartID(), g_bindings[i].commandId);
             EventChartCustom(InpBridgeChartId, CR_EVT_KEY, packed, 0.0, meta);
             return;
