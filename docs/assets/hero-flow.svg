@@ -1,107 +1,104 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 190" width="920" height="190" role="img" aria-label="MT5TickDesk Replay Flow: .ctf to Engine to MetaTrader 5 to 15 MIT Plugins">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 268" width="920" height="268" role="img" aria-label="MT5TickDesk True Microkernel Architecture">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1220"/>
       <stop offset="100%" stop-color="#111827"/>
     </linearGradient>
-    <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#22c55e"/>
-      <stop offset="100%" stop-color="#a78bfa"/>
-    </linearGradient>
     <style>
-      .title { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f8fafc; }
-      .sub { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #94a3b8; }
-      .mono { font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
-      .pulse { animation: pulse 2.4s ease-in-out infinite; transform-origin: center; }
-      .dash { stroke-dasharray: 8 8; animation: flow 1.6s linear infinite; }
-      @keyframes flow { from { stroke-dashoffset: 32; } to { stroke-dashoffset: 0; } }
-      @keyframes pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+      .t { font: 700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f8fafc; }
+      .s { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #94a3b8; }
+      .m { font: 600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .tag { font: 600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #94a3b8; }
+      .dash { stroke-dasharray: 6 6; animation: flow 1.5s linear infinite; }
+      .dashRev { stroke-dasharray: 6 6; animation: flowRev 1.5s linear infinite; }
+      @keyframes flow { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+      @keyframes flowRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 24; } }
     </style>
   </defs>
 
-  <rect width="920" height="190" rx="16" fill="url(#bg)" stroke="#1f2937" stroke-width="1.5"/>
+  <rect width="920" height="268" rx="16" fill="url(#bg)" stroke="#1f2937" stroke-width="1.5"/>
 
-  <!-- Subtle animated background grid -->
-  <g stroke="#1e293b" stroke-width="1" opacity="0.6">
-    <line x1="0" y1="48" x2="920" y2="48"/>
-    <line x1="0" y1="95" x2="920" y2="95"/>
-    <line x1="0" y1="142" x2="920" y2="142"/>
-    <line x1="230" y1="0" x2="230" y2="190"/>
-    <line x1="460" y1="0" x2="460" y2="190"/>
-    <line x1="690" y1="0" x2="690" y2="190"/>
+  <!-- Subtle background grid -->
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <line x1="0" y1="67" x2="920" y2="67"/>
+    <line x1="0" y1="134" x2="920" y2="134"/>
+    <line x1="0" y1="201" x2="920" y2="201"/>
+    <line x1="230" y1="0" x2="230" y2="268"/>
+    <line x1="460" y1="0" x2="460" y2="268"/>
+    <line x1="690" y1="0" x2="690" y2="268"/>
   </g>
 
-  <!-- Animated connector lines -->
-  <path d="M 196 95 L 254 95" stroke="url(#lineGrad)" stroke-width="2.5" class="dash" fill="none"/>
-  <path d="M 434 95 L 492 95" stroke="url(#lineGrad)" stroke-width="2.5" class="dash" fill="none"/>
-  <path d="M 672 95 L 730 95" stroke="url(#lineGrad)" stroke-width="2.5" class="dash" fill="none"/>
-
-  <!-- Moving packet dots -->
-  <circle r="4" fill="#38bdf8">
-    <animateMotion dur="2s" repeatCount="indefinite" path="M 196 95 L 254 95"/>
+  <!-- 1. .ctf -> Core (one-way tick stream) -->
+  <line x1="194" y1="90" x2="296" y2="90" stroke="#38bdf8" stroke-width="2" class="dash"/>
+  <polygon points="296,90 288,85 288,95" fill="#38bdf8"/>
+  <circle r="3.5" fill="#38bdf8">
+    <animateMotion dur="1.8s" repeatCount="indefinite" path="M 194 90 L 296 90"/>
   </circle>
-  <circle r="4" fill="#22c55e">
-    <animateMotion dur="2s" begin="0.4s" repeatCount="indefinite" path="M 434 95 L 492 95"/>
+  <text x="245" y="80" text-anchor="middle" class="tag">lossless read</text>
+
+  <!-- 2. Core <-> MT5 Bridge (bidirectional CRTB 60B + JSON mailbox) -->
+  <line x1="572" y1="78" x2="676" y2="78" stroke="#22c55e" stroke-width="2" class="dash"/>
+  <polygon points="676,78 668,73 668,83" fill="#22c55e"/>
+  <circle r="3" fill="#22c55e">
+    <animateMotion dur="1.6s" repeatCount="indefinite" path="M 572 78 L 676 78"/>
   </circle>
-  <circle r="4" fill="#a78bfa">
-    <animateMotion dur="2s" begin="0.8s" repeatCount="indefinite" path="M 672 95 L 730 95"/>
+  <text x="624" y="68" text-anchor="middle" class="tag">CRTB 60B + cmds</text>
+
+  <line x1="676" y1="104" x2="572" y2="104" stroke="#f59e0b" stroke-width="2" class="dash"/>
+  <polygon points="572,104 580,99 580,109" fill="#f59e0b"/>
+  <circle r="3" fill="#f59e0b">
+    <animateMotion dur="1.6s" begin="0.8s" repeatCount="indefinite" path="M 676 104 L 572 104"/>
   </circle>
+  <text x="624" y="120" text-anchor="middle" class="tag">ack · keys · events</text>
 
-  <!-- Node 1: .ctf Data -->
-  <g transform="translate(26, 46)">
-    <rect width="170" height="98" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.5"/>
-    <rect x="14" y="14" width="32" height="32" rx="8" fill="#0c4a6e"/>
-    <path d="M 24 22 h9 l5 5 v11 a2 2 0 0 1 -2 2 h-12 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 z" fill="none" stroke="#38bdf8" stroke-width="1.8"/>
-    <text x="56" y="29" class="title">.ctf Tick Data</text>
-    <text x="56" y="45" class="sub">Soft4FX standard</text>
-    <text x="16" y="76" class="mono">Offline · Lossless</text>
-    <circle cx="152" cy="72" r="4" fill="#38bdf8" class="pulse"/>
+  <!-- 3. Core <-> Plugin Kernel (15 MIT Plugins plug INTO Core, NOT after MT5!) -->
+  <line x1="418" y1="138" x2="418" y2="178" stroke="#a78bfa" stroke-width="2" class="dash"/>
+  <polygon points="418,178 413,170 423,170" fill="#a78bfa"/>
+  <line x1="450" y1="178" x2="450" y2="138" stroke="#c4b5fd" stroke-width="2" class="dash"/>
+  <polygon points="450,138 445,146 455,146" fill="#c4b5fd"/>
+  <circle r="3" fill="#a78bfa">
+    <animateMotion dur="1.3s" repeatCount="indefinite" path="M 418 138 L 418 178"/>
+  </circle>
+  <circle r="3" fill="#c4b5fd">
+    <animateMotion dur="1.3s" begin="0.6s" repeatCount="indefinite" path="M 450 178 L 450 138"/>
+  </circle>
+  <text x="462" y="162" class="tag">hooks · services · scene · UI slots</text>
+
+  <!-- 4. Desktop UI <-> Core (top strip implied inside Core, label Focus Bar cleanly) -->
+  <!-- Node A: .ctf Tick Data -->
+  <g transform="translate(26, 40)">
+    <rect width="168" height="98" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="16" y="30" class="t">.ctf Tick Data</text>
+    <text x="16" y="48" class="s">Soft4FX / Simulator</text>
+    <line x1="16" y1="62" x2="152" y2="62" stroke="#1e293b"/>
+    <text x="16" y="80" class="m">Offline historical</text>
   </g>
 
-  <!-- Node 2: Core Engine -->
-  <g transform="translate(254, 46)">
-    <rect width="180" height="98" rx="12" fill="#0f172a" stroke="#22c55e" stroke-opacity="0.6" stroke-width="1.5"/>
-    <rect x="14" y="14" width="32" height="32" rx="8" fill="#14532d"/>
-    <polyline points="20,34 25,27 29,31 35,22 40,26" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="56" y="29" class="title">MT5TickDesk</text>
-    <text x="56" y="45" class="sub">Rust Core Engine</text>
-    <text x="16" y="76" class="mono">5310 Guard · TZ Sync</text>
-    <circle cx="162" cy="72" r="4" fill="#22c55e" class="pulse"/>
+  <!-- Node B (HUB): MT5TickDesk Core + Focus Bar -->
+  <g transform="translate(296, 32)">
+    <rect width="276" height="108" rx="14" fill="#0f172a" stroke="#22c55e" stroke-opacity="0.85" stroke-width="1.8"/>
+    <text x="18" y="29" class="t">MT5TickDesk Core + Focus Bar</text>
+    <text x="18" y="47" class="s">Rust Replay Engine &amp; Tauri v2 Desktop Host</text>
+    <line x1="18" y1="60" x2="258" y2="60" stroke="#1e293b"/>
+    <text x="18" y="79" class="m">acked_cursor · 5310 Guard · TZ Projector</text>
+    <text x="18" y="95" class="m">Event Trace · Ed25519 Updater · Backup</text>
   </g>
 
-  <!-- Node 3: MT5 Chart -->
-  <g transform="translate(492, 46)">
-    <rect width="180" height="98" rx="12" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.6" stroke-width="1.5"/>
-    <rect x="14" y="14" width="32" height="32" rx="8" fill="#451a03"/>
-    <line x1="22" y1="22" x2="22" y2="38" stroke="#f59e0b" stroke-width="1.6"/>
-    <rect x="19" y="26" width="6" height="8" rx="1" fill="#f59e0b"/>
-    <line x1="31" y1="20" x2="31" y2="37" stroke="#22c55e" stroke-width="1.6"/>
-    <rect x="28" y="23" width="6" height="10" rx="1" fill="#22c55e"/>
-    <line x1="40" y1="24" x2="40" y2="39" stroke="#f59e0b" stroke-width="1.6"/>
-    <rect x="37" y="28" width="6" height="7" rx="1" fill="#f59e0b"/>
-    <text x="56" y="29" class="title">MetaTrader 5</text>
-    <text x="56" y="45" class="sub">Native Custom Chart</text>
-    <text x="16" y="76" class="mono">OrderSend = 0</text>
-    <circle cx="162" cy="72" r="4" fill="#f59e0b" class="pulse"/>
+  <!-- Node C: MetaTrader 5 -->
+  <g transform="translate(676, 40)">
+    <rect width="218" height="98" rx="12" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="16" y="29" class="t">MetaTrader 5</text>
+    <text x="16" y="47" class="s">RPL_&lt;SYMBOL&gt; Native Chart</text>
+    <line x1="16" y1="61" x2="202" y2="61" stroke="#1e293b"/>
+    <text x="16" y="79" class="m">MT5TickDesk.ex5 + Helper.ex5</text>
+    <text x="16" y="91" class="m" fill="#fbbf24">OrderSend = 0 (no live trades)</text>
   </g>
 
-  <!-- Node 4: 15 MIT Plugins -->
-  <g transform="translate(730, 46)">
-    <rect width="164" height="98" rx="12" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.6" stroke-width="1.5"/>
-    <rect x="14" y="14" width="32" height="32" rx="8" fill="#2e1065"/>
-    <rect x="20" y="20" width="9" height="9" rx="2" fill="#a78bfa"/>
-    <rect x="31" y="20" width="9" height="9" rx="2" fill="#c4b5fd"/>
-    <rect x="20" y="31" width="9" height="9" rx="2" fill="#c4b5fd"/>
-    <rect x="31" y="31" width="9" height="9" rx="2" fill="#a78bfa"/>
-    <text x="56" y="29" class="title">15 Plugins</text>
-    <text x="56" y="45" class="sub">MIT · Sandboxed</text>
-    <text x="16" y="76" class="mono">Ed25519 Auto-Update</text>
-    <circle cx="146" cy="72" r="4" fill="#a78bfa" class="pulse"/>
+  <!-- Node D (BELOW CORE): Plugin Kernel & 15 MIT Plugins -->
+  <g transform="translate(174, 178)">
+    <rect width="572" height="68" rx="12" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.75" stroke-width="1.5"/>
+    <text x="18" y="26" class="t">Plugin Kernel (rquickjs Sandbox · 15 Official MIT Plugins)</text>
+    <text x="18" y="45" class="s">Catalog · Timezone · Hotkeys · Jump Slots · Markers · Journal · Paper Trader (Demo) · News · Snap · Export · Theme</text>
+    <text x="18" y="59" class="m">Optional &amp; removable · DI + LIFO teardown · Ed25519 signed updates via registry.json</text>
   </g>
-
-  <!-- Subtle bottom live tick ticker -->
-  <text x="460" y="172" text-anchor="middle" class="mono" opacity="0.72">
-    WIN 10/11 &amp; LINUX  ·  v3.0.0  ·  3-LAW REPLAY INTEGRITY  ·  NO BROKER CREDENTIALS
-  </text>
 </svg>
