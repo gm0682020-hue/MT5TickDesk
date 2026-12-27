@@ -50,7 +50,6 @@
   <!-- Column 2: Sandbox & SDK -->
   <g transform="translate(318, 32)">
     <rect width="318" height="232" rx="14" class="core"/>
-    <circle cx="296" cy="24" r="4" fill="#10b981"/>
     <text x="159" y="37" text-anchor="middle" class="h1">2. Isolated Plugin Kernel</text>
     <text x="159" y="61" text-anchor="middle" class="sub">rquickjs sandbox · DI · LIFO cleanup</text>
     <line x1="22" y1="79" x2="296" y2="79" stroke="#30363d"/>
