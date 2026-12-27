@@ -43,4 +43,4 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_LibraryLoader",
 ] }
 webview2-com = "0.39"
-windows-core = "0.62"
+windows-core = "0.101"
