@@ -16,6 +16,10 @@
 
 <br />
 
+<img src="./docs/assets/hero-flow.svg" alt="MT5TickDesk Animated Replay Flow" width="100%" />
+
+<br />
+
 ![صفحه اصلی MT5TickDesk](./docs/screenshots/workspace-home.png)
 
 </div>
@@ -77,6 +81,16 @@
 
 ### آپدیت خودکار داخل برنامه
 
+</div>
+
+<div align="center">
+
+<img src="./docs/assets/update-flow.svg" alt="MT5TickDesk Signed Ed25519 Update Pipeline" width="100%" />
+
+</div>
+
+<div dir="rtl" align="right">
+
 - از بخش **تنظیمات ← پلاگین‌ها** با یک کلیک روی **بررسی آپدیت** هم نسخه جدید برنامه و هم آپدیت ۱۵ پلاگین رسمی بررسی و نصب می‌شوند.
 - آپدیت برنامه و پلاگین‌های رسمی هر دو با امضای دیجیتال **`Ed25519`** تأیید می‌شوند.
 - قبل از هر آپدیت یک بکاپ خودکار گرفته می‌شود؛ در صورت خطا می‌توانید **تلاش دوباره** یا **برگشت (`Rollback`)** بزنید.
@@ -125,6 +139,17 @@
 | **تایپ‌های SDK (`TypeScript`)** | [`mt5tickdesk-sdk.d.ts`](./mt5tickdesk-sdk.d.ts) | تکمیل خودکار کامل برای تمام APIها، هوک‌ها، زبان‌ها (`en`/`fa`/سفارشی) و پنجره‌های کمکی |
 | **اسکیماهای اعتبارسنجی** | [`schema/`](./schema/) | بررسی JSON Schema برای `manifest.json` و بسته‌های `.mtdplug` |
 | **پروژه نمونه آماده** | [`template-plugin/`](./template-plugin/) | شروع ساخت پلاگین جدید در چند دقیقه + راهنمای کامل در [PLUGINS_TECHNICAL_GUIDE.fa.md](./docs/PLUGINS_TECHNICAL_GUIDE.fa.md) |
+
+<div align="center">
+
+<details>
+<summary><b>مشاهده تصاویر مدیریت پلاگین‌ها و Event Trace</b></summary>
+<br />
+<img src="./docs/screenshots/plugins-manager.png" alt="Plugin Manager" width="48%" />
+<img src="./docs/screenshots/event-trace.png" alt="Event Trace" width="48%" />
+</details>
+
+</div>
 
 <div dir="rtl" align="right">
 

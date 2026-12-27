@@ -16,6 +16,10 @@ A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports *
 
 <br />
 
+<img src="./docs/assets/hero-flow.svg" alt="MT5TickDesk Animated Replay Flow" width="100%" />
+
+<br />
+
 ![MT5TickDesk Workspace Home](./docs/screenshots/workspace-home.png)
 
 </div>
@@ -67,6 +71,12 @@ A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports *
 
 ### In-App Automatic Updates
 
+<div align="center">
+
+<img src="./docs/assets/update-flow.svg" alt="MT5TickDesk Signed Ed25519 Update Pipeline" width="100%" />
+
+</div>
+
 - Open **Settings → Plugins** and click **Check Updates** to check and install updates for both the app and the 15 official plugins.
 - Both app and official plugin updates are verified with **`Ed25519`** digital signatures.
 - A pre-update backup is saved automatically; if an update fails, use **Retry** or **Rollback**.
@@ -109,6 +119,17 @@ Everything needed to author, verify, and ship plugins is open-source under **MIT
 | **TypeScript SDK** | [`mt5tickdesk-sdk.d.ts`](./mt5tickdesk-sdk.d.ts) | Full autocomplete for APIs, hooks, locales (`en`/`fa`/custom), and sibling windows |
 | **JSON Schemas** | [`schema/`](./schema/) | Manifest & `.mtdplug` package validation schemas |
 | **Starter Template** | [`template-plugin/`](./template-plugin/) | Ready-to-copy starter + deep guide in [PLUGINS_TECHNICAL_GUIDE.md](./docs/PLUGINS_TECHNICAL_GUIDE.md) |
+
+<div align="center">
+
+<details>
+<summary><b>Preview Plugin Manager & Event Trace screenshots</b></summary>
+<br />
+<img src="./docs/screenshots/plugins-manager.png" alt="Plugin Manager" width="48%" />
+<img src="./docs/screenshots/event-trace.png" alt="Event Trace" width="48%" />
+</details>
+
+</div>
 
 ---
 
