@@ -12,6 +12,6 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/paper-trader",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.2/paper-trader-1.0.0.mtdplug",
-    "sha256":  "9084e1461e3231e7c7b0dac2f1e6d87931119ee130312317735cce94a4a4b7ea",
+    "sha256":  "b29351615bf365062b7969016b01a5739b699de3ce1cc2bd3f26de0ae2cab407",
     "changelog":  "v1.0.0: Fixed Canvas HUD click/font/scene sync, demo-only fail-closed telemetry, real PnL/commission/risk sizing, exit arrows, partial close, rewind reconciliation, and numeric input drafts."
 }

@@ -12,7 +12,7 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/theme-calm-dark",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.2/theme-calm-dark-2.1.0.mtdplug",
-    "sha256":  "013912beab3b660aba037d5ec983a46e2b0ff9119b0295914f7c4fbcb5dbbb0f",
+    "sha256":  "07ebf989e51f5480a0f8bbf16b7195b76cc2608f6d889ee202e0df61d8239d78",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
 }

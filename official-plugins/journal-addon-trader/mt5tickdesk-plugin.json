@@ -12,6 +12,6 @@
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/journal-addon-trader",
     "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.2/journal-addon-trader-1.0.0.mtdplug",
-    "sha256":  "56715c305b241005078f6bf6f419eddb8c4d98694f700f81b983f7ee7899ebcf",
+    "sha256":  "24c56ef7ce265a1e9d5c1c6f4cb74c8e325cefe95be911af31f1ec5df688905b",
     "changelog":  "v1.0.0: Fixed export.collect ordering, stable simulated trade IDs, R-multiple computation, interactive export scope selector, and on-chart setup tagging re-sync."
 }
