@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 296" width="960" height="296" role="img" aria-label="معماری هسته پلاگین و SDK">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .core { fill: #161b22; stroke: #10b981; stroke-width: 1.8; }
+      .h1 { font: 700 15.5px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #f0f6fc; direction: rtl; unicode-bidi: embed; }
+      .sub { font: 400 12.5px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #9ca3af; direction: rtl; unicode-bidi: embed; }
+      .sub2 { font: 600 12px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #cbd5e1; direction: rtl; unicode-bidi: embed; }
+      .mono { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #cbd5e1; }
+      .mono-accent { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34d399; }
+      .lbl { font: 600 12px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #8b949e; direction: rtl; unicode-bidi: embed; }
+      .flow { stroke-dasharray: 5 7; animation: f 1.8s linear infinite; }
+      @keyframes f { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+    </style>
+  </defs>
+
+  <rect width="960" height="296" rx="14" class="bg" stroke="#30363d" stroke-width="1"/>
+
+  <line x1="252" y1="148" x2="318" y2="148" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="318,148 309,143 309,153" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.7s" repeatCount="indefinite" path="M 252 148 L 318 148"/>
+  </circle>
+  <text x="285" y="133" text-anchor="middle" class="lbl">تأییدشده</text>
+
+  <line x1="636" y1="114" x2="702" y2="86" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="702,86 692,84 696,94" fill="#60a5fa"/>
+  <circle r="3" fill="#60a5fa">
+    <animateMotion dur="1.6s" repeatCount="indefinite" path="M 636 114 L 702 86"/>
+  </circle>
+
+  <line x1="636" y1="182" x2="702" y2="210" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="702,210 696,202 692,212" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.6s" begin="0.8s" repeatCount="indefinite" path="M 636 182 L 702 210"/>
+  </circle>
+
+  <!-- Column 1: Package -->
+  <g transform="translate(26, 52)">
+    <rect width="226" height="192" rx="12" class="panel"/>
+    <text x="113" y="34" text-anchor="middle" class="h1">۱. بسته پلاگین</text>
+    <text x="113" y="59" text-anchor="middle" class="sub">فایل مانیفست و بسته نصبی</text>
+    <line x1="20" y1="77" x2="206" y2="77" stroke="#30363d"/>
+    <text x="113" y="102" text-anchor="middle" class="sub2">امضای دیجیتال Ed25519</text>
+    <text x="113" y="126" text-anchor="middle" class="sub2">بررسی دسترسی و SHA-256</text>
+    <text x="113" y="150" text-anchor="middle" class="mono">locales/en.json · fa.json</text>
+    <text x="113" y="174" text-anchor="middle" class="sub">لایسنس آزاد MIT</text>
+  </g>
+
+  <!-- Column 2: Sandbox & SDK -->
+  <g transform="translate(318, 32)">
+    <rect width="318" height="232" rx="14" class="core"/>
+    <circle cx="296" cy="24" r="4" fill="#10b981"/>
+    <text x="159" y="37" text-anchor="middle" class="h1">۲. هسته ایزوله پلاگین‌ها</text>
+    <text x="159" y="61" text-anchor="middle" class="sub">اجرای سبک (rquickjs) · پاک‌سازی خودکار</text>
+    <line x1="22" y1="79" x2="296" y2="79" stroke="#30363d"/>
+
+    <rect x="22" y="96" width="130" height="48" rx="8" fill="#0d1117" stroke="#30363d"/>
+    <text x="87" y="117" text-anchor="middle" class="mono-accent">ctx.replay</text>
+    <text x="87" y="135" text-anchor="middle" class="sub">تیک و پرش</text>
+
+    <rect x="166" y="96" width="130" height="48" rx="8" fill="#0d1117" stroke="#30363d"/>
+    <text x="231" y="117" text-anchor="middle" class="mono-accent">ctx.chart</text>
+    <text x="231" y="135" text-anchor="middle" class="sub">چارت و اسنپ</text>
+
+    <rect x="22" y="158" width="130" height="48" rx="8" fill="#0d1117" stroke="#30363d"/>
+    <text x="87" y="179" text-anchor="middle" class="mono-accent">ctx.storage</text>
+    <text x="87" y="197" text-anchor="middle" class="sub">ذخیره مجزا</text>
+
+    <rect x="166" y="158" width="130" height="48" rx="8" fill="#0d1117" stroke="#30363d"/>
+    <text x="231" y="179" text-anchor="middle" class="mono-accent">ctx.hotkeys</text>
+    <text x="231" y="197" text-anchor="middle" class="sub">کلید میانبر</text>
+  </g>
+
+  <!-- Column 3 Top: Desktop UI -->
+  <g transform="translate(702, 32)">
+    <rect width="232" height="108" rx="12" class="panel"/>
+    <text x="116" y="34" text-anchor="middle" class="h1">۳. رابط کاربری برنامه</text>
+    <text x="116" y="60" text-anchor="middle" class="sub">نوار فوکوس، کشو و تنظیمات</text>
+    <text x="116" y="86" text-anchor="middle" class="sub2">بارگذاری مجدد زنده و سقف حافظه</text>
+  </g>
+
+  <!-- Column 3 Bottom: MT5 Chart -->
+  <g transform="translate(702, 156)">
+    <rect width="232" height="108" rx="12" class="panel"/>
+    <text x="116" y="34" text-anchor="middle" class="h1">۴. لایه چارت متاتریدر</text>
+    <text x="116" y="60" text-anchor="middle" class="sub">خطوط، دکمه‌ها و تمپلیت‌ها</text>
+    <text x="116" y="86" text-anchor="middle" class="mono">set_scene · CR_PLG_</text>
+  </g>
+</svg>

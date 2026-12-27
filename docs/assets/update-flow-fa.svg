@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 124" width="960" height="124" role="img" aria-label="چرخه آپدیت امن MT5TickDesk">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .box { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .h { font: 700 14.5px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #f0f6fc; direction: rtl; unicode-bidi: embed; }
+      .s { font: 400 12.5px Vazirmatn, "Segoe UI", Tahoma, sans-serif; fill: #9ca3af; direction: rtl; unicode-bidi: embed; }
+      .flow { stroke-dasharray: 5 6; animation: f 1.6s linear infinite; }
+      @keyframes f { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+    </style>
+  </defs>
+  <rect width="960" height="124" rx="14" class="bg" stroke="#30363d" stroke-width="1"/>
+
+  <line x1="216" y1="62" x2="256" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="256,62 247,57 247,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M 216 62 L 256 62"/>
+  </circle>
+
+  <line x1="454" y1="62" x2="494" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="494,62 485,57 485,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" begin="0.5s" repeatCount="indefinite" path="M 454 62 L 494 62"/>
+  </circle>
+
+  <line x1="692" y1="62" x2="732" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="732,62 723,57 723,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" begin="1s" repeatCount="indefinite" path="M 692 62 L 732 62"/>
+  </circle>
+
+  <g transform="translate(24, 22)">
+    <rect width="192" height="80" rx="10" class="box"/>
+    <text x="96" y="34" text-anchor="middle" class="h">۱. بررسی نسخه جدید</text>
+    <text x="96" y="59" text-anchor="middle" class="s">دریافت فهرست انتشار</text>
+  </g>
+  <g transform="translate(256, 22)">
+    <rect width="198" height="80" rx="10" class="box"/>
+    <text x="99" y="34" text-anchor="middle" class="h">۲. تأیید امنیتی</text>
+    <text x="99" y="59" text-anchor="middle" class="s">امضای Ed25519 و هش</text>
+  </g>
+  <g transform="translate(494, 22)">
+    <rect width="198" height="80" rx="10" class="box"/>
+    <text x="99" y="34" text-anchor="middle" class="h">۳. بکاپ خودکار</text>
+    <text x="99" y="59" text-anchor="middle" class="s">تنظیمات، پلاگین و اکسپرت</text>
+  </g>
+  <g transform="translate(732, 22)">
+    <rect width="204" height="80" rx="10" class="box" stroke="#10b981"/>
+    <text x="102" y="34" text-anchor="middle" class="h">۴. نصب یا بازگشت</text>
+    <text x="102" y="59" text-anchor="middle" class="s">تلاش دوباره یا Rollback</text>
+  </g>
+</svg>

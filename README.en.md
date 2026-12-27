@@ -16,7 +16,7 @@ A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports *
 
 <br />
 
-<img src="./docs/assets/hero-flow.svg" alt="MT5TickDesk Animated Replay Flow" width="100%" />
+<img src="./docs/assets/arch-overview-en.svg" alt="MT5TickDesk Architecture Overview" width="100%" />
 
 <br />
 
@@ -73,7 +73,7 @@ A clean, modern alternative to Soft4FX and MT5 Simulator — directly supports *
 
 <div align="center">
 
-<img src="./docs/assets/update-flow.svg" alt="MT5TickDesk Signed Ed25519 Update Pipeline" width="100%" />
+<img src="./docs/assets/update-flow-en.svg" alt="MT5TickDesk Signed Ed25519 Update Pipeline" width="100%" />
 
 </div>
 
@@ -90,27 +90,33 @@ Toggle any plugin anytime under **Settings → Plugins**:
 
 | Icon | Plugin | Purpose | Guide |
 |:---:|:---|:---|:---:|
-| <img src="./official-plugins/multi-file-catalog/assets/icon.svg" width="24" height="24" alt="" /> | **Multi-File Catalog** | Stitches multiple `.ctf` files for one symbol into a continuous stream | [Docs](./docs/plugins/multi-file-catalog.md) |
-| <img src="./official-plugins/timezone-presets/assets/icon.svg" width="24" height="24" alt="" /> | **Timezone Presets** | Projects chart clocks to your preferred timezone (`NY Close`, `UTC`, London, etc.) | [Docs](./docs/plugins/timezone-presets.md) |
-| <img src="./official-plugins/hotkey-profiles/assets/icon.svg" width="24" height="24" alt="" /> | **Hotkey Profiles** | Custom keyboard shortcuts for playback, stepping, and speed | [Docs](./docs/plugins/hotkey-profiles.md) |
-| <img src="./official-plugins/jump-slots/assets/icon.svg" width="24" height="24" alt="" /> | **Jump Slots** | One-click jump buttons for your chosen hours of the day | [Docs](./docs/plugins/jump-slots.md) |
-| <img src="./official-plugins/target-markers/assets/icon.svg" width="24" height="24" alt="" /> | **Target Markers** | Vertical target line that hides automatically N minutes before arrival | [Docs](./docs/plugins/target-markers.md) |
-| <img src="./official-plugins/quick-journal/assets/icon.svg" width="24" height="24" alt="" /> | **Quick Journal** | Blind keyboard-first journal (`1`/`2`, `Q/W/E/R`, `A/S/D`, `Enter`) | [Docs](./docs/plugins/quick-journal.md) |
-| <img src="./official-plugins/paper-trader/assets/icon.svg" width="24" height="24" alt="" /> | **Paper Trader** | Simulated trades with draggable SL/TP lines (**MetaQuotes Demo only**) | [Docs](./docs/plugins/paper-trader.md) |
-| <img src="./official-plugins/journal-addon-trader/assets/icon.svg" width="24" height="24" alt="" /> | **Journal Trader Link** | Links simulated trades to Quick Journal and separates exports | [Docs](./docs/plugins/journal-addon-trader.md) |
-| <img src="./official-plugins/export-center/assets/icon.svg" width="24" height="24" alt="" /> | **Export Center** | Computes stats & equity curve only on export (HTML / CSV / Markdown / JSON) | [Docs](./docs/plugins/export-center.md) |
-| <img src="./official-plugins/session-persistence/assets/icon.svg" width="24" height="24" alt="" /> | **Session Persistence** | Periodic auto-save with up to 10 rolling backups | [Docs](./docs/plugins/session-persistence.md) |
-| <img src="./official-plugins/drawings-templates/assets/icon.svg" width="24" height="24" alt="" /> | **Drawings & Templates** | Saves and restores chart drawings and `.tpl` templates | [Docs](./docs/plugins/drawings-templates.md) |
-| <img src="./official-plugins/news-calendar/assets/icon.svg" width="24" height="24" alt="" /> | **News Calendar** | Offline economic calendar hiding actual values until release time | [Docs](./docs/plugins/news-calendar.md) |
-| <img src="./official-plugins/sessions-overlay/assets/icon.svg" width="24" height="24" alt="" /> | **Sessions Overlay** | Shows active market session (Asia / London / New York) & countdown | [Docs](./docs/plugins/sessions-overlay.md) |
-| <img src="./official-plugins/chart-snap/assets/icon.svg" width="24" height="24" alt="" /> | **Chart Snapshots** | Saves real PNG chart screenshots into each session folder (`CapsLock`) | [Docs](./docs/plugins/chart-snap.md) |
-| <img src="./official-plugins/theme-calm-dark/assets/icon.svg" width="24" height="24" alt="" /> | **Calm Dark Theme** | Clean lightweight dark theme with zero JS memory overhead | [Docs](./docs/plugins/theme-calm-dark.md) |
+| <img src="./official-plugins/multi-file-catalog/assets/icon.svg" width="44" height="44" alt="" /> | **Multi-File Catalog** | Stitches multiple `.ctf` files for one symbol into a continuous stream | [Docs](./docs/plugins/multi-file-catalog.md) |
+| <img src="./official-plugins/timezone-presets/assets/icon.svg" width="44" height="44" alt="" /> | **Timezone Presets** | Projects chart clocks to your preferred timezone (`NY Close`, `UTC`, London, etc.) | [Docs](./docs/plugins/timezone-presets.md) |
+| <img src="./official-plugins/hotkey-profiles/assets/icon.svg" width="44" height="44" alt="" /> | **Hotkey Profiles** | Custom keyboard shortcuts for playback, stepping, and speed | [Docs](./docs/plugins/hotkey-profiles.md) |
+| <img src="./official-plugins/jump-slots/assets/icon.svg" width="44" height="44" alt="" /> | **Jump Slots** | One-click jump buttons for your chosen hours of the day | [Docs](./docs/plugins/jump-slots.md) |
+| <img src="./official-plugins/target-markers/assets/icon.svg" width="44" height="44" alt="" /> | **Target Markers** | Vertical target line that hides automatically N minutes before arrival | [Docs](./docs/plugins/target-markers.md) |
+| <img src="./official-plugins/quick-journal/assets/icon.svg" width="44" height="44" alt="" /> | **Quick Journal** | Blind keyboard-first journal (`1`/`2`, `Q/W/E/R`, `A/S/D`, `Enter`) | [Docs](./docs/plugins/quick-journal.md) |
+| <img src="./official-plugins/paper-trader/assets/icon.svg" width="44" height="44" alt="" /> | **Paper Trader** | Simulated trades with draggable SL/TP lines (**MetaQuotes Demo only**) | [Docs](./docs/plugins/paper-trader.md) |
+| <img src="./official-plugins/journal-addon-trader/assets/icon.svg" width="44" height="44" alt="" /> | **Journal Trader Link** | Links simulated trades to Quick Journal and separates exports | [Docs](./docs/plugins/journal-addon-trader.md) |
+| <img src="./official-plugins/export-center/assets/icon.svg" width="44" height="44" alt="" /> | **Export Center** | Computes stats & equity curve only on export (HTML / CSV / Markdown / JSON) | [Docs](./docs/plugins/export-center.md) |
+| <img src="./official-plugins/session-persistence/assets/icon.svg" width="44" height="44" alt="" /> | **Session Persistence** | Periodic auto-save with up to 10 rolling backups | [Docs](./docs/plugins/session-persistence.md) |
+| <img src="./official-plugins/drawings-templates/assets/icon.svg" width="44" height="44" alt="" /> | **Drawings & Templates** | Saves and restores chart drawings and `.tpl` templates | [Docs](./docs/plugins/drawings-templates.md) |
+| <img src="./official-plugins/news-calendar/assets/icon.svg" width="44" height="44" alt="" /> | **News Calendar** | Offline economic calendar hiding actual values until release time | [Docs](./docs/plugins/news-calendar.md) |
+| <img src="./official-plugins/sessions-overlay/assets/icon.svg" width="44" height="44" alt="" /> | **Sessions Overlay** | Shows active market session (Asia / London / New York) & countdown | [Docs](./docs/plugins/sessions-overlay.md) |
+| <img src="./official-plugins/chart-snap/assets/icon.svg" width="44" height="44" alt="" /> | **Chart Snapshots** | Saves real PNG chart screenshots into each session folder (`CapsLock`) | [Docs](./docs/plugins/chart-snap.md) |
+| <img src="./official-plugins/theme-calm-dark/assets/icon.svg" width="44" height="44" alt="" /> | **Calm Dark Theme** | Clean lightweight dark theme with zero JS memory overhead | [Docs](./docs/plugins/theme-calm-dark.md) |
 
 ---
 
 ## 4. Plugin Kernel & SDK (MIT License)
 
 Everything needed to author, verify, and ship plugins is open-source under **MIT**:
+
+<div align="center">
+
+<img src="./docs/assets/plugin-sdk-en.svg" alt="MT5TickDesk Plugin Kernel and SDK Architecture" width="100%" />
+
+</div>
 
 | Layer | Path | Key Capabilities |
 |:---|:---|:---|

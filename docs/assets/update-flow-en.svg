@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 124" width="960" height="124" role="img" aria-label="MT5TickDesk Signed Update Sequence">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .box { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .h { font: 700 14.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f0f6fc; }
+      .s { font: 400 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #9ca3af; }
+      .s2 { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #9ca3af; }
+      .flow { stroke-dasharray: 5 6; animation: f 1.6s linear infinite; }
+      @keyframes f { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+    </style>
+  </defs>
+  <rect width="960" height="124" rx="14" class="bg" stroke="#30363d" stroke-width="1"/>
+
+  <line x1="216" y1="62" x2="256" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="256,62 247,57 247,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M 216 62 L 256 62"/>
+  </circle>
+
+  <line x1="454" y1="62" x2="494" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="494,62 485,57 485,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" begin="0.5s" repeatCount="indefinite" path="M 454 62 L 494 62"/>
+  </circle>
+
+  <line x1="692" y1="62" x2="732" y2="62" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="732,62 723,57 723,67" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" begin="1s" repeatCount="indefinite" path="M 692 62 L 732 62"/>
+  </circle>
+
+  <g transform="translate(24, 22)">
+    <rect width="192" height="80" rx="10" class="box"/>
+    <text x="96" y="34" text-anchor="middle" class="h">1. Check</text>
+    <text x="96" y="59" text-anchor="middle" class="s">latest · registry</text>
+  </g>
+  <g transform="translate(256, 22)">
+    <rect width="198" height="80" rx="10" class="box"/>
+    <text x="99" y="34" text-anchor="middle" class="h">2. Verify First</text>
+    <text x="99" y="59" text-anchor="middle" class="s">Ed25519 · SHA-256</text>
+  </g>
+  <g transform="translate(494, 22)">
+    <rect width="198" height="80" rx="10" class="box"/>
+    <text x="99" y="34" text-anchor="middle" class="h">3. Backup</text>
+    <text x="99" y="59" text-anchor="middle" class="s2">Settings · Plugins · .ex5</text>
+  </g>
+  <g transform="translate(732, 22)">
+    <rect width="204" height="80" rx="10" class="box" stroke="#10b981"/>
+    <text x="102" y="34" text-anchor="middle" class="h">4. Apply / Rollback</text>
+    <text x="102" y="59" text-anchor="middle" class="s2">Retry or restore safely</text>
+  </g>
+</svg>

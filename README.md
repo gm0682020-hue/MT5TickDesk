@@ -16,7 +16,7 @@
 
 <br />
 
-<img src="./docs/assets/hero-flow.svg" alt="MT5TickDesk Animated Replay Flow" width="100%" />
+<img src="./docs/assets/arch-overview-fa.svg" alt="معماری کلی MT5TickDesk" width="100%" />
 
 <br />
 
@@ -85,7 +85,7 @@
 
 <div align="center">
 
-<img src="./docs/assets/update-flow.svg" alt="MT5TickDesk Signed Ed25519 Update Pipeline" width="100%" />
+<img src="./docs/assets/update-flow-fa.svg" alt="چرخه آپدیت امن MT5TickDesk با امضای Ed25519" width="100%" />
 
 </div>
 
@@ -106,21 +106,21 @@
 
 | آیکون | پلاگین | کار اصلی | راهنما |
 |:---:|:---|:---|:---:|
-| <img src="./official-plugins/multi-file-catalog/assets/icon.svg" width="24" height="24" alt="" /> | **Multi-File Catalog** | &#x200F;اتصال پیوسته چند فایل دیتای `ctf` مربوط به یک نماد | [مشاهده](./docs/plugins/multi-file-catalog.fa.md) |
-| <img src="./official-plugins/timezone-presets/assets/icon.svg" width="24" height="24" alt="" /> | **Timezone Presets** | &#x200F;تنظیم ساعت چارت روی منطقه زمانی دلخواه مثل لندن، نیویورک و `UTC` | [مشاهده](./docs/plugins/timezone-presets.fa.md) |
-| <img src="./official-plugins/hotkey-profiles/assets/icon.svg" width="24" height="24" alt="" /> | **Hotkey Profiles** | &#x200F;شخصی‌سازی کلیدهای میانبر پخش، توقف و کنترل سرعت | [مشاهده](./docs/plugins/hotkey-profiles.fa.md) |
-| <img src="./official-plugins/jump-slots/assets/icon.svg" width="24" height="24" alt="" /> | **Jump Slots** | &#x200F;دکمه‌های پرش سریع یک‌کلیکه به ساعت‌های مشخص روز | [مشاهده](./docs/plugins/jump-slots.fa.md) |
-| <img src="./official-plugins/target-markers/assets/icon.svg" width="24" height="24" alt="" /> | **Target Markers** | &#x200F;خط عمودی روی ساعت هدف با مخفی‌سازی خودکار قبل از رسیدن | [مشاهده](./docs/plugins/target-markers.fa.md) |
-| <img src="./official-plugins/quick-journal/assets/icon.svg" width="24" height="24" alt="" /> | **Quick Journal** | &#x200F;ژورنال ساده و بدون آمار زنده با کلیدهای `1/2` و `Q/W/E/R` و `A/S/D` | [مشاهده](./docs/plugins/quick-journal.fa.md) |
-| <img src="./official-plugins/paper-trader/assets/icon.svg" width="24" height="24" alt="" /> | **Paper Trader** | &#x200F;ترید تمرینی با خطوط قابل درگ — فقط روی حساب دمو متاکوئوتز | [مشاهده](./docs/plugins/paper-trader.fa.md) |
-| <img src="./official-plugins/journal-addon-trader/assets/icon.svg" width="24" height="24" alt="" /> | **Journal Trader Link** | &#x200F;اتصال تریدهای تمرینی به ژورنال و جداسازی خروجی دستی و تمرینی | [مشاهده](./docs/plugins/journal-addon-trader.fa.md) |
-| <img src="./official-plugins/export-center/assets/icon.svg" width="24" height="24" alt="" /> | **Export Center** | &#x200F;ساخت آمار و نمودار سرمایه فقط هنگام خروجی گرفتن (`HTML` · `CSV` · `JSON`) | [مشاهده](./docs/plugins/export-center.fa.md) |
-| <img src="./official-plugins/session-persistence/assets/icon.svg" width="24" height="24" alt="" /> | **Session Persistence** | &#x200F;ذخیره خودکار دوره‌ای سشن و نگهداری ۱۰ نسخه بکاپ قبلی | [مشاهده](./docs/plugins/session-persistence.fa.md) |
-| <img src="./official-plugins/drawings-templates/assets/icon.svg" width="24" height="24" alt="" /> | **Drawings & Templates** | &#x200F;ذخیره و بازیابی خطوط، باکس‌ها، فیبوناچی و تمپلیت چارت | [مشاهده](./docs/plugins/drawings-templates.fa.md) |
-| <img src="./official-plugins/news-calendar/assets/icon.svg" width="24" height="24" alt="" /> | **News Calendar** | &#x200F;تقویم اقتصادی آفلاین با مخفی‌سازی نتیجه خبر تا لحظه انتشار | [مشاهده](./docs/plugins/news-calendar.fa.md) |
-| <img src="./official-plugins/sessions-overlay/assets/icon.svg" width="24" height="24" alt="" /> | **Sessions Overlay** | &#x200F;نمایش سشن فعال بازار (آسیا، لندن، نیویورک) و شمارش معکوس | [مشاهده](./docs/plugins/sessions-overlay.fa.md) |
-| <img src="./official-plugins/chart-snap/assets/icon.svg" width="24" height="24" alt="" /> | **Chart Snapshots** | &#x200F;ذخیره عکس واقعی از چارت در پوشه سشن با کلید `CapsLock` | [مشاهده](./docs/plugins/chart-snap.fa.md) |
-| <img src="./official-plugins/theme-calm-dark/assets/icon.svg" width="24" height="24" alt="" /> | **Calm Dark Theme** | &#x200F;تم تیره مینیمال و سبک بدون مصرف حافظه اضافه | [مشاهده](./docs/plugins/theme-calm-dark.fa.md) |
+| <img src="./official-plugins/multi-file-catalog/assets/icon.svg" width="44" height="44" alt="" /> | **Multi-File Catalog** | &#x200F;اتصال پیوسته چند فایل دیتای `ctf` مربوط به یک نماد | [مشاهده](./docs/plugins/multi-file-catalog.fa.md) |
+| <img src="./official-plugins/timezone-presets/assets/icon.svg" width="44" height="44" alt="" /> | **Timezone Presets** | &#x200F;تنظیم ساعت چارت روی منطقه زمانی دلخواه مثل لندن، نیویورک و `UTC` | [مشاهده](./docs/plugins/timezone-presets.fa.md) |
+| <img src="./official-plugins/hotkey-profiles/assets/icon.svg" width="44" height="44" alt="" /> | **Hotkey Profiles** | &#x200F;شخصی‌سازی کلیدهای میانبر پخش، توقف و کنترل سرعت | [مشاهده](./docs/plugins/hotkey-profiles.fa.md) |
+| <img src="./official-plugins/jump-slots/assets/icon.svg" width="44" height="44" alt="" /> | **Jump Slots** | &#x200F;دکمه‌های پرش سریع یک‌کلیکه به ساعت‌های مشخص روز | [مشاهده](./docs/plugins/jump-slots.fa.md) |
+| <img src="./official-plugins/target-markers/assets/icon.svg" width="44" height="44" alt="" /> | **Target Markers** | &#x200F;خط عمودی روی ساعت هدف با مخفی‌سازی خودکار قبل از رسیدن | [مشاهده](./docs/plugins/target-markers.fa.md) |
+| <img src="./official-plugins/quick-journal/assets/icon.svg" width="44" height="44" alt="" /> | **Quick Journal** | &#x200F;ژورنال ساده و بدون آمار زنده با کلیدهای `1/2` و `Q/W/E/R` و `A/S/D` | [مشاهده](./docs/plugins/quick-journal.fa.md) |
+| <img src="./official-plugins/paper-trader/assets/icon.svg" width="44" height="44" alt="" /> | **Paper Trader** | &#x200F;ترید تمرینی با خطوط قابل درگ — فقط روی حساب دمو متاکوئوتز | [مشاهده](./docs/plugins/paper-trader.fa.md) |
+| <img src="./official-plugins/journal-addon-trader/assets/icon.svg" width="44" height="44" alt="" /> | **Journal Trader Link** | &#x200F;اتصال تریدهای تمرینی به ژورنال و جداسازی خروجی دستی و تمرینی | [مشاهده](./docs/plugins/journal-addon-trader.fa.md) |
+| <img src="./official-plugins/export-center/assets/icon.svg" width="44" height="44" alt="" /> | **Export Center** | &#x200F;ساخت آمار و نمودار سرمایه فقط هنگام خروجی گرفتن (`HTML` · `CSV` · `JSON`) | [مشاهده](./docs/plugins/export-center.fa.md) |
+| <img src="./official-plugins/session-persistence/assets/icon.svg" width="44" height="44" alt="" /> | **Session Persistence** | &#x200F;ذخیره خودکار دوره‌ای سشن و نگهداری ۱۰ نسخه بکاپ قبلی | [مشاهده](./docs/plugins/session-persistence.fa.md) |
+| <img src="./official-plugins/drawings-templates/assets/icon.svg" width="44" height="44" alt="" /> | **Drawings & Templates** | &#x200F;ذخیره و بازیابی خطوط، باکس‌ها، فیبوناچی و تمپلیت چارت | [مشاهده](./docs/plugins/drawings-templates.fa.md) |
+| <img src="./official-plugins/news-calendar/assets/icon.svg" width="44" height="44" alt="" /> | **News Calendar** | &#x200F;تقویم اقتصادی آفلاین با مخفی‌سازی نتیجه خبر تا لحظه انتشار | [مشاهده](./docs/plugins/news-calendar.fa.md) |
+| <img src="./official-plugins/sessions-overlay/assets/icon.svg" width="44" height="44" alt="" /> | **Sessions Overlay** | &#x200F;نمایش سشن فعال بازار (آسیا، لندن، نیویورک) و شمارش معکوس | [مشاهده](./docs/plugins/sessions-overlay.fa.md) |
+| <img src="./official-plugins/chart-snap/assets/icon.svg" width="44" height="44" alt="" /> | **Chart Snapshots** | &#x200F;ذخیره عکس واقعی از چارت در پوشه سشن با کلید `CapsLock` | [مشاهده](./docs/plugins/chart-snap.fa.md) |
+| <img src="./official-plugins/theme-calm-dark/assets/icon.svg" width="44" height="44" alt="" /> | **Calm Dark Theme** | &#x200F;تم تیره مینیمال و سبک بدون مصرف حافظه اضافه | [مشاهده](./docs/plugins/theme-calm-dark.fa.md) |
 
 <div dir="rtl" align="right">
 
@@ -129,6 +129,12 @@
 ## ۴. هسته پلاگین و SDK (لایسنس آزاد MIT)
 
 اگر می‌خواهید پلاگین خودتان را برای **MT5TickDesk** بسازید، هسته پلاگین، SDK و قالب آماده کاملاً تحت لایسنس **MIT** ارائه شده‌اند:
+
+</div>
+
+<div align="center">
+
+<img src="./docs/assets/plugin-sdk-fa.svg" alt="معماری هسته پلاگین و SDK" width="100%" />
 
 </div>
 

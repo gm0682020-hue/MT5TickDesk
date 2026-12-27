@@ -189,6 +189,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
 
 /// Discovers local MetaTrader 5 terminal roots on Windows (`%APPDATA%\MetaQuotes\Terminal\<32-hex>`).
 pub fn discover_mt5_terminal_roots() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
     let mut roots = Vec::new();
     #[cfg(target_os = "windows")]
     if let Ok(appdata) = std::env::var("APPDATA") {

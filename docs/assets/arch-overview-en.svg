@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 326" width="960" height="326" role="img" aria-label="MT5TickDesk Architecture Overview">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .hub { fill: #161b22; stroke: #10b981; stroke-width: 1.8; }
+      .h1 { font: 700 16.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f0f6fc; }
+      .h2 { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f0f6fc; }
+      .sub { font: 400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #9ca3af; }
+      .mono { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #cbd5e1; }
+      .mono-accent { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34d399; }
+      .lbl { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .flow { stroke-dasharray: 5 7; animation: f 1.8s linear infinite; }
+      @keyframes f { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+    </style>
+  </defs>
+
+  <rect width="960" height="326" rx="14" class="bg" stroke="#30363d" stroke-width="1"/>
+
+  <!-- .ctf -> Core -->
+  <line x1="212" y1="98" x2="280" y2="98" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="280,98 271,93 271,103" fill="#10b981"/>
+  <circle r="3.5" fill="#10b981">
+    <animateMotion dur="2s" repeatCount="indefinite" path="M 212 98 L 280 98"/>
+  </circle>
+  <text x="246" y="83" text-anchor="middle" class="lbl">.ctf stream</text>
+
+  <!-- Core <-> MT5 -->
+  <line x1="618" y1="84" x2="686" y2="84" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="686,84 677,79 677,89" fill="#10b981"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.8s" repeatCount="indefinite" path="M 618 84 L 686 84"/>
+  </circle>
+  <text x="652" y="70" text-anchor="middle" class="lbl">CRTB 60B</text>
+
+  <line x1="686" y1="114" x2="618" y2="114" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="618,114 627,109 627,119" fill="#60a5fa"/>
+  <circle r="3" fill="#60a5fa">
+    <animateMotion dur="1.8s" begin="0.9s" repeatCount="indefinite" path="M 686 114 L 618 114"/>
+  </circle>
+  <text x="652" y="135" text-anchor="middle" class="lbl">ack &amp; keys</text>
+
+  <!-- Core <-> Plugin Kernel -->
+  <line x1="432" y1="168" x2="432" y2="214" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="432,214 427,205 437,205" fill="#10b981"/>
+  <line x1="466" y1="214" x2="466" y2="168" stroke="#64748b" stroke-width="2" class="flow"/>
+  <polygon points="466,168 461,177 471,177" fill="#60a5fa"/>
+  <circle r="3" fill="#10b981">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M 432 168 L 432 214"/>
+  </circle>
+  <circle r="3" fill="#60a5fa">
+    <animateMotion dur="1.5s" begin="0.75s" repeatCount="indefinite" path="M 466 214 L 466 168"/>
+  </circle>
+  <text x="576" y="196" text-anchor="middle" class="lbl">hooks · services · UI slots</text>
+
+  <!-- Left: Historical Data -->
+  <g transform="translate(24, 34)">
+    <rect width="188" height="128" rx="12" class="panel"/>
+    <text x="94" y="34" text-anchor="middle" class="h2">Historical Data</text>
+    <text x="94" y="59" text-anchor="middle" class="sub">Soft4FX .ctf files</text>
+    <line x1="20" y1="77" x2="168" y2="77" stroke="#30363d"/>
+    <text x="94" y="101" text-anchor="middle" class="mono">Offline · Lossless</text>
+  </g>
+
+  <!-- Center Hub: Core + Focus Bar -->
+  <g transform="translate(280, 24)">
+    <rect width="338" height="144" rx="14" class="hub"/>
+    <circle cx="316" cy="24" r="4" fill="#10b981"/>
+    <text x="169" y="37" text-anchor="middle" class="h1">MT5TickDesk Core</text>
+    <text x="169" y="61" text-anchor="middle" class="sub">Rust Replay Engine &amp; Focus Bar UI</text>
+    <line x1="22" y1="79" x2="316" y2="79" stroke="#30363d"/>
+    <text x="169" y="103" text-anchor="middle" class="mono-accent">acked_cursor · 5310 Guard · TZ Sync</text>
+    <text x="169" y="126" text-anchor="middle" class="mono">Event Trace · Ed25519 Auto-Update</text>
+  </g>
+
+  <!-- Right: MetaTrader 5 -->
+  <g transform="translate(686, 34)">
+    <rect width="250" height="128" rx="12" class="panel"/>
+    <text x="125" y="34" text-anchor="middle" class="h2">MetaTrader 5</text>
+    <text x="125" y="59" text-anchor="middle" class="sub">Native Custom Chart</text>
+    <line x1="22" y1="77" x2="228" y2="77" stroke="#30363d"/>
+    <text x="125" y="99" text-anchor="middle" class="mono">MT5TickDesk.ex5</text>
+    <text x="125" y="117" text-anchor="middle" class="mono-accent">OrderSend = 0</text>
+  </g>
+
+  <!-- Bottom: 15 MIT Plugins -->
+  <g transform="translate(132, 214)">
+    <rect width="696" height="86" rx="12" class="panel"/>
+    <text x="348" y="34" text-anchor="middle" class="h2">Plugin Kernel  —  15 Optional MIT Plugins</text>
+    <text x="348" y="61" text-anchor="middle" class="sub">Journal · Paper Trader (Demo) · News · Jump Slots · Markers · Snap · Export · Theme</text>
+  </g>
+</svg>
