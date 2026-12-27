@@ -2,6 +2,16 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [2.1.3] - 2026-12-27
+
+### Fixed
+- **3-Law Replay Core Integrity (`crates/core/`, `crates/bridge/`, `src-tauri/`, `mt5/MQL5/`):**
+  - Strictly separated `acked_cursor` vs `sent_cursor` with day-bounded `TickBatch` + `BatchCursorMeta` for O(1) partial-ack advancement.
+  - Fail-stop & streaming rebuild (`StreamJob`): corrupt day reads (e.g., `ask < bid`) roll back and halt playback atomically instead of silently skipping days; `step_bars_mode(at_bar_end=true)` stops inside the current bar when mid-bar; chart-TZ start midnight bounds (`NY_CLOSE_EET`, etc.); uniform intra-second tick pacing (`paced_intra_sec_ms`), gap auto-skip (`DEFAULT_GAP_SKIP_THRESHOLD_SEC = 300`), and `dst_fallback_guard` enforcement.
+  - Idempotent writes with `symbol_epoch` + attempt filenames (`batches/batch_<epoch>_<seq>_a<attempt>.bin`), `(symbol, epoch, batch_seq)` deduplication in `MT5TickDesk.mq5`, `CustomTicksReplace` for bulk warm-up / `CustomTicksAdd` for live ticks, `load_rates` (`CRRB`), and `REASON_CHARTCHANGE` runtime state persistence (`ea_runtime_<ChartID>.json`).
+  - Hardened `reset_symbol` with full custom-symbol snapshot/delete/recreate on residual ticks, default `InpUseRatesSync = false` (single source of truth), single O(n) sorted `cmds/` scan per `OnTimer()`, strict `protocol: 1` & subdirectory traversal validation, and `FILE_SHARE_READ | FILE_SHARE_WRITE` bridge logging.
+- **Standalone MQL5 Oracle (`mt5/MQL5/Scripts/MT5TickDeskOracle.mq5` & `MT5TickDeskOracleProbe.mq5`):** Added A/B verification script (`ticks-only` vs `ticks+rates`, `residual_tick_ms`, `prev_calculated == 0` counter, atomic JSON/CSV + SHA-256 report). Zero `OrderSend` confirmed.
+
 ## [2.1.2] - 2026-12-27
 
 ### Fixed
