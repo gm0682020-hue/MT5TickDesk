@@ -1,6 +1,6 @@
 [package]
 name = "cleanreplay-bridge"
-version = "2.1.0"
+version.workspace = true
 edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 description = "CleanReplay 60-byte MqlTick wire codec and race-free MT5 file mailbox"

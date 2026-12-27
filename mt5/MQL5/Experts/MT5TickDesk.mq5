@@ -5,7 +5,7 @@
 //| Attaches to 1 idle chart tab; owns Common\Files\CleanReplay\     |
 //+------------------------------------------------------------------+
 #property copyright "MT5TickDesk"
-#property version   "2.00"
+#property version   "3.00"
 #property strict
 
 #define CR_IS_EXPERT 1
@@ -13,7 +13,7 @@
 
 #define CR_LOG_FILE      "CleanReplay\\mt5_bridge.log"
 #define CR_LOG_PREV_FILE "CleanReplay\\mt5_bridge.prev.log"
-#define CR_EA_VERSION    "2.1.4"
+#define CR_EA_VERSION    "3.0.0"
 
 #import "shell32.dll"
 int ShellExecuteW(long hwnd, string operation, string file, string parameters, string directory, int showCmd);

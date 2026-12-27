@@ -1,6 +1,6 @@
 [package]
 name = "cleanreplay-tauri"
-version = "2.1.4"
+version.workspace = true
 edition = "2021"
 description = "CleanReplay v2.0-microkernel minimal Tauri v2 desktop shell"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
@@ -25,6 +25,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 minisign-verify = "0.2"
+semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = "0.4"

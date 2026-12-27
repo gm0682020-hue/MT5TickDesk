@@ -136,9 +136,9 @@ append_terminal() {
   if [ ! -d "$term_dir/MQL5/Experts" ]; then
     return 0
   fi
-  case "$FOUND_LIST" in
-    *"$term_dir"*) return 0 ;;
-  esac
+  if [ -n "$FOUND_LIST" ] && printf '%s\n' "$FOUND_LIST" | grep -Fxq -- "$term_dir"; then
+    return 0
+  fi
   if [ -z "$FOUND_LIST" ]; then
     FOUND_LIST="$term_dir"
   else
@@ -158,6 +158,7 @@ else
     "$HOME/.wine/drive_c/users" \
     "$HOME/.mt5/drive_c/users" \
     "$HOME/.var/app/com.usebottles.bottles/data/bottles/bottles" \
+    "$HOME/.local/share/bottles/bottles" \
     "$HOME/CrossOver/Bottles" \
     "$HOME/.cxoffice"
   do

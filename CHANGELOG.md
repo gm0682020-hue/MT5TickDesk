@@ -2,6 +2,13 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [3.0.0] - 2026-12-27
+
+### Changed
+- **Rebuilt Zero-Race CI/CD & Release Architecture:** Replaced the parallel matrix release race and broken `hotfix.yml` with two deterministic, SHA-pinned workflows (`ci.yml` + `release.yml`), two Node 22 ESM scripts (`scripts/check-release-integrity.mjs` + `scripts/release-artifacts.mjs`), Cargo `[workspace.package]` single-source versioning (`3.0.0`), pinned local `@tauri-apps/cli@2.13.1`, `.gitattributes` LF enforcement, and monthly grouped `dependabot.yml` (blocking uncoordinated semver-major floods).
+- **Hardened Signed App & Official Plugin Updates:** Added mandatory `registry.json.sig` Ed25519 verification, official release URL prefix pinning, `minAppVersion` enforcement, real `manifest.version` & `manifest.permissions` downgrade/escalation checks, real `semver` prerelease ordering, timestamp-first pre-update backups, atomic `.ex5` syncing, and `build-manifest.json` `.mq5`/`.ex5` parity verification.
+- **Fixed Static `OrderSend = 0` Gate & Installer Guardrails:** Replaced broken `grep` regex with a comment-/string-stripping UTF-8/UTF-16LE scanner (with CI self-test), fixed `hooks.nsh` upgrade plugin preservation, removed stale hardcoded versions (`2.1.1` / `2.00`), and added `curl` to `.deb` dependencies.
+
 ## [2.1.4] - 2026-12-27
 
 ### Added

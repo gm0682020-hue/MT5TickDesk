@@ -6,3 +6,6 @@ members = [
     "crates/plugins",
     "src-tauri",
 ]
+
+[workspace.package]
+version = "3.0.0"

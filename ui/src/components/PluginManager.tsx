@@ -551,8 +551,12 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
         pluginUpdates.some((u) => !u.pinned) ||
         updateStatus?.eaOutdated ||
         updateStatus?.pendingUpdate?.lastError) && (
-        <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface-inset)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <div className="flex flex-col gap-0.5 min-w-0">
+        <div className="rounded-xl border border-[var(--cr-border)] bg-gradient-to-r from-[var(--cr-surface)] to-[var(--cr-surface-inset)] shadow-sm px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface)] flex items-center justify-center shrink-0">
+              <Download size={15} className={updateStatus?.pendingUpdate?.lastError ? 'text-[var(--cr-sl)]' : 'text-[var(--cr-primary)]'} />
+            </div>
+            <div className="flex flex-col gap-0.5 min-w-0">
             {updateStatus?.pendingUpdate?.lastError && (
               <span className="text-[var(--cr-sl)] font-medium">
                 {lang === 'fa'
@@ -581,6 +585,7 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                   : `MT5 EA is outdated (v${updateStatus.eaVersion} → v${updateStatus.currentVersion}).`}
               </span>
             )}
+            </div>
           </div>
           <div className="flex items-center gap-1.5">
             {appUpdateInfo?.available && (
@@ -692,13 +697,15 @@ export const PluginManager: React.FC<PluginManagerProps> = ({
                     className="flex-1 min-w-0 text-start cursor-pointer flex items-center gap-2.5"
                   >
                     {icons[plugin.id] ? (
-                      <img
-                        src={icons[plugin.id]}
-                        alt=""
-                        className="w-8 h-8 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] p-0.5 shrink-0 object-contain"
-                      />
+                      <div className="w-9 h-9 rounded-xl border border-[var(--cr-border-soft)] bg-[var(--cr-surface)] shadow-xs p-1.5 shrink-0 flex items-center justify-center">
+                        <img
+                          src={icons[plugin.id]}
+                          alt=""
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
                     ) : (
-                      <div className="w-8 h-8 rounded-lg border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] shrink-0" />
+                      <div className="w-9 h-9 rounded-xl border border-[var(--cr-border-soft)] bg-[var(--cr-surface-inset)] shrink-0" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">

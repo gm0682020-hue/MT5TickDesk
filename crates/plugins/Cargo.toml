@@ -1,6 +1,6 @@
 [package]
 name = "cleanreplay-plugins"
-version = "2.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "MT5TickDesk Plugin Kernel v3 (Cordis DI, static manifest DAG, LIFO effects, rquickjs sandbox, sibling windows, dynamic hotkeys)"

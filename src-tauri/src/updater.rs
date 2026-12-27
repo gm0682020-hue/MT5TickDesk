@@ -25,6 +25,10 @@ use crate::state::AppState;
 
 pub const OFFICIAL_REGISTRY_URL: &str =
     "https://github.com/gm0682020-hue/MT5TickDesk/releases/latest/download/registry.json";
+pub const OFFICIAL_REGISTRY_SIG_URL: &str =
+    "https://github.com/gm0682020-hue/MT5TickDesk/releases/latest/download/registry.json.sig";
+pub const OFFICIAL_RELEASE_PREFIX: &str =
+    "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,17 +139,19 @@ fn now_utc_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Simple semver comparison (`remote > local`), ignoring leading `v`.
+/// Strict semver comparison (`remote > local`), honoring prerelease ordering (e.g. `3.0.0-rc.1 < 3.0.0`).
+/// Fails closed (`false`) if either string is not valid semver.
 pub fn is_newer_version(remote: &str, local: &str) -> bool {
-    let parse = |s: &str| -> (u64, u64, u64) {
-        let clean = s.trim().trim_start_matches(['v', 'V']).split(['-', '+']).next().unwrap_or("");
-        let mut parts = clean.split('.');
-        let maj = parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        let min = parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        let pat = parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        (maj, min, pat)
+    fn norm(s: &str) -> &str {
+        s.trim().trim_start_matches(['v', 'V'])
+    }
+    let (Ok(r), Ok(l)) = (
+        semver::Version::parse(norm(remote)),
+        semver::Version::parse(norm(local)),
+    ) else {
+        return false;
     };
-    parse(remote) > parse(local)
+    r > l
 }
 
 fn backups_root(config_dir: &Path) -> PathBuf {
@@ -209,7 +215,13 @@ fn find_bundled_mt5_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             cands.push(dir.join("resources").join("mt5"));
+            cands.push(dir.join("..").join("lib").join("MT5TickDesk").join("resources").join("mt5"));
         }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        cands.push(PathBuf::from("/usr/share/cleanreplay/mt5"));
+        cands.push(PathBuf::from("/usr/lib/MT5TickDesk/resources/mt5"));
     }
     #[cfg(debug_assertions)]
     if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
@@ -255,7 +267,8 @@ pub fn create_pre_update_backup(state: &AppState) -> Result<BackupSummary, Strin
     let cur_ver = env!("CARGO_PKG_VERSION").to_string();
     let ts = now_utc_ms();
     let root = backups_root(&state.shared.config_dir);
-    let bdir = root.join(format!("pre-update-{cur_ver}-{ts}"));
+    // Timestamp-first directory name ensures lexicographic sort == chronological order (fixes 2.1.10 < 2.1.4)
+    let bdir = root.join(format!("pre-update-{ts}-{cur_ver}"));
     fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
 
     for file_name in ["settings.json", "disabled-plugins.json", "fs-grants.json"] {
@@ -419,15 +432,36 @@ pub fn update_status(state: &AppState) -> UpdateStatusDto {
 }
 
 pub fn fetch_official_registry(config_dir: &Path) -> Result<OfficialPluginRegistry, String> {
-    let tmp = config_dir.join(".staging").join(format!("registry-{}.json", now_utc_ms()));
-    download_https_to_file(OFFICIAL_REGISTRY_URL, &tmp, 1024 * 1024, None)?;
-    let raw = fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&tmp);
+    let ts = now_utc_ms();
+    let tmp_json = config_dir.join(".staging").join(format!("registry-{ts}.json"));
+    let tmp_sig = config_dir.join(".staging").join(format!("registry-{ts}.json.sig"));
+    download_https_to_file(OFFICIAL_REGISTRY_URL, &tmp_json, 1024 * 1024, None)?;
+    download_https_to_file(OFFICIAL_REGISTRY_SIG_URL, &tmp_sig, 16 * 1024, None)?;
+    let raw_bytes = fs::read(&tmp_json).map_err(|e| e.to_string())?;
+    let sig_text = fs::read_to_string(&tmp_sig).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&tmp_json);
+    let _ = fs::remove_file(&tmp_sig);
+
+    // Mandatory Ed25519 signature verification on registry.json itself before parsing!
+    verify_minisign_signature(&raw_bytes, &sig_text, OFFICIAL_PLUGIN_PUBKEY_B64)?;
+
     let reg: OfficialPluginRegistry =
-        serde_json::from_str(&raw).map_err(|e| format!("invalid official registry JSON: {e}"))?;
+        serde_json::from_slice(&raw_bytes).map_err(|e| format!("invalid official registry JSON: {e}"))?;
+    let mut seen = HashSet::new();
     for p in &reg.plugins {
         if !is_valid_plugin_id(&p.id) {
             return Err(format!("registry contains invalid plugin id '{}'", p.id));
+        }
+        if !seen.insert(&p.id) {
+            return Err(format!("registry contains duplicate plugin id '{}'", p.id));
+        }
+        if !p.package_url.starts_with(OFFICIAL_RELEASE_PREFIX)
+            || !p.signature_url.starts_with(OFFICIAL_RELEASE_PREFIX)
+        {
+            return Err(format!(
+                "registry entry '{}' points outside official release host prefix",
+                p.id
+            ));
         }
     }
     Ok(reg)
@@ -446,6 +480,7 @@ pub fn check_official_plugin_updates(state: &AppState) -> Result<Vec<OfficialPlu
         .cloned()
         .collect();
 
+    let cur_app_ver = env!("CARGO_PKG_VERSION");
     let mut out = Vec::new();
     for item in reg.plugins {
         let Some(installed) = manifests.get(&item.id) else {
@@ -453,6 +488,12 @@ pub fn check_official_plugin_updates(state: &AppState) -> Result<Vec<OfficialPlu
         };
         if !is_newer_version(&item.version, &installed.version) {
             continue;
+        }
+        // Enforce minAppVersion so newer plugin APIs never auto-install onto an older host
+        if let Some(ref min_app) = item.min_app_version {
+            if is_newer_version(min_app, cur_app_ver) {
+                continue;
+            }
         }
         let existing_perms: HashSet<String> = installed
             .permissions
@@ -539,13 +580,53 @@ pub fn update_official_plugins(
             // Mandatory Ed25519 signature verification for ALL official plugin updates!
             verify_minisign_signature(&pkg_bytes, &sig_text, OFFICIAL_PLUGIN_PUBKEY_B64)?;
 
-            let _manifest = inspect_mtdplug_manifest(
+            let real_manifest = inspect_mtdplug_manifest(
                 &pkg_part,
                 Some(&u.sha256),
                 true,
                 Some(&u.id),
                 &staging,
             )?;
+            // Reject downgrade/version-spoof replay attacks against registry metadata
+            if real_manifest.version != u.available_version {
+                return Err(format!(
+                    "archive version '{}' != registry version '{}'",
+                    real_manifest.version, u.available_version
+                ));
+            }
+            if let Some(prev_v) = manifests_before.get(&u.id) {
+                if !is_newer_version(&real_manifest.version, prev_v) {
+                    return Err(format!(
+                        "refusing downgrade/replay '{}' -> '{}'",
+                        prev_v, real_manifest.version
+                    ));
+                }
+            }
+            // Re-verify REAL archive permissions against approval set before swapping
+            let existing_perms: HashSet<String> = state
+                .shared
+                .manifests
+                .lock()
+                .unwrap()
+                .get(&u.id)
+                .map(|m| m.permissions.iter().map(|p| p.as_str().to_string()).collect())
+                .unwrap_or_default();
+            let unapproved: Vec<String> = real_manifest
+                .permissions
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .filter(|p| !existing_perms.contains(p))
+                .collect();
+            if !unapproved.is_empty() && !approved_set.contains(&u.id) {
+                return Err(format!(
+                    "real archive requests unapproved permissions: {}",
+                    unapproved.join(", ")
+                ));
+            }
+            // Re-check replay state right before swap to eliminate TOCTOU mid-playback swap
+            if state.shared.replay.lock().unwrap().state() == ReplayState::Playing {
+                return Err("Replay resumed during download; retry update after pausing.".to_string());
+            }
             let (new_manifest, tx) = stage_and_swap_mtdplug_ex(
                 &state.shared.plugins_dir,
                 &pkg_part,
@@ -611,11 +692,11 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
         return Err("Pause replay before updating MT5TickDesk.".to_string());
     }
 
-    let backup = create_pre_update_backup(&state)?;
     let updater = app.updater().map_err(|e| format!("updater init failed: {e}"))?;
     let Some(update) = updater.check().await.map_err(|e| format!("update check failed: {e}"))? else {
         return Err("Already on the latest version.".to_string());
     };
+    let backup = create_pre_update_backup(&state)?;
 
     let target_ver = update.version.clone();
     write_pending_update(
@@ -644,8 +725,11 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
         return Err(msg);
     }
 
-    // Attempt seamless restart (updater on Windows passive NSIS exits and launches new version automatically)
+    // On Windows passive NSIS mode, the installer handles relaunching the app itself.
+    #[cfg(not(target_os = "windows"))]
     app.restart();
+    #[cfg(target_os = "windows")]
+    Ok(())
 }
 
 #[cfg(test)]
@@ -654,10 +738,12 @@ mod tests {
 
     #[test]
     fn test_is_newer_version() {
-        assert!(is_newer_version("2.1.4", "2.1.3"));
+        assert!(is_newer_version("3.0.0", "2.1.4"));
+        assert!(is_newer_version("3.0.0", "3.0.0-rc.1"));
         assert!(is_newer_version("v2.2.0", "2.1.9"));
         assert!(!is_newer_version("2.1.3", "2.1.3"));
         assert!(!is_newer_version("2.1.2", "2.1.3"));
+        assert!(!is_newer_version("not-a-semver", "2.1.3"));
     }
 
     #[test]

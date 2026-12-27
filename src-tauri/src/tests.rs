@@ -1132,8 +1132,8 @@ fn test_plugin_pkg_zip_slip_reject_atomic_commit_rollback_and_recovery() {
     let m_after_commit = fs::read_to_string(plugins_dir.join("demo-pkg/manifest.json")).unwrap();
     assert!(m_after_commit.contains("\"1.1.0\""));
 
-    // 5. Crash recovery cleans stale .staging and recovers orphaned .rollback
-    let orphan_rb = plugins_dir.join(".rollback/ghost-1.0.0");
+    // 5. Crash recovery cleans stale .staging and recovers orphaned .rollback (double-underscore delimiter)
+    let orphan_rb = plugins_dir.join(".rollback/ghost__1.0.0");
     fs::create_dir_all(&orphan_rb).unwrap();
     fs::write(orphan_rb.join("manifest.json"), b"{}").unwrap();
     fs::create_dir_all(plugins_dir.join(".staging")).unwrap();

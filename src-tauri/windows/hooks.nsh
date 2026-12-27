@@ -59,14 +59,17 @@ Var cr_SelPlg14
 Var cr_SelPlg15
 
 !macro CR_COPY_PLUGIN_IF_ABSENT PLUGIN_ID
-  ; Always refresh official plugin code & assets on install/upgrade.
-  ; User data & settings live separately in %APPDATA%\CleanReplay\plugin-storage\ and are NEVER touched!
+  ; On clean install/reinstall, install selected official plugins; on passive upgrade ($UpdateMode = 1),
+  ; leave plugin updates to the Ed25519-signed in-app updater so pinned/uninstalled plugins are respected.
   ${If} ${FileExists} "$INSTDIR\official-plugins\${PLUGIN_ID}\manifest.json"
-    CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
-    CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
+    ${If} $UpdateMode != 1
+      CreateDirectory "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
+      CopyFiles /SILENT "$INSTDIR\official-plugins\${PLUGIN_ID}\*.*" "$APPDATA\CleanReplay\plugins\${PLUGIN_ID}"
+    ${EndIf}
   ${EndIf}
   ${If} "${PLUGIN_ID}" == "news-calendar"
-    ${If} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
+    ${If} $UpdateMode != 1
+    ${AndIf} ${FileExists} "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews"
       CreateDirectory "$APPDATA\CleanReplay\plugins\news-calendar\data"
       CopyFiles /SILENT "$INSTDIR\official-plugins\news-calendar\data\default_news.crnews" "$APPDATA\CleanReplay\plugins\news-calendar\data"
     ${EndIf}
@@ -159,20 +162,32 @@ Function cr_InstallBridgeIntoRoot
 
   DetailPrint "Installing CleanReplay MT5 Bridge into: $R1 ($R5)"
 
+  ClearErrors
   CreateDirectory "$R1\MQL5\Experts"
   CopyFiles /SILENT "$INSTDIR\resources\mt5\MT5TickDesk.ex5" "$R1\MQL5\Experts\MT5TickDesk.ex5"
-  ${If} $R9 != ""
-    FileWrite $R9 "$R1\MQL5\Experts\MT5TickDesk.ex5$\r$\n"
+  ${If} ${Errors}
+    DetailPrint "WARNING: Could not copy MT5TickDesk.ex5 into $R1 (close MetaTrader 5 and retry)."
+    ClearErrors
+  ${Else}
+    ${If} $R9 != ""
+      FileWrite $R9 "$R1\MQL5\Experts\MT5TickDesk.ex5$\r$\n"
+    ${EndIf}
   ${EndIf}
   ; Remove legacy bridge filenames if present from older builds
   Delete "$R1\MQL5\Experts\MT5TickDeck.ex5"
   Delete "$R1\MQL5\Experts\CleanReplay\CleanReplayBridge.ex5"
   RMDir "$R1\MQL5\Experts\CleanReplay"
 
+  ClearErrors
   CreateDirectory "$R1\MQL5\Indicators\CleanReplay"
   CopyFiles /SILENT "$INSTDIR\resources\mt5\CleanReplayHelper.ex5" "$R1\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5"
-  ${If} $R9 != ""
-    FileWrite $R9 "$R1\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5$\r$\n"
+  ${If} ${Errors}
+    DetailPrint "WARNING: Could not copy CleanReplayHelper.ex5 into $R1 (close MetaTrader 5 and retry)."
+    ClearErrors
+  ${Else}
+    ${If} $R9 != ""
+      FileWrite $R9 "$R1\MQL5\Indicators\CleanReplay\CleanReplayHelper.ex5$\r$\n"
+    ${EndIf}
   ${EndIf}
 
   IntOp $R8 $R8 + 1

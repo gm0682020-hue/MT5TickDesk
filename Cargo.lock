@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-bridge"
-version = "2.1.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-core"
-version = "2.1.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-plugins"
-version = "2.1.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "cleanreplay-tauri"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "cleanreplay-bridge",
@@ -521,6 +521,7 @@ dependencies = [
  "flate2",
  "minisign-verify 0.2.5",
  "png",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

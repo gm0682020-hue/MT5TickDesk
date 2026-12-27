@@ -422,7 +422,14 @@ pub fn download_https_to_file(
         "--output",
     ])
     .arg(dest_part_path)
+    .arg("--")
     .arg(parsed.as_str());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
 
     if cfg_stdin.is_some() {
         cmd.args(["--config", "-"]);
@@ -462,7 +469,11 @@ pub fn fetch_descriptor(
     pat_token: Option<&str>,
 ) -> Result<(PluginPackageDescriptor, String), String> {
     let candidates = resolve_descriptor_urls(url_input)?;
-    let tmp_file = staging_dir.join("descriptor.part");
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_file = staging_dir.join(format!("descriptor-{}-{uniq}.part", std::process::id()));
     let mut last_err = String::from("no candidate descriptor URL");
     for cand in candidates {
         if cand.ends_with(".mtdplug") || cand.ends_with(".zip") {
@@ -590,7 +601,11 @@ pub fn stage_and_swap_mtdplug_ex(
     fs::create_dir_all(&staging_root).map_err(|e| e.to_string())?;
     fs::create_dir_all(&rollback_root).map_err(|e| e.to_string())?;
 
-    let stage_dir = staging_root.join(format!("extract-{}", std::process::id()));
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stage_dir = staging_root.join(format!("extract-{}-{uniq}", std::process::id()));
     let manifest = extract_mtdplug_zip(zip_path, &stage_dir)?;
     if let Some(exp_id) = expected_id {
         if manifest.id != exp_id {
@@ -686,8 +701,6 @@ pub fn recover_interrupted_transactions(plugins_dir: &Path) -> Vec<String> {
                 if p.is_dir() {
                     let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                     let pid = if let Some((id, _ver)) = fname.split_once("__") {
-                        id
-                    } else if let Some((id, _ver)) = fname.rsplit_once('-') {
                         id
                     } else {
                         continue;

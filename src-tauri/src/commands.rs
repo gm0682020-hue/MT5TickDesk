@@ -1516,7 +1516,7 @@ pub fn trace_export_diagnostic_zip(
     let bridge = state.shared.bridge_status_dto();
     let ws = state.shared.workspace.lock().unwrap().status();
     let meta = json!({
-        "appVersion": "2.1.1",
+        "appVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "bridge": bridge,

@@ -8,7 +8,7 @@
 //| - Zero #import / DLL calls. Zero OrderSend.                      |
 //+------------------------------------------------------------------+
 #property copyright "CleanReplay"
-#property version   "2.00"
+#property version   "3.00"
 #property indicator_chart_window
 #property indicator_plots   0
 

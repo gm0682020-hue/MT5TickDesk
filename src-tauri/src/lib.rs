@@ -151,10 +151,10 @@ pub fn run() {
             for note in rec_notes {
                 state.shared.logger.warn("plugin_pkg", note);
             }
-            // Clear pending_update health marker cleanly if we are now running the target version
+            // Clear pending_update health marker cleanly if we are running target or newer version
             if let Some(pending) = updater::read_pending_update(&state.shared.config_dir) {
                 let cur_ver = env!("CARGO_PKG_VERSION");
-                if cur_ver == pending.to_version {
+                if !updater::is_newer_version(&pending.to_version, cur_ver) {
                     updater::clear_pending_update(&state.shared.config_dir);
                     if let Ok(updated_terms) = updater::sync_bundled_mt5_ex5(None) {
                         if !updated_terms.is_empty() {

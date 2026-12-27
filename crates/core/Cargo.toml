@@ -1,6 +1,6 @@
 [package]
 name = "cleanreplay-core"
-version = "2.1.0"
+version.workspace = true
 edition = "2021"
 description = "CleanReplay irreducible replay microkernel: lossless .ctf streaming, UTC/chrono-tz + error 5310 guard, replay pacing, and pure seams"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
