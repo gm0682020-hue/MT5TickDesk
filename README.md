@@ -22,12 +22,8 @@
 
 ### ویندوز ۱۰ و ۱۱ (پیشنهادی)
 
-1. از [صفحه Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases) فایل `MT5TickDesk_<version>_x64-setup.exe` و `SHA256SUMS.txt` را دانلود کنید.
-2. *(اختیاری، پیشنهادی)* سلامت فایل را در PowerShell بررسی و با `SHA256SUMS.txt` مقایسه کنید:
-   ```powershell
-   Get-FileHash .\MT5TickDesk_*_x64-setup.exe -Algorithm SHA256
-   ```
-3. فایل نصبی را اجرا کنید:
+1. از [صفحه Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases) فایل `MT5TickDesk_<version>_x64-setup.exe` را دانلود کنید.
+2. فایل نصبی را اجرا کنید:
    - در صفحه **MetaTrader 5 Bridge Setup**، تیک نصب خودکار را روشن بگذارید (برای متاتریدر پرتابل با **Browse...** پوشه آن را انتخاب کنید).
    - در صفحه **Official Plugins Pack**، پلاگین‌های دلخواهتان را تیک بزنید (بعداً داخل برنامه هم قابل تغییر هستند).
    - **Next** و **Finish** را بزنید. حساب‌ها، اندیکاتورها و اکسپرت‌های قبلی شما هیچ تغییری نمی‌کنند.

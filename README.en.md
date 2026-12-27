@@ -20,12 +20,8 @@ Offline tick-by-tick chart replay and manual backtesting tool for **MetaTrader 5
 
 ### Windows 10 / 11 (Recommended)
 
-1. Download `MT5TickDesk_<version>_x64-setup.exe` and `SHA256SUMS.txt` from [Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases).
-2. *(Optional)* Verify file integrity in PowerShell against `SHA256SUMS.txt`:
-   ```powershell
-   Get-FileHash .\MT5TickDesk_*_x64-setup.exe -Algorithm SHA256
-   ```
-3. Run the installer:
+1. Download `MT5TickDesk_<version>_x64-setup.exe` from [Releases](https://github.com/gm0682020-hue/MT5TickDesk/releases).
+2. Run the installer:
    - Keep **MetaTrader 5 Bridge Setup** checked (click **Browse...** for portable MT5 installs).
    - Pick the plugins you want on **Official Plugins Pack** (you can toggle them later inside the app).
    - Click **Next** and **Finish**. Existing accounts, indicators, and EAs are untouched.
