@@ -2,6 +2,14 @@
 
 All notable changes to **MT5TickDesk** *(internal engine codename: `cleanreplay`)* are documented here.
 
+## [2.1.2] - 2026-12-27
+
+### Fixed
+- **`paper-trader` & MT5 Canvas HUD (`MT5TickDesk.mq5`, `CleanReplayHelper.mq5`):** Fixed HUD button clicks (`CHARTEVENT_OBJECT_CLICK` + pixel hitboxes without `ChartXYToTimePrice`), font sizing (`11 * dpi`), scene cache cleanup & re-sync across all charts (`chart.opened` / `templateApplied` / `scene.reset`), real `symbolSpec` PnL/commission/risk sizing, intra-batch `min/max` SL/TP triggers, partial close, SL/TP side validation, UTC rewind reconciliation (`after.seek`), fail-closed Demo-only telemetry lock (`OrderSend = 0`), and `FocusBar` row clipping / `DeclarativeInput` draft persistence.
+- **Plugin Kernel (`crates/plugins/`) & Tauri Host (`src-tauri/`):** Hardened manifest/symlink/DAG validation, recursion & quota caps, reserved event spoof protection, `CapsLock` modifier release, `Enter` modifier guard, `window.create` CRC-32 labels & quota cleanup, `workspace_restore_backup` payload, `news-calendar` `cacheCleared` sentinel respecting user Clear across restarts, and `tick.batch` extreme accumulation.
+- **All 15 Official MIT Plugins:** Fixed `journal-addon-trader` export priority/IDs/R-multiple & interactive scope selector, `quick-journal` `chart_ms` fallback & 15 Hz typing flicker, `export-center` trade columns & escaping, `hotkey-profiles` `speed-up`/`speed-down` + plugin action listing + conflict warnings, `session-persistence` autosave error isolation & `keepBackups` (`1..50`, default `10`), `jump-slots` veto handling & hotkey unregister, `sessions-overlay` `onStartup`, `news-calendar` streaming `nextSliceLen` fix / vline diffing / `CHF`+`NZD` filter / hex color check, `multi-file-catalog` date & part suffix normalization + `try/catch`, `drawings-templates` non-blocking autosave, `target-markers` midnight wrap, `timezone-presets` flash-free swap, `chart-snap` blind redaction, and `theme-calm-dark` WCAG contrast.
+- **SDK, Schemas & Docs:** Synced `mt5tickdesk-sdk.d.ts`, `schema/*.json`, `template-plugin/`, `docs/SOCKETS.md`, and added `assets/icon.svg` + `mt5tickdesk-plugin.json` descriptors for `paper-trader` and `journal-addon-trader`. Pointed all 15 plugin descriptors to `v2.1.2` release assets with exact matching SHA-256 hashes.
+
 ## [2.1.1] - 2026-12-26
 
 ### Added

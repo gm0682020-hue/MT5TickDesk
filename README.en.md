@@ -122,7 +122,7 @@ cargo test --workspace
 - Reads `.ctf` tick files only (CSV→`.ctf` converter is planned).
 - 24/7 symbols default to fixed `UTC` to prevent DST fall-back candle compression.
 - Remote `.mtdplug` installs enforce 64-hex `SHA-256` and explicit permission approval, not Ed25519 publisher signatures yet.
-- Verified live on Windows 11, with Ubuntu 22.04 CI and `v2.1.1` Windows + Linux release builds passing; live interactive Wine testing is pending.
+- Verified live on Windows 11, with Ubuntu 22.04 CI and `v2.1.2` Windows + Linux release assets synchronized; interactive Wine testing and live in-chart Canvas HUD drag tests remain on the manual checklist.
 
 ## License & Docs
 

@@ -11,7 +11,7 @@
     "readme":  "README.md",
     "icon":  "assets/icon.svg",
     "pluginPath":  "official-plugins/session-persistence",
-    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.0/session-persistence-2.1.0.mtdplug",
+    "packageUrl":  "https://github.com/gm0682020-hue/MT5TickDesk/releases/download/v2.1.2/session-persistence-2.1.0.mtdplug",
     "sha256":  "15b80152e225268203c225770949566253cd12ccb50a8ace7f25960481994164",
     "changelog":  "v2.1.0: MIT dual-license split, standardized metadata, icon, bilingual docs, and Kernel v3 compatibility.",
     "cover":  "assets/preview.png"
